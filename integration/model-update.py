@@ -10,13 +10,13 @@ from native_client import Client, ROOT, WORK
 
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("stage", choices=["seed", "upgrade", "business"])
+parser.add_argument("stage", choices=["seed", "upgrade", "business", "fresh"])
 args = parser.parse_args()
 client = Client()
 state_path = WORK / "state.json"
 state = json.loads(state_path.read_text())
 report_path = WORK / "model-update-native.json"
-report = {"checks": []} if args.stage == "seed" else json.loads(report_path.read_text())
+report = {"checks": []} if args.stage in ("seed", "fresh") else json.loads(report_path.read_text())
 ids = [next(a["account_id"] for a in state["accounts"] if a["name"] == f"Eval account {letter}") for letter in "AB"]
 
 
@@ -106,7 +106,7 @@ if args.stage == "seed":
     before = {"snapshot": snapshot(), "records": [task(i) for i in state["modelUpdateRecords"]],
               "samples": [sample(r) for r in [paused_fp, paused_ciallo, old_drawing]]}
     (WORK / "model-update-before.json").write_text(json.dumps(before))
-    checkpoint("1.4.5 on CPR 3.53.1 seeded a v1 drawing and saved incomplete fingerprint and Ciallo samples")
+    checkpoint(f"{old_drawing['pluginVersion']} seeded a v1 drawing and saved incomplete fingerprint and Ciallo samples")
 elif args.stage == "upgrade":
     archive = ROOT / "dist/cloudops.codex-candy-eval-1.4.6-x86_64-unknown-linux-gnu.tar.gz"
     _, digest = client.install(archive)
@@ -133,10 +133,11 @@ elif args.stage == "upgrade":
     assert smoke["pluginVersion"] == "1.4.6" and smoke["verdict"] == "correct"
     checkpoint("Same-instance upgrade on CPR 3.53.1 preserves old state, blocks cross-detector retries without replay and permits explicit Ciallo retry")
 else:
-    (WORK / "switch-complete").unlink(missing_ok=True)
-    (WORK / "switch-host").write_text("0")
-    wait_until((WORK / "switch-complete").exists)
-    client = Client()
+    if args.stage == "business":
+        (WORK / "switch-complete").unlink(missing_ok=True)
+        (WORK / "switch-host").write_text("0")
+        wait_until((WORK / "switch-complete").exists)
+        client = Client()
     wait_until(lambda: {"gpt-6.2-sol", "gpt-6.2-astra"} <= set(route("api/models", {"clientKeyId": state["clientKeyId"]})["models"]))
     for model, effort in [("gpt-6.2-sol", ""), ("gpt-6.2-astra", "xhigh")]:
         bad = request("candy", model, effort="none")
@@ -145,7 +146,7 @@ else:
         assert record["verdict"] == "correct" and record["model"] == model
         [recorded] = wait_for_calls(model, 1)
         assert recorded["effort"] == (effort or None)
-    checkpoint("CPR 3.54.5 accepts both GPT-6.2 IDs from a loopback upstream; default omits effort while explicit xhigh reaches the fixture")
+    checkpoint("CPR accepts both GPT-6.2 IDs from a loopback upstream; default omits effort while explicit xhigh reaches the fixture")
     _, fingerprints = submit(request("fingerprint", "eval-fp", account_ids=ids))
     for record in fingerprints:
         assert record["validSamples"] == 3
@@ -165,5 +166,6 @@ else:
     _, ciallos = submit(request("ciallo", "eval-ciallo", account_ids=ids))
     assert all(record["verdict"] == "responded" for record in ciallos)
     assert all(r["plainCiallo"] for r in wait_for_calls("eval-ciallo", 2))
-    wait_for_calls("eval-incomplete", 1)
+    if args.stage == "business":
+        wait_for_calls("eval-incomplete", 1)
     checkpoint("Pelican v2 sends the revised prompt, saves both-wheel SVG fixtures, and the existing Ciallo flow still completes")

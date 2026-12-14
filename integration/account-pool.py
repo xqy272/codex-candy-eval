@@ -90,8 +90,8 @@ if sys.argv[1:] == ['upgrade']:
     write(state_path, old)
     checkpoint('Published 1.4.6 state survived the same-instance upgrade on CPR 3.53.1')
 
-elif sys.argv[1:] == ['business']:
-    report = read(report_path)
+elif sys.argv[1:] in (['business'], ['baseline']):
+    report = read(report_path) if sys.argv[1] == 'business' else {'archiveSha256': old['baselineSha256'], 'checks': []}
     assert client.extension()['target']['artifactSha256'] == report['archiveSha256']
     now = int(time.time())
     fixture = {alias: {'plan': plan, 'weekly': weekly, 'weeklyReset': now + hours * 3600,
