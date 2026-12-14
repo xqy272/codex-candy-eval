@@ -14,20 +14,26 @@ pub const SHORT: &str = "codex:18000s";
 #[serde(rename_all = "camelCase")]
 pub struct History {
     partial: bool,
+    read_incomplete: bool,
+    omitted_ends: usize,
+    omitted_increases: usize,
+    merged_resets: usize,
+    plan_conflict: Option<i64>,
     gaps: usize,
     rollbacks: usize,
     pub latest: Option<Sample>,
     // End timestamp, observed increase, elapsed milliseconds and historical plan.
     increases: Vec<(i64, f64, i64, String)>,
-    // Reset timestamp, distance from last observation, upper bound, plan, early change.
-    ends: Vec<(i64, i64, Option<f64>, String, bool)>,
+    // Reset timestamp, distance from last observation, upper bound, plan, exclusion reason.
+    ends: Vec<(i64, i64, Option<f64>, String, &'static str)>,
 }
 
 #[derive(Default)]
 struct Cycle {
     last: i64,
     high: f64,
-    invalid: bool,
+    issue: &'static str,
+    reset: i64,
     early: bool,
     plan: String,
 }
@@ -35,23 +41,38 @@ struct Cycle {
 fn summarize(mut samples: Vec<Sample>, end: i64, partial: bool) -> History {
     let mut out = History {
         partial,
+        read_incomplete: partial,
         ..Default::default()
     };
     samples.sort_by_key(|s| s.observed_at_ms);
     let mut cycles = BTreeMap::<i64, Cycle>::new();
-    let mut previous = None;
+    let mut previous: Option<i64> = None;
     let mut index = 0;
     while index < samples.len() {
         let s = &samples[index];
         let t = s.observed_at_ms;
         let mut conflict = false;
+        let mut conflicting_plan = false;
         index += 1;
         while index < samples.len() && samples[index].observed_at_ms == t {
+            conflicting_plan |= samples[index].plan_type != s.plan_type;
             conflict |= &samples[index] != s;
             index += 1;
         }
         let reset = s.reset_at_ms.unwrap_or_default();
         let plan = s.plan_type.as_deref().unwrap_or("").trim().to_lowercase();
+        // Plan evidence survives missing reset timestamps and output truncation.
+        if (1..end).contains(&t) {
+            if conflicting_plan {
+                out.plan_conflict = Some(t);
+            } else if !plan.is_empty() {
+                out.latest = Some(s.clone());
+            }
+        }
+        // Compare against the original reset, never chain successive small shifts.
+        let anchor = previous
+            .filter(|old| reset > t && cycles[old].reset > t && old.abs_diff(reset) <= 60_000)
+            .unwrap_or(reset);
         if conflict
             || !(1..end).contains(&t)
             || reset <= t
@@ -59,39 +80,42 @@ fn summarize(mut samples: Vec<Sample>, end: i64, partial: bool) -> History {
             || plan.is_empty()
         {
             out.gaps += 1;
-            if conflict {
-                out.partial = true;
-            }
-            if let Some(c) = cycles.get_mut(&reset) {
-                c.invalid = true
+            if let Some(c) = cycles.get_mut(&anchor) {
+                c.issue = if conflict {
+                    "同刻读数冲突"
+                } else {
+                    "读数异常"
+                };
             }
             previous = None;
             continue;
         }
-        out.latest = Some(s.clone());
         if let Some(old) = previous
-            && old != reset
+            && old != anchor
         {
             out.gaps += 1;
-            if old > t
-                && let Some(c) = cycles.get_mut(&old)
+            if let Some(c) = cycles.get_mut(&old)
+                && c.reset > t
             {
                 c.early = true
             }
         }
-        let c = cycles.entry(reset).or_default();
+        let c = cycles.entry(anchor).or_default();
+        if c.last > 0 && c.reset != reset {
+            out.merged_resets += 1;
+        }
+        c.reset = reset;
         if c.last > 0 {
             let duration = t - c.last;
-            if previous != Some(reset)
+            if c.plan == plan && s.used_percent < c.high {
+                c.issue = "用量回退";
+                out.rollbacks += 1;
+            } else if previous != Some(anchor)
                 || duration > 4 * HOUR
                 || c.plan != plan
                 || c.last < end - 7 * DAY
             {
-                c.invalid = true;
                 out.gaps += 1;
-            } else if s.used_percent < c.high {
-                c.invalid = true;
-                out.rollbacks += 1;
             } else if t >= end - DAY && c.last >= end - DAY {
                 out.increases
                     .push((t, s.used_percent - c.high, duration, plan.clone()));
@@ -99,35 +123,38 @@ fn summarize(mut samples: Vec<Sample>, end: i64, partial: bool) -> History {
                 out.gaps += 1
             }
             if c.plan != plan {
+                c.issue = "套餐变化";
                 c.high = 0.0
             }
         }
         c.plan = plan;
         c.high = c.high.max(s.used_percent);
         c.last = t;
-        previous = Some(reset);
+        previous = Some(anchor);
     }
-    for (reset, c) in cycles {
-        if (end - 7 * DAY..end).contains(&reset) || c.early {
-            let distance = reset - c.last;
-            let reliable = !out.partial && !c.invalid && !c.early && distance <= 300_000;
+    for c in cycles.into_values() {
+        if (end - 7 * DAY..end).contains(&c.reset) || c.early {
+            let reason = if c.early {
+                "周期提前变化"
+            } else {
+                c.issue
+            };
             out.ends.push((
-                reset,
-                distance,
-                reliable.then_some(100. - c.high),
+                c.reset,
+                c.reset - c.last,
+                reason.is_empty().then_some(100. - c.high),
                 c.plan,
-                c.early,
+                reason,
             ));
         }
     }
-    if out.increases.len() > 512 || out.ends.len() > 64 {
-        out.partial = true;
-        out.increases.truncate(512);
-        out.ends.truncate(64);
-        for row in &mut out.ends {
-            row.2 = None
-        }
-    }
+    // Limit transport size independently. Preserve recent evidence in each series.
+    out.ends.sort_by_key(|row| row.0);
+    out.omitted_ends = out.ends.len().saturating_sub(64);
+    out.omitted_increases = out.increases.len().saturating_sub(512);
+    out.partial |= out.omitted_ends + out.omitted_increases > 0;
+    out.ends.drain(..out.omitted_ends);
+    out.increases.drain(..out.omitted_increases);
     out
 }
 
@@ -211,7 +238,7 @@ mod tests {
         );
         assert_eq!(h.increases.iter().map(|s| s.1).sum::<f64>(), 87.);
         assert_eq!(h.ends.len(), 2);
-        assert_eq!(h.ends[0].2, None);
+        assert_eq!(h.ends[0].2, Some(45.));
         assert_eq!(h.ends[1].2, Some(20.));
     }
     #[test]
@@ -225,7 +252,7 @@ mod tests {
         assert_eq!(h.ends[0].2, None);
         assert_eq!(
             summarize(vec![point(-6, -1, 60)], END, true).ends[0].2,
-            None
+            Some(40.)
         );
     }
     #[test]
@@ -243,7 +270,61 @@ mod tests {
             false,
         );
         assert!(h.increases.is_empty());
-        assert!(h.ends[0].4);
+        assert!(h.ends.iter().any(|e| e.4 == "周期提前变化"));
+    }
+
+    #[test]
+    fn drift_is_bounded_and_does_not_cross_a_reset() {
+        let h = summarize(
+            vec![point(-600, -10, 10), point(-130, -9, 93), point(-8, -7, 4)],
+            END,
+            false,
+        );
+        assert_eq!(h.merged_resets, 1);
+        assert_eq!(h.ends.len(), 2);
+        assert_eq!(h.ends[0].2, Some(7.));
+        assert_eq!(h.ends[1].2, Some(96.));
+        assert!(h.increases.is_empty());
+        let h = summarize(
+            vec![point(-60, -10, 10), point(-50, -9, 11), point(-40, -8, 12)],
+            END,
+            false,
+        );
+        assert_eq!(h.ends.len(), 2);
+        assert_eq!(h.ends[0].4, "周期提前变化");
+    }
+
+    #[test]
+    fn independent_limits_keep_latest_and_do_not_clear_bounds() {
+        let mut samples: Vec<_> = (1..=65)
+            .map(|i| point(-600 - i * 4, -599 - i * 4, 30))
+            .collect();
+        samples.extend((1..=515).map(|i| point(-i - 1, -1, 65)));
+        let h = summarize(samples, END, false);
+        assert_eq!((h.omitted_ends, h.omitted_increases), (2, 2));
+        assert!(!h.read_incomplete);
+        assert_eq!(h.ends.last().unwrap().2, Some(35.));
+        assert_eq!(h.increases.last().unwrap().0, END - 120000);
+    }
+
+    #[test]
+    fn plan_without_reset_and_local_conflicts() {
+        let mut last = point(-2, 50, 0);
+        last.reset_at_ms = None;
+        let h = summarize(
+            vec![
+                point(-90, -80, 5),
+                point(-85, -80, 10),
+                point(-85, -80, 15),
+                point(-40, -30, 90),
+                last,
+            ],
+            END,
+            false,
+        );
+        assert_eq!(h.ends[0].4, "同刻读数冲突");
+        assert_eq!(h.ends[1].2, Some(10.));
+        assert_eq!(h.latest.unwrap().observed_at_ms, END - 120000);
     }
 
     #[tokio::test]
@@ -274,6 +355,7 @@ mod tests {
         })
         .await;
         assert!(interrupted.partial);
-        assert_eq!(interrupted.ends[0].2, None);
+        assert!(interrupted.read_incomplete);
+        assert_eq!(interrupted.ends[0].2, Some(10.));
     }
 }

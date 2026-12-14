@@ -77,7 +77,7 @@ test('混合池与 Key 范围使用同档位覆盖及最后限制', () => {
 })
 test('新鲜度边界、冲突、分桶及顶层限制', () => {
   const a = structuredClone(fixture[0])
-  expect(inspect(a, t + hour / 2 + 1).planReason).toContain('超过 30 分钟')
+  expect(inspect(a, t + hour / 2 + 1)).toMatchObject({ classified: true, current: false })
   expect(summarize([inspect(a, t + hour / 2 + 1)], 'short', t).average).toBeNull()
   expect(summarize([inspect(a, t + hour / 2 + 1)], 'week', t).average).toBe(74)
   expect(inspect(a, t + hour / 2).short.left).toBe(6)
@@ -122,7 +122,18 @@ async function mount(page: Page, n = 9, large = false) {
           sample.quota!.windows[1].reset_at_ms = t + (10 + i) * 60000
           if (i === 0) sample.quota!.windows[1].reset_at_ms = t - 1
           sample.week!.latest = null
-          sample.short = { ...sample.week!, ends: [[t - (1 + i) * 3600000, 100000, 20, 'plus', false]] }
+          sample.short = {
+            ...sample.week!,
+            ends: [
+              [
+                t - (1 + i) * 3600000,
+                i === 0 ? 7200000 : 100000,
+                i === 1 ? null : 20,
+                'plus',
+                i === 1 ? '用量回退' : '',
+              ],
+            ],
+          }
           rows[i] = sample
         }
       }
@@ -207,6 +218,12 @@ test('窄屏与焦点返回，预演和读取无消费，失败项单独重试',
   await expect(page.getByRole('dialog')).toContainText('账号 H')
   await page.keyboard.press('Escape')
   await expect(limited).toBeFocused()
+  await page
+    .getByRole('button', { name: /不足 3 段/ })
+    .first()
+    .click()
+  await expect(page.getByRole('dialog')).toContainText('未纳入推演')
+  await page.keyboard.press('Escape')
   await page.getByLabel('情景').selectOption('custom')
   await page.getByText('策略预演').click()
   await page.getByRole('checkbox').first().check()
@@ -297,6 +314,10 @@ test('窗口和低命中明细独立翻页，筛选重置页码', async ({ page 
   await mount(page, 10, true)
   await page.getByRole('button', { name: '分析', exact: true }).click()
   await page.locator('.cycle summary').click()
+  await expect(page.locator('.cycle summary')).toContainText('≥ 80%')
+  await expect(page.locator('.cycle summary')).toContainText('9 / 10')
+  await expect(page.locator('.cycle-breakdown')).toContainText('用量回退 · 1')
+  await expect(page.locator('.cycle-breakdown')).toContainText('> 1 小时 · 1')
   await expect(page.locator('.ended')).toHaveCount(8)
   await page.locator('.cycle').getByText('下一页').click()
   await expect(page.locator('.ended')).toHaveCount(2)
@@ -310,4 +331,35 @@ test('窗口和低命中明细独立翻页，筛选重置页码', async ({ page 
   await page.getByLabel('异常输入规模').selectOption('100000')
   await expect(page.getByText('sample-model-0', { exact: true })).toBeVisible()
   await expect(page.getByText(/筛选后 1 条/)).toBeVisible()
+})
+
+test('历史套餐不放宽额度时效、同刻冲突和 Pro 豁免', () => {
+  const a = structuredClone(fixture[0])
+  a.week!.latest!.observed_at_ms = t - 6 * 24 * hour
+  a.short = { ...a.week!, partial: true, readIncomplete: true, latest: null }
+  expect(inspect(a, t)).toMatchObject({ classified: true, current: false, plan: 'plus' })
+  expect(inspect(a, t + 24 * hour + 1).classified).toBe(false)
+  a.short.latest = { plan_type: 'pro_100', observed_at_ms: t - 6 * 24 * hour }
+  expect(inspect(a, t).planReason).toBe('套餐记录冲突')
+  a.short.latest = null
+  a.week!.planConflict = t - 1
+  expect(inspect(a, t).classified).toBe(false)
+  expect(inspect(fixture[5], t + hour).short.applies).toBeNull()
+})
+test('缺测账号不阻断预测，需求和余量限定到相同账号', () => {
+  const a = structuredClone(fixture[0])
+  a.week!.increases = Array.from({ length: 3 }, (_, i) => [t - (9 - i * 4) * hour, 8, 4 * hour, 'plus'])
+  a.week!.partial = true
+  a.week!.omittedEnds = 2
+  const rows = [inspect(a, t), inspect(fixture[1], t)]
+  for (const mode of ['normal', 'busy']) {
+    const f = forecast(rows, t, 24, mode, 1)
+    expect([f.included, f.total]).toEqual([1, 2])
+    expect(f.excluded.get('不足 3 段')).toEqual(['B'])
+    expect(f.points[0].left).toBeCloseTo(0.74)
+    expect(f.points[0].ids).toEqual(['A'])
+  }
+  expect(forecast(rows, t, 24, 'custom', 1).included).toBe(2)
+  a.week!.omittedIncreases = 1
+  expect(forecast([inspect(a, t)], t, 24, 'normal', 1).points).toHaveLength(0)
 })

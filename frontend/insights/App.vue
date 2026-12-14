@@ -28,16 +28,20 @@ const tab = ref('总览'),
   now = ref(Date.now())
 const clock = setInterval(() => (now.value = Date.now()), 15000)
 const accounts = computed(() => rows.value.map((row) => inspect(row, Math.max(end.value, now.value))))
-const plans = computed(() => [...new Set(accounts.value.map((a) => (a.current ? a.plan : '')))].sort())
+const plans = computed(() =>
+  [...new Set(accounts.value.map((a) => (a.classified ? a.plan : '')))].sort(),
+)
 const selected = ref('*')
 const filtered = computed(() =>
-  accounts.value.filter((a) => selected.value === '*' || (a.current ? a.plan : '') === selected.value),
+  accounts.value.filter(
+    (a) => selected.value === '*' || (a.classified ? a.plan : '') === selected.value,
+  ),
 )
 const active = computed(() => filtered.value.filter((a) => a.row.enabled))
 const groups = computed(() => {
   const result = new Map<string, Account[]>()
   for (const a of active.value) {
-    const p = a.current ? a.plan : ''
+    const p = a.classified ? a.plan : ''
     if (!result.has(p)) result.set(p, [])
     result.get(p)!.push(a)
   }
@@ -124,7 +128,8 @@ watch([key, selected], () => {
   source.value = []
   members.value = []
 })
-const unclassified = computed(() => active.value.filter((a) => !a.current).length)
+const unclassified = computed(() => active.value.filter((a) => !a.classified).length)
+const inferred = computed(() => active.value.filter((a) => a.classified && !a.current).length)
 const retryIds = computed(() => failed.value.filter((id) => active.value.some((a) => a.row.id === id)))
 const preview = computed(() => {
   const set = new Set(source.value)
@@ -149,6 +154,7 @@ function exportSummary() {
       plans: groups.value.map((g) => ({
         plan: planName(g.plan),
         accounts: g.rows.length,
+        historicalPlans: g.rows.filter((a) => a.classified && !a.current).length,
         windows: windows.map((k) => {
           const s = summarize(g.rows, k, end.value)
           return {
@@ -228,7 +234,7 @@ function exportSummary() {
       v-if="accounts.some((a) => a.row.retained || a.week.history?.partial || a.short.history?.partial)"
       class="warn"
     >
-      读取不完整，详情标记了保留值与截断窗口。
+      部分数据为旧快照或历史不完整，详情可查。
     </p>
     <template v-if="tab === '总览'">
       <div class="summary">
@@ -236,7 +242,10 @@ function exportSummary() {
           <span>{{ c.state }} ↗</span><strong>{{ c.ids.length }}</strong>
         </button>
       </div>
-      <small>套餐推断或未知 {{ unclassified }} 号 · 仅判断已知额度。准入、并发与路由由 CPR 决定。</small>
+      <small
+        >历史套餐 {{ inferred }} 个 · 套餐未知 {{ unclassified }} 个 · 仅判断已知额度。准入、并发与路由由
+        CPR 决定。</small
+      >
       <div class="line">
         <h2>容量与需求</h2>
         <div class="controls">
@@ -366,7 +375,7 @@ function exportSummary() {
         <h3>{{ a.row.name }} · {{ reason(a) }}</h3>
         <small
           >{{ planName(a.plan) }} ·
-          {{ a.at ? '额度历史 ' + time(a.at) + (a.current ? '' : ' · 推断') : '无套餐证据' }}
+          {{ a.at ? '额度历史 ' + time(a.at) + (a.current ? '' : ' · 历史记录') : '无套餐证据' }}
           {{ a.planReason }}<br />CPR 快照 {{ time(a.row.quota?.observed) }}
           {{ a.row.retained ? '读取失败，沿用旧值' : '' }}</small
         >
@@ -388,7 +397,16 @@ function exportSummary() {
                   ) + ' 个百分点'
                 : '未知'
             }}
-            {{ a[k].history?.partial ? '· 未完整读取' : '' }}</small
+            {{ a[k].history?.readIncomplete ? '· 读取不完整' : '' }}
+            <template v-if="a[k].history?.mergedResets">
+              · 合并重置偏移 {{ a[k].history?.mergedResets }} 次</template
+            >
+            <template v-if="a[k].history?.omittedIncreases">
+              · 省略较早增量 {{ a[k].history?.omittedIncreases }} 段</template
+            >
+            <template v-if="a[k].history?.omittedEnds">
+              · 省略较早周期 {{ a[k].history?.omittedEnds }} 个</template
+            ></small
           >
         </div>
         <p v-if="a.recovery">最后已知限制可能解除 {{ time(a.recovery) }}</p>

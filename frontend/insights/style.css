@@ -489,3 +489,12 @@ tbody tr:hover {
     font-size: 12px;
   }
 }
+
+.cycle-breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  padding: 10px 14px 0;
+  font-size: 13px;
+  color: var(--muted);
+}

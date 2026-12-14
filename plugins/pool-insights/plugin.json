@@ -3,7 +3,7 @@
   "name": "codex-pool-insights",
   "publisher": "cloudops",
   "displayName": "账号池分析",
-  "version": "1.4.9",
+  "version": "1.4.10",
   "description": "分套餐双窗口趋势、重置排期与缓存分析",
   "license": "MIT",
   "engines": {

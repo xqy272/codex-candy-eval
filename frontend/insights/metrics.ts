@@ -22,11 +22,16 @@ export const planName = (v: string) =>
         : v || '套餐未知'
 export type History = {
   partial: boolean
+  readIncomplete?: boolean
+  omittedEnds?: number
+  omittedIncreases?: number
+  mergedResets?: number
+  planConflict?: number | null
   gaps: number
   rollbacks: number
   latest?: { plan_type: string; observed_at_ms: number } | null
   increases: [number, number, number, string][]
-  ends: [number, number, number | null, string, boolean][]
+  ends: [number, number, number | null, string, string][]
 }
 type Raw = {
   key: string
@@ -102,20 +107,26 @@ export function inspect(row: Row, now: number) {
     at = last?.observed_at_ms
   const plan = last?.plan_type.trim().toLowerCase() ?? ''
   const planReason = (() => {
-    if (row.retained) return '沿用旧快照'
-    if (!row.week || !row.short) return '缺少窗口历史'
-    if (row.week.partial || row.short.partial) return '历史不完整'
+    if (windows.some((k) => (row[k]?.planConflict ?? -1) >= (at ?? 0))) return '套餐记录冲突'
     if (!plan || plan === 'unknown' || !at) return '缺少套餐记录'
     if (plan === 'pro') return 'Pro 档位未知'
-    if (!row.quota?.observed) return '缺少快照时间'
-    if (at > now || row.quota.observed > now) return '观测时间异常'
-    if (now - at > hour / 2) return '套餐记录超过 30 分钟'
-    if (Math.abs(at - row.quota.observed) > hour / 2) return '快照与套餐记录相差超过 30 分钟'
+    if (at > now) return '观测时间异常'
+    if (now - at > 7 * 24 * hour) return '套餐记录超过 7 天'
     if (evidence.some((s) => s.observed_at_ms === at && s.plan_type.trim().toLowerCase() !== plan))
       return '套餐记录冲突'
     return ''
   })()
-  const current = !planReason
+  const classified = !planReason
+  // Inferred plans can group observed percentages, but cannot exempt a missing 5H window.
+  const current =
+    classified &&
+    !!at &&
+    now - at <= hour / 2 &&
+    !!row.quota?.observed &&
+    row.quota.observed <= now &&
+    Math.abs(at - row.quota.observed) <= hour / 2 &&
+    !row.retained &&
+    windows.every((k) => row[k] && !row[k]?.readIncomplete)
   const week = read(row, 'week', now, plan, current),
     short = read(row, 'short', now, plan, current)
   const required = [week, short].filter((w) => w.applies !== false)
@@ -142,7 +153,7 @@ export function inspect(row: Row, now: number) {
     required.every((w) => w.reset && w.reset > now && !w.reason && (w.limited || w.left! > 0))
       ? Math.max(...blockers.map((w) => w.reset!))
       : null
-  return { row, plan, at, current, planReason, week, short, state, recovery, anonymous }
+  return { row, plan, at, current, classified, planReason, week, short, state, recovery, anonymous }
 }
 export type Account = ReturnType<typeof inspect>
 export function summarize(rows: Account[], k: Period, end: number) {
@@ -152,11 +163,15 @@ export function summarize(rows: Account[], k: Period, end: number) {
   const frozen = known.reduce((s, a) => s + (a.state === '受限' ? a[k].left! / 100 : 0), 0)
   const bins = Array.from({ length: 24 }, () => ({ points: 0, ids: new Set<string>() }))
   let samples = 0,
-    total = 0,
-    covered = 0
+    total = 0
+  const covered = new Set<string>()
+  const exclusions = new Map<string, string>()
   for (const a of enabled) {
     const history = a[k].history
-    if (!history || a[k].applies !== true) continue
+    if (!history || a[k].applies !== true) {
+      exclusions.set(a.row.id, history ? '窗口不适用或未知' : '无历史')
+      continue
+    }
     let count = 0,
       elapsed = 0
     for (const [t, delta, duration, plan] of history.increases) {
@@ -169,17 +184,30 @@ export function summarize(rows: Account[], k: Period, end: number) {
       elapsed += duration
     }
     if (count) samples++
-    if (count >= 3 && elapsed >= 12 * hour && !history.partial && !history.rollbacks) covered++
+    const reason = !a.classified
+      ? '套餐不明'
+      : a[k].left === null
+        ? a[k].reason || '余量未知'
+        : a.anonymous
+          ? '受限窗口未知'
+          : history.readIncomplete
+            ? '历史读取不完整'
+            : history.omittedIncreases
+              ? '增量截断'
+              : count < 3
+                ? '不足 3 段'
+                : elapsed < 12 * hour
+                  ? '覆盖不足 12 小时'
+                  : ''
+    if (reason) exclusions.set(a.row.id, reason)
+    else covered.add(a.row.id)
   }
   const applicable = enabled.filter((a) => a[k].applies === true).length
   const unknown = enabled.filter((a) => a[k].applies == null).length
-  const reliable =
-    covered > 0 &&
-    covered === applicable &&
-    known.length === applicable &&
-    !unknown &&
-    known.every((a) => a.current)
+  const reliable = covered.size > 0 && covered.size === enabled.length
   return {
+    covered,
+    exclusions,
     average: known.length ? (shares * 100) / known.length : null,
     shares,
     frozen,
@@ -196,11 +224,26 @@ export function summarize(rows: Account[], k: Period, end: number) {
 
 // Both rates stay in their own units. Simulate the same workload fraction on each account.
 export function forecast(rows: Account[], end: number, horizon: number, mode: string, custom: number) {
-  const w = summarize(rows, 'week', end),
-    s = summarize(rows, 'short', end)
+  const enabled = rows.filter((a) => a.row.enabled)
+  const eligible = summarize(enabled, 'week', end)
+  // Rate and available capacity must describe exactly the same accounts.
+  const cohort = enabled.filter((a) =>
+    mode === 'custom'
+      ? a.classified && a.week.left !== null && !a.anonymous
+      : eligible.covered.has(a.row.id),
+  )
+  const excluded = new Map<string, string[]>()
+  if (mode !== 'custom')
+    for (const [id, reason] of eligible.exclusions) {
+      if (!excluded.has(reason)) excluded.set(reason, [])
+      excluded.get(reason)!.push(id)
+    }
+  const coverage = { included: cohort.length, total: enabled.length, excluded }
+  const w = summarize(cohort, 'week', end),
+    s = summarize(cohort, 'short', end)
   const weekly = mode === 'custom' ? custom / 24 : mode === 'busy' ? w.busy : w.normal
   const short = mode === 'busy' ? s.busy : s.normal
-  const paired = rows
+  const paired = cohort
     .filter((a) => a.row.enabled && a.short.applies === true)
     .every((a) => {
       const set = new Set(
@@ -225,7 +268,7 @@ export function forecast(rows: Account[], end: number, horizon: number, mode: st
     w.normal > 0
   )
   const ratio = dual ? s.normal! / w.normal! : 0
-  const pool = rows
+  const pool = cohort
     .filter((a) => a.row.enabled && a.week.left !== null && (!dual || a.short.left !== null))
     .map((a) => ({
       week: a.week.limited ? 0 : a.week.left! / 100,
@@ -238,7 +281,7 @@ export function forecast(rows: Account[], end: number, horizon: number, mode: st
     .sort((a, b) => a.wr - b.wr)
   const points = [] as { time: number; left: number; gap: number; ids: string[] }[]
   if (!Number.isFinite(weekly) || !weekly || weekly < 0 || !pool.length || !rows[0]?.plan)
-    return { points, dual }
+    return { points, dual, ...coverage }
   let gap = 0
   const steps = horizon === 5 ? 20 : horizon === 24 ? 24 : 28
   const dt = horizon / steps
@@ -268,5 +311,5 @@ export function forecast(rows: Account[], end: number, horizon: number, mode: st
     gap += demand
     points.push({ time: t, left: pool.reduce((n, a) => n + (a.unknown ? 0 : a.week), 0), gap, ids })
   }
-  return { points, dual }
+  return { points, dual, ...coverage }
 }

@@ -17,34 +17,73 @@ const dimensions = {
   key: '业务 Key',
   transport: '客户端传输',
   size: '输入规模',
-  plan: '当前套餐',
+  plan: '最近套餐',
 }
 const sizes = ['未知', '< 10k', '10k – 100k', '≥ 100k']
 const keyName = (key: string) => props.keys.find((v) => v.id === key)?.name || key
 const hit = (c: Counts) => (c.input ? num((100 * c.cached) / c.input) + '%' : '不可计算')
 const accounts = computed(() => new Map(props.accounts.map((a) => [a.row.id, a])))
+const historyStats = computed(() => {
+  const histories = props.accounts.flatMap((a) => windows.map((k) => a[k].history))
+  return histories.reduce(
+    (out, h) => {
+      out.merged += h?.mergedResets ?? 0
+      out.omitted += h?.omittedEnds ?? 0
+      out.incomplete += Number(!!h?.readIncomplete)
+      return out
+    },
+    { merged: 0, omitted: 0, incomplete: 0 },
+  )
+})
+// Round outward so formatting cannot overstate a bound.
+const lower = (n: number) => num(Math.floor(n * 100) / 100)
+const upperBound = (n: number) => num(Math.ceil(n * 100) / 100)
 const cycles = computed(() => {
   const result = new Map<
     string,
-    { id: string; reset: number; distance: number; upper: number | null; early: boolean }[]
+    {
+      id: string
+      reset: number
+      distance: number
+      upper: number | null
+      reason: string
+      incomplete: boolean
+    }[]
   >()
   for (const a of props.accounts)
     for (const k of windows) {
-      for (const [reset, distance, upper, plan, early] of a[k].history?.ends ?? []) {
+      for (const [reset, distance, upper, plan, reason] of a[k].history?.ends ?? []) {
         if (props.plan !== '*' && props.plan !== plan) continue
         const name = planName(plan) + ' · ' + label[k]
         if (!result.has(name)) result.set(name, [])
-        result.get(name)!.push({ id: a.row.id, reset, distance, upper, early })
+        result.get(name)!.push({
+          id: a.row.id,
+          reset,
+          distance,
+          upper,
+          reason,
+          incomplete: !!a[k].history?.readIncomplete,
+        })
       }
     }
   return [...result].map(([name, items]) => {
+    items.sort((a, b) => b.reset - a.reset)
+    const breakdown = new Map<string, number>()
+    for (const item of items) {
+      const group =
+        item.reason ||
+        (item.distance <= 300000 ? '≤ 5 分钟' : item.distance <= hour ? '5 分钟至 1 小时' : '> 1 小时')
+      breakdown.set(group, (breakdown.get(group) ?? 0) + 1)
+    }
     const usable = items.filter((i) => i.upper !== null)
     return {
       name,
       items,
+      breakdown: [...breakdown],
+      incomplete: items.filter((i) => i.incomplete).length,
       eligible: usable.length,
       util: usable.length
-        ? num(100 - usable.reduce((s, i) => s + i.upper!, 0) / usable.length) + '%'
+        ? lower(100 - usable.reduce((s, i) => s + i.upper!, 0) / usable.length) + '%'
         : '未知',
     }
   })
@@ -57,7 +96,7 @@ const distribution = computed(() => {
       by.value === 'size'
         ? sizes[g.size]
         : by.value === 'plan'
-          ? planName(a?.current ? a.plan : '')
+          ? planName(a?.classified ? a.plan : '')
           : g[by.value]
     const row = groups.get(v)
     if (!row) groups.set(v, { ...g.counts })
@@ -79,22 +118,30 @@ const anomalies = computed(() => props.usage?.anomalies.filter((v) => v.input >=
   <section>
     <h2>已结束窗口 <small>近 7 天</small></h2>
     <p>
-      最后观测距重置 ≤ 5 分钟且无已知异常时，剩余量是未用上界。此后仍可能消费。提前变更和缺末样本单列。
+      按可用周期等权平均。假设周期内用量不回退，最后观测后仍可能消耗。距重置越久，下界越保守。提前变化和异常周期单列。
     </p>
+    <small v-if="historyStats.merged || historyStats.omitted || historyStats.incomplete">
+      当前账号范围（所有套餐） · 合并重置偏移 {{ historyStats.merged }} 次 · 省略较早周期
+      {{ historyStats.omitted }} 个 · 读取不完整 {{ historyStats.incomplete }} 个窗口
+    </small>
     <p v-if="!cycles.length" class="empty">暂无周期证据</p>
     <details class="cycle" v-for="c in cycles" :key="c.name">
       <summary>
         <b>{{ c.name }}</b
         ><span
-          >利用率估计 <b>{{ c.eligible ? c.util : '样本不足' }}</b></span
+          >平均已用 <b>{{ c.eligible ? '≥ ' + c.util : '无可用周期' }}</b></span
         >
         <span
-          >有效末样本 <b>{{ c.eligible }} / {{ c.items.length }}</b></span
+          >可用周期 <b>{{ c.eligible }} / {{ c.items.length }}</b></span
         >
         <span
-          >排除 <b>{{ c.items.length - c.eligible }}</b></span
+          >异常 <b>{{ c.items.length - c.eligible }}</b></span
         >
       </summary>
+      <div class="cycle-breakdown">
+        <span v-for="[reason, n] in c.breakdown" :key="reason">{{ reason }} · {{ n }}</span>
+        <small v-if="c.incomplete">其中 {{ c.incomplete }} 个周期仅读取到部分历史</small>
+      </div>
       <Paged :items="c.items" :label="c.name" v-slot="{ rows }">
         <button
           class="record ended"
@@ -103,15 +150,14 @@ const anomalies = computed(() => props.usage?.anomalies.filter((v) => v.input >=
           @click="emit('show', [v.id], c.name)"
         >
           <b>{{ accounts.get(v.id)?.row.name }}</b
-          ><span>{{ time(v.reset) }}</span>
+          ><span>{{ time(v.reset) }}<small v-if="v.incomplete">部分历史</small></span>
           <span>提前 {{ num(v.distance / 60000) }} 分钟观测</span>
           <b
             >{{
-              v.early
-                ? '周期提前变化'
-                : v.upper === null
-                  ? '末样本不足或异常'
-                  : '未用 ≤ ' + num(v.upper) + '%'
+              v.reason ||
+              (v.upper === null
+                ? '无有效读数'
+                : '已用 ≥ ' + lower(100 - v.upper) + '% · 未用 ≤ ' + upperBound(v.upper) + '%')
             }}
             ↗</b
           >
@@ -124,8 +170,8 @@ const anomalies = computed(() => props.usage?.anomalies.filter((v) => v.input >=
       输入与缓存 <small>滚动 24h · {{ usage ? time(usage.end) : '' }}</small>
     </h2>
     <p>
-      按请求发生时的 Key
-      统计，含已移出账号。套餐筛选只影响额度，套餐分布按当前可确认的账号分层。客户端传输不代表上游。跨请求恢复无法关联，未缓存输入含新增内容。
+      按请求发生时的 Key 统计，含已移出账号。套餐筛选只影响额度，套餐分布用近 7
+      天最近可辨认的套餐，可能与请求当时不同。客户端传输不代表上游。跨请求恢复无法关联，未缓存输入含新增内容。
     </p>
     <button v-if="error" @click="emit('retry')">{{ error }} · 重试</button>
     <p v-else-if="!usage">正在读取用量…</p>

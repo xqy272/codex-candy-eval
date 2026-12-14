@@ -14,6 +14,7 @@ const reasons = computed(() => {
   for (const { planReason } of props.rows) counts.set(planReason, (counts.get(planReason) ?? 0) + 1)
   return [...counts].map(([reason, n]) => reason + ' ' + n + ' 个').join('、')
 })
+const historical = computed(() => props.rows.filter((a) => a.classified && !a.current))
 const custom = ref(1)
 const stats = computed(() => windows.map((k) => ({ k, ...summarize(props.rows, k, props.end) })))
 const projection = computed(() =>
@@ -41,6 +42,10 @@ const busy = computed(() => stats.value[0].bins.findIndex((b) => b.points === pe
       </button>
       <small v-else-if="rows.some((a) => a.state === '受限')">受限账号缺少恢复时间</small>
     </div>
+    <p v-if="historical.length">
+      含 {{ historical.length }} 个按历史套餐归类的账号，最早记录
+      {{ time(Math.min(...historical.map((a) => a.at!))) }}。份数按该套餐估算。
+    </p>
     <p v-if="!plan">{{ reasons }}。仅对有效账号等权平均，不折算套餐份数。</p>
     <div class="grid">
       <button
@@ -85,9 +90,33 @@ const busy = computed(() => stats.value[0].bins.findIndex((b) => b.points === pe
           risk
             ? '首个缺口时段截至 ' + time(risk.time)
             : projection.points.length
-              ? '情景内未见缺口'
-              : '样本不足，仅显示观测和重置'
+              ? projection.included < projection.total
+                ? '覆盖账号内未见缺口'
+                : '情景内未见缺口'
+              : mode === 'custom'
+                ? '请检查需求与可用余量'
+                : projection.included
+                  ? '未观测到正消耗，可自定义需求'
+                  : '暂无符合条件的账号，可自定义需求'
         }}</b>
+      </div>
+      <p>
+        推演覆盖 {{ projection.included }} / {{ projection.total }} 个账号<template
+          v-if="projection.included < projection.total"
+        >
+          · 只计算覆盖账号的需求与余量，不代表整池</template
+        >
+      </p>
+      <div class="controls" v-if="projection.excluded.size">
+        <small>未纳入</small>
+        <button
+          class="link"
+          v-for="[reason, ids] in projection.excluded"
+          :key="reason"
+          @click="emit('show', ids, '未纳入推演 · ' + reason)"
+        >
+          {{ reason }} · {{ ids.length }} 个 ↗
+        </button>
       </div>
       <div class="plots">
         <div>
@@ -192,8 +221,10 @@ const busy = computed(() => stats.value[0].bins.findIndex((b) => b.points === pe
       </div>
       <details>
         <summary>推演依据与覆盖</summary>
-        常态取滚动 24h 观测增量除以 24，忙时模拟其中最高单小时。每个适用账号至少 3 段、覆盖 12
-        小时，双窗另需每号至少 3 次同步增长。按周重置先后消耗，区间末仅计一次已知重置，后续 5H
+        常态取滚动 24h 观测增量除以
+        24，忙时模拟其中最高单小时。自动推演只纳入周余量有效、限制可定位、过去一天至少 3 段且覆盖 12
+        小时的账号，读取不完整或增量截断的账号除外。双窗另需两个窗口均满足条件且每号至少 3
+        次同步增长。按周重置先后消耗，区间末仅计一次已知重置，后续 5H
         起点未知。缺口累计，恢复仍需实测。自定义仅指定周需求。不同窗口和套餐不能相加。
       </details></template
     >
