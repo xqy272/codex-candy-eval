@@ -200,6 +200,7 @@ export const api = {
   action: (action: 'resume' | 'stop' | 'delete', id: string) => request(`api/${action}`, { id }),
   snapshot: () =>
     request<{
+      legacyRotation: boolean | null
       accounts: Account[]
       keys: ClientKey[]
       detectorVersion: string

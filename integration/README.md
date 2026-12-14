@@ -1,3 +1,47 @@
+# 1.4.8 双包与 CPR 3.65.0
+
+每条路径单独启动下方的 `run_host.py` 临时环境，使用 `--pool-quota-fixture`，将官方 3.65.0 目录注册为唯一 `--matrix-cpr-dir`。结束时从本轮 control.json 只提取 root，在 cleanup-target.json 记录该目录与 ports 数组 [15432,16379,18380,18381]。创建 stop，等待进程退出，运行 `python3 integration/cleanup-ui.py`。控制文件、测试数据库、原始快照和数据留在忽略目录或删除，不能提交。
+
+**旧实例。** 以官方 3.54.5 启动，先执行下列步骤。启用轮转路径最后一行用 enabled，暂停用 paused。未配置路径只运行首行和最后一行，参数改为 empty。
+
+```bash
+python3 integration/native_client.py --baseline dist/cloudops.codex-candy-eval-1.4.7-x86_64-unknown-linux-gnu.tar.gz
+python3 integration/model-update.py seed
+python3 integration/account-pool.py baseline
+python3 integration/upgrade-148.py interrupt
+python3 integration/upgrade-148.py paused
+```
+
+启用或未配置路径依次执行 `python3 integration/upgrade-148.py switch`、`python3 integration/switch-host.py 0 3.65.0`、`python3 integration/upgrade-148.py check`。暂停路径先切宿主，再切插件，运行 `node integration/account-pool-browser.mjs` 后再 check。interrupt 要在已记录一条 eval-slow 后替换运行实例，检查暂停原因和后续账本。测试过程中不重发未知消费任务。
+
+**单装 Candy。** 从全新 3.65.0 启动，按顺序运行下列命令。fresh 依次运行两种模型参数、指纹、绘图和 Ciallo。最后的轮转配置仅用于验证保留的兼容接口。
+
+```bash
+python3 integration/native_client.py --baseline dist/cloudops.codex-candy-eval-1.4.8-x86_64-unknown-linux-gnu.tar.gz
+python3 integration/model-update.py fresh
+python3 integration/upgrade-148.py cancel
+python3 integration/account-pool.py baseline
+```
+
+**单装分析再共存。** 从全新 3.65.0 启动，加 `--cache-fixture`。先验证无 Candy 时分析插件可单独加载，再装 Candy。检查未配置轮转的导航需在 baseline 创建轮转前运行。模型目录初次可短暂返回 502，脚本只等待目录可读。
+
+```bash
+python3 integration/insights.py alone
+python3 integration/native_client.py --baseline dist/cloudops.codex-candy-eval-1.4.8-x86_64-unknown-linux-gnu.tar.gz
+python3 integration/insights.py identify
+node integration/insights-browser.mjs candy
+python3 integration/account-pool.py baseline
+python3 integration/insights.py refresh
+python3 integration/insights.py coexist
+python3 integration/switch-host.py 0 3.65.0
+python3 integration/insights.py check
+node integration/insights-browser.mjs
+```
+
+每次用完整的新库验证归档，CPR 会拒绝同版本不同摘要的重复上传。各脚本均要求本机回环夹具。运行期间不要并行执行多个改变账本的步骤。
+
+---
+
 # 1.4.7 账号池、周额度和自动轮转
 
 使用下方的隔离宿主流程。以官方 CPR 3.53.1 启动，注册 3.54.5 为唯一 `--matrix-cpr-dir`，并加 `--pool-quota-fixture`。该选项把具备周额度的合成 OAuth 账号和请求全部指向回环夹具，生成端点复用本机可用的 libzstd 解码 OAuth 请求。准备已发布的 1.4.6 和最终 1.4.7 归档，依次执行：

@@ -30,6 +30,7 @@ parser.add_argument('--library-dir',type=Path)
 parser.add_argument('--upgrade-cpr-dir',type=Path)
 parser.add_argument('--matrix-cpr-dir',type=Path,action='append',default=[])
 parser.add_argument('--pool-quota-fixture', action='store_true')
+parser.add_argument('--cache-fixture', action='store_true')
 args=parser.parse_args()
 WORK=ROOT/'.runtime/integration';WORK.mkdir(parents=True,exist_ok=True)
 CPR=args.cpr_dir.resolve()
@@ -153,6 +154,15 @@ class Mock(http.server.BaseHTTPRequestHandler):
         rid='resp_fixture_'+str(index);mid='msg_fixture_'+str(index)
         item={'id':mid,'type':'message','role':'assistant','status':'completed','content':[{'type':'output_text','text':text,'annotations':[]}]}
         response={'id':rid,'object':'response','status':'completed','model':model,'output':[item],'usage':{'input_tokens':20,'output_tokens':5,'total_tokens':25,'input_tokens_details':{'cached_tokens':0},'output_tokens_details':{'reasoning_tokens':0}}}
+        if args.cache_fixture and model == 'eval-pool':
+            # The first request for each alias is made through the source Key.
+            alias = self.observation['account']
+            if alias in ('F', 'G'):
+                total, cached = (100000, 95000) if alias == 'F' else (300000, 120000)
+                response['usage'].update(input_tokens=total, total_tokens=total+5,
+                                         input_tokens_details={'cached_tokens': cached})
+            else:
+                response['usage'].pop('input_tokens_details')
         events=[('response.created',{'response':dict(response,status='in_progress',output=[])}),('response.output_item.added',{'output_index':0,'item':dict(item,status='in_progress',content=[])}),('response.content_part.added',{'item_id':mid,'output_index':0,'content_index':0,'part':{'type':'output_text','text':'','annotations':[]}}),('response.output_text.delta',{'item_id':mid,'output_index':0,'content_index':0,'delta':text}),('response.output_text.done',{'item_id':mid,'output_index':0,'content_index':0,'text':text}),('response.output_item.done',{'output_index':0,'item':item})]
         if quota:=self.pool_quota(self.observation['account']):
             events.insert(1, ('codex.rate_limits', {'plan_type':quota['plan'],'rate_limits':{'allowed':True,'limit_reached':False,
@@ -221,6 +231,7 @@ try:
         print((RUNTIME/'app.log').read_text(errors='replace').replace(password, '[REDACTED]')[-4500:]);raise
     control={'root':str(RUNTIME),'username':'eval-admin','password':password,'base':'http://127.0.0.1:18380'}
     if args.pool_quota_fixture:control['pool_quota_fixture']=True
+    if args.cache_fixture:control['cache_fixture']=True
     (WORK/'control.json').write_text(json.dumps(control));(WORK/'control.json').chmod(0o600)
     control_written=True
     print('Isolated CPR host ready on 127.0.0.1:18380',flush=True)

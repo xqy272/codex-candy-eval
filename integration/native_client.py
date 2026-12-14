@@ -25,13 +25,15 @@ class Client:
   status,result=self.raw(path,data)
   if status>=300:raise RuntimeError(f'{path}: HTTP {status}: {result.get("message",result.get("error",{}))}')
   return result.get('data',result)
+ page_id='codex-candy-eval'
  def extension(self):
   views=self.api('/api/admin/plugins/extensions')
+  views=[v for v in views if any(p['id']==self.page_id for p in v['pages'])]
   if (WORK/'state.json').exists():
    selected=json.loads((WORK/'state.json').read_text()).get('instanceId')
    matching=[v for v in views if v['target']['instanceId']==selected]
    if matching:return matching[0]
-  return next(v for v in views if any(p['id']=='codex-candy-eval'for p in v['pages']))
+  return next(iter(views))
  def route(self,path,data=None,timeout=45):
   t=self.extension()['target'];prefix='/api/admin/plugins/extensions/'+t['instanceId']+'/'+t['artifactSha256']+'/'+str(t['revision'])+'/api/'
   return self.raw(prefix+path,data,timeout)

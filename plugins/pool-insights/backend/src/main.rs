@@ -1,0 +1,208 @@
+#[path = "../../../../shared/accounts.rs"]
+mod accounts;
+mod history;
+mod usage;
+
+use accounts::{account_facts, account_label, client_keys, now_ms, scoped_accounts};
+use gateway_plugin_sdk::{
+    ErrorCode, Manifest, PluginFault,
+    call::{data::QuotaFactsQuery, management::*},
+    client::{PluginBuilder, PluginSession, SessionConfig, TypedCall, TypedReply},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+const MANIFEST: &[u8] = include_bytes!("../../plugin.json");
+
+fn registration() -> ManagementRegistration {
+    ManagementRegistration {
+        routes: ["snapshot", "history", "usage", "refresh"]
+            .map(|path| ManagementRoute {
+                method: "POST".into(),
+                path: format!("api/{path}"),
+                request_content_types: vec!["application/json".into()],
+                response_content_types: vec!["application/json".into()],
+            })
+            .into(),
+        resources: ["web/index.html", "web/app.js", "web/app.css"]
+            .map(|path| ManagementResource {
+                path: path.into(),
+                public: false,
+            })
+            .into(),
+        pages: vec![ManagementPage {
+            id: "codex-pool-insights".into(),
+            title: "账号池分析".into(),
+            description: Some("额度与缓存趋势".into()),
+            entry: "web/index.html".into(),
+            icon: None,
+        }],
+        callbacks: vec![],
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Query {
+    client_key_id: Option<String>,
+    end: Option<i64>,
+    after: Option<String>,
+    ids: Option<Vec<String>>,
+}
+
+fn invalid() -> PluginFault {
+    PluginFault::new(ErrorCode::InvalidInput, "无效范围")
+}
+async fn dispatch(
+    call: &TypedCall<ManagementRequest>,
+    lock: &Mutex<()>,
+) -> Result<Value, PluginFault> {
+    let host = &call.host;
+    let path = call.request.path.as_str();
+    if call.request.method != "POST" || call.payload.len() > 8192 {
+        return Err(invalid());
+    }
+    if path == "api/refresh" {
+        return accounts::refresh(
+            lock,
+            host,
+            serde_json::from_slice(&call.payload).map_err(|_| invalid())?,
+        )
+        .await;
+    }
+    let q: Query = serde_json::from_slice(&call.payload).map_err(|_| invalid())?;
+    let mut keys = client_keys(host).await?;
+    keys.retain(|k| k.enabled);
+    if q.client_key_id
+        .as_ref()
+        .is_some_and(|id| !keys.iter().any(|k| &k.id == id))
+    {
+        return Err(invalid());
+    }
+    let now = now_ms();
+    let end = q.end.unwrap_or(now);
+    if end > now || now - end > history::HOUR {
+        return Err(invalid());
+    }
+    let all = account_facts(host, Some("openai".into())).await?;
+    let mut rows = scoped_accounts(host, all, q.client_key_id.clone()).await?;
+    rows.sort_by(|a, b| a.account_id.cmp(&b.account_id));
+    let mut next = None;
+    match path {
+        "api/usage" => {
+            return usage::analyze(
+                host,
+                q.client_key_id,
+                rows.into_iter().map(|a| a.account_id).collect(),
+                end,
+            )
+            .await;
+        }
+        "api/snapshot" => {
+            if let Some(after) = q.after {
+                rows.retain(|a| a.account_id > after)
+            }
+            if rows.len() > 100 {
+                rows.truncate(100);
+                next = rows.last().map(|a| a.account_id.clone())
+            }
+        }
+        "api/history" => {
+            let ids = q.ids.ok_or_else(invalid)?;
+            if ids.is_empty() || ids.len() > 8 {
+                return Err(invalid());
+            }
+            rows.retain(|a| ids.contains(&a.account_id));
+            if rows.len() != ids.len() {
+                return Err(PluginFault::new(ErrorCode::Conflict, "范围已变化"));
+            }
+        }
+        _ => return Err(invalid()),
+    }
+    let mut values = vec![];
+    for chunk in rows.chunks(8) {
+        let mut tasks = tokio::task::JoinSet::new();
+        for row in chunk {
+            let host = host.clone();
+            let id = row.account_id.clone();
+            let name = account_label(row);
+            let enabled = row.enabled;
+            let history = path == "api/history";
+            tasks.spawn(async move {
+                if history {
+                    let week = history::load(&host, &id, history::WEEK, end).await;
+                    let short = history::load(&host, &id, history::SHORT, end).await;
+                    return json!({"id":id,"week":week,"short":short});
+                }
+                let details = host.quota_details(QuotaFactsQuery { account_id: id.clone() })
+                    .await.ok()
+                    .filter(|d| d.account_id == id && d.schema_version == 1)
+                    .map(|d| {
+                        let windows: Vec<_> = d.windows.iter()
+                            .filter(|w| matches!(w.key.as_str(), history::WEEK | history::SHORT))
+                            .collect();
+                        json!({"observed":d.observed_at_ms,"limited":d.limit_reached,"windows":windows})
+                    });
+                json!({"id":id,"name":name,"enabled":enabled,"quota":details})
+            });
+        }
+        while let Some(value) = tasks.join_next().await {
+            values.push(value.map_err(|_| invalid())?)
+        }
+    }
+    if path == "api/history" {
+        Ok(json!({"rows":values}))
+    } else {
+        Ok(json!({"keys":keys,"rows":values,"next":next,"end":end}))
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let session = PluginSession::accept(
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+        SessionConfig::default(),
+    )
+    .await?;
+    let manifest = Manifest::from_author_slice(MANIFEST)?;
+    let h = session.handshake();
+    if h.plugin_id != manifest.plugin_id()?
+        || h.contributes != manifest.contributes
+        || h.configuration != json!({})
+    {
+        return Err("插件握手不匹配".into());
+    }
+    let instance = h.instance_id.clone();
+    let lock = Arc::new(Mutex::new(()));
+    let plugin = PluginBuilder::from_json(MANIFEST)?
+        .management(registration(), move |call| {
+            let lock = lock.clone();
+            let instance = instance.clone();
+            async move {
+                let (status, value) = match dispatch(&call, &lock).await {
+                    Ok(mut v) => {
+                        v["instance"] = json!(instance);
+                        (200, v)
+                    }
+                    Err(e) => match e.code {
+                        ErrorCode::Conflict
+                        | ErrorCode::InvalidInput
+                        | ErrorCode::PermissionDenied => {
+                            (409, json!({"error":"账号范围或请求已变化，请重新读取"}))
+                        }
+                        _ => (502, json!({"error":"宿主读取失败，请稍后重试"})),
+                    },
+                };
+                Ok(TypedReply::new(ManagementResponse {
+                    status,
+                    content_type: "application/json".into(),
+                    headers: vec![],
+                })
+                .with_payload(serde_json::to_vec(&value).map_err(|_| invalid())?))
+            }
+        })?
+        .build()?;
+    session.run(plugin).await?;
+    Ok(())
+}

@@ -123,7 +123,14 @@ elif sys.argv[1:] in (['business'], ['baseline']):
     assert projected['warmup'] is not None
     checkpoint('Native quota bridge kept independent 7-day resets, 5-hour limits and source scope; rotation started off')
 
-    until(lambda: 'eval-pool' in route('api/models', {'clientKeyId': source})['models'])
+    def catalog_ready():
+        status, value = client.route('api/models', {'clientKeyId': source})
+        if status == 502:
+            return False
+        assert status == 200
+        return 'eval-pool' in value['models']
+
+    until(catalog_ready)
     for alias, account in accounts.items():
         seed = {'id': 'pool-history-' + alias.lower(), 'accountId': account, 'clientKeyId': source,
                 'model': 'eval-pool', 'effort': '', 'kind': 'candy'}

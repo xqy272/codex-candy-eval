@@ -1,0 +1,141 @@
+{
+  "date": "2026-12-14",
+  "release": "1.4.8",
+  "archives": {
+    "candy-eval": {
+      "archive": "cloudops.codex-candy-eval-1.4.8-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "d97403a362db951728a85255ea8c0d14ab3c5372a616f3f0c658ec575dc3d0ef",
+      "bytes": 7833341,
+      "files": 22,
+      "protocol": 7,
+      "target": {
+        "os": "linux",
+        "architecture": "x86_64"
+      },
+      "binarySha256": "11eac3990952daa9f1c5a96350187ca47a5116d5a4d06d51d83452661e27c56e",
+      "maxGlibc": "2.28",
+      "resources": 20,
+      "sourceBytesMatch": true
+    },
+    "pool-insights": {
+      "archive": "cloudops.codex-pool-insights-1.4.8-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "fd6b222e647f9de6649792fa8e00fccad1de5de8b35b49f92e5370809bf86936",
+      "bytes": 946459,
+      "files": 8,
+      "protocol": 7,
+      "target": {
+        "os": "linux",
+        "architecture": "x86_64"
+      },
+      "binarySha256": "6835332d90b5a97fb0e1749c0d62a348192f0ee415ca78fea19f914ef9f167fe",
+      "maxGlibc": "2.28",
+      "resources": 6,
+      "sourceBytesMatch": true
+    }
+  },
+  "hostArchiveSha256": {
+    "3.54.5": "852e2867fc265f454f11ff1ed476ec3ff4b164aa7869342bbbb7b11892b4111a",
+    "3.65.0": "f9db8d3c492fe1a2b7ac0b625e1723fd1650fb1e0d178bb2d52f20369c6bba87"
+  },
+  "baselineCandySha256": "71465539beb78507eadf44235af9c5409915d633af7ef36fc6bbe32c273bd79a",
+  "tests": {
+    "pinnedSources": 96,
+    "candyRust": 45,
+    "candyUI": 54,
+    "poolRust": 5,
+    "poolUI": 10,
+    "rustfmt": true,
+    "clippyDenyWarnings": true,
+    "productionBuilds": 2
+  },
+  "candyStateDeclarationsIdentical": 7,
+  "sameInstanceUpgrades": [
+    {
+      "rotation": "enabled",
+      "order": "plugin-first",
+      "ledgerBeforeAfter": [
+        10,
+        10
+      ],
+      "uncertainCalls": [
+        1,
+        1
+      ]
+    },
+    {
+      "rotation": "paused",
+      "order": "host-first",
+      "oldRunningOn365": false,
+      "ledgerBeforeAfter": [
+        10,
+        10
+      ],
+      "uncertainCalls": [
+        1,
+        1
+      ]
+    },
+    {
+      "rotation": "unconfigured",
+      "order": "plugin-first",
+      "ledgerBeforeAfter": [
+        1,
+        1
+      ]
+    }
+  ],
+  "freshCandy365": {
+    "models": [
+      "CPR accepts both GPT-6.2 IDs from a loopback upstream; default omits effort while explicit xhigh reaches the fixture",
+      "New fingerprint tasks on the fresh host retain strict-three ranking with both GPT-6.2 candidates",
+      "Pelican v2 sends the revised prompt, saves both-wheel SVG fixtures, and the existing Ciallo flow still completes"
+    ],
+    "cancel": "stopped user_stopped",
+    "loopbackGenerations": 19,
+    "loopbackQuotaReads": 10
+  },
+  "finalCoexistence365": {
+    "analysisInstalledFirst": true,
+    "disableEachAndRestart": true,
+    "candyChecks": [
+      "Native quota bridge kept independent 7-day resets, 5-hour limits and source scope; rotation started off",
+      "Same-bucket Provider history distinguished Plus and Pro after controlled completed requests",
+      "Opt-in setup created a dedicated group, rejected a stale setting write and routed the bound Key to the earliest reset",
+      "Explicit batch refresh preserved the good observation on a failed account and rejected an account outside the pool",
+      "Host maintenance rotated from the low weekly balance to the next backup; the bound Key followed and the source group kept all members",
+      "Pausing automatic rotation preserved the existing scoped Key and group membership"
+    ],
+    "loopbackGenerations": 6,
+    "loopbackQuotaReads": 22,
+    "browserLedgerDelta": [
+      0,
+      0
+    ],
+    "explicitPoolRefreshRounds": 2,
+    "quotaGetsPerRound": 6,
+    "scopeRequests": 3,
+    "scopeInput": 400020,
+    "scopeCached": 215000,
+    "longInput": 400000,
+    "longUncached": 185000,
+    "longWeightedHitPercent": 53.75,
+    "omittedCacheProjectedAsZero": true,
+    "viewportWidths": [
+      1440,
+      390,
+      320
+    ]
+  },
+  "realModelCalls": 0,
+  "productionAccess": false,
+  "cleanup": {
+    "temporaryDatabaseAndCredentialsRemoved": true,
+    "controlFileRemoved": true,
+    "portsClosed": {
+      "15432": true,
+      "16379": true,
+      "18380": true,
+      "18381": true
+    }
+  }
+}

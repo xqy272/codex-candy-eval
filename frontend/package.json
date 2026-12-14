@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "vue-tsc --noEmit && vite build",
+    "build:pool": "vue-tsc -p insights --noEmit && vite build insights",
+    "test:pool": "playwright test -c insights/playwright.config.ts",
     "test:ui": "playwright test"
   },
   "dependencies": {

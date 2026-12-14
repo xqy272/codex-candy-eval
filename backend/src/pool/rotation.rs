@@ -96,6 +96,10 @@ pub(super) async fn load(host: &HostClient) -> Result<View, PluginFault> {
     }
 }
 
+pub(crate) async fn configured(host: &HostClient) -> Result<bool, PluginFault> {
+    Ok(load(host).await?.record.settings.is_some())
+}
+
 async fn write(host: &HostClient, view: View) -> Result<View, PluginFault> {
     let (saved, _): (StatePutResult, _) = callback(
         host,

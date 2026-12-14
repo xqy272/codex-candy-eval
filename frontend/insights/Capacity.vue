@@ -1,0 +1,182 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { forecast, hour, label, num, planName, summarize, time, windows, type Account } from './metrics'
+const props = defineProps<{ rows: Account[]; plan: string; end: number; mode: string; horizon: number }>()
+const emit = defineEmits<{ show: [ids: string[], title: string] }>()
+const custom = ref(1)
+const stats = computed(() => windows.map((k) => ({ k, ...summarize(props.rows, k, props.end) })))
+const projection = computed(() =>
+  forecast(props.rows, props.end, props.horizon, props.mode, custom.value),
+)
+const max = computed(() => Math.max(0.01, ...projection.value.points.flatMap((p) => [p.left, p.gap])))
+const risk = computed(() => projection.value.points.find((p) => p.gap > 0.00001))
+const next = computed(
+  () => props.rows.filter((a) => a.recovery).sort((a, b) => a.recovery! - b.recovery!)[0],
+)
+const peak = computed(() => Math.max(0.01, ...stats.value[0].bins.map((b) => b.points)))
+const busy = computed(() => stats.value[0].bins.findIndex((b) => b.points === peak.value))
+</script>
+<template>
+  <section>
+    <div class="line">
+      <h2>
+        {{ planName(plan) }} <small>· {{ rows.length }} 个启用</small>
+      </h2>
+      <label v-if="mode === 'custom' && plan"
+        >周份额 / 天 <input type="number" min="0.01" step=".1" v-model.number="custom"
+      /></label>
+      <button v-if="next" class="link" @click="emit('show', [next.row.id], '下一次可能恢复')">
+        可能恢复 {{ time(next.recovery) }} ↗
+      </button>
+      <small v-else>暂无可确认的恢复排期</small>
+    </div>
+    <p v-if="!plan">档位证据不足，暂不合并份数。点窗口查看各号观测。</p>
+    <div class="grid">
+      <button
+        v-for="s in stats"
+        :key="s.k"
+        class="stat"
+        @click="
+          emit(
+            'show',
+            rows.map((a) => a.row.id),
+            label[s.k] + ' · 观测依据',
+          )
+        "
+      >
+        <span>{{ label[s.k] }} · 账面余量 ↗</span>
+        <strong>{{
+          !plan
+            ? '待确认'
+            : s.known
+              ? num(s.shares) + ' 份'
+              : s.applicable || s.unknown
+                ? '未知'
+                : '不适用'
+        }}</strong>
+        <span v-if="plan" class="track"
+          ><i :style="{ width: (100 * s.shares) / (s.applicable || 1) + '%' }"></i
+        ></span>
+        <small>有效 {{ s.known }} / 适用 {{ s.applicable }} · 适用性未知 {{ s.unknown }}</small>
+        <small v-if="plan"
+          >受限账号余量 {{ num(s.frozen) }} 份 · 24h 增量
+          {{ s.samples ? num(s.total / 100) + ' 份' : '未知' }}（{{ s.samples }} 号）</small
+        >
+      </button>
+    </div>
+    <template v-if="plan"
+      ><div class="line">
+        <h3>周窗口趋势</h3>
+        <b :class="{ warn: risk }">{{
+          risk
+            ? '首个缺口时段截至 ' + time(risk.time)
+            : projection.points.length
+              ? '情景内未见缺口'
+              : '样本不足，仅显示观测和重置'
+        }}</b>
+      </div>
+      <div class="plots">
+        <div>
+          <small>已用增量 · 过去 24h / 每小时</small>
+          <div class="bars">
+            <button
+              v-for="(bin, i) in stats[0].bins"
+              :key="i"
+              :class="{ missing: !bin.ids.size }"
+              :aria-label="
+                time(end + (i - 24) * hour) +
+                ' · ' +
+                (bin.ids.size ? num(bin.points / 100) + ' 份' : '缺数据')
+              "
+              :title="
+                time(end + (i - 24) * hour) +
+                ' · ' +
+                (bin.ids.size ? num(bin.points / 100) + ' 份' : '缺数据')
+              "
+              @click="
+                emit(
+                  'show',
+                  [...bin.ids],
+                  time(end + (i - 24) * hour) +
+                    ' · 观测增量 ' +
+                    (bin.ids.size ? num(bin.points / 100) + ' 份' : '未知'),
+                )
+              "
+            >
+              <i v-if="bin.ids.size" :style="{ height: Math.max(2, (bin.points / peak) * 100) + '%' }" />
+            </button>
+          </div>
+          <small
+            >峰值 {{ busy >= 0 ? num(peak / 100) + ' 份 · ' + time(end + (busy - 24) * hour) : '未知' }} ·
+            斜纹缺测</small
+          >
+        </div>
+        <div>
+          <small>预计余量 / <span class="warn">累计缺口</span> · 未来 {{ horizon }}h</small>
+          <div v-if="projection.points.length" class="bars forecast">
+            <button
+              v-for="p in projection.points"
+              :key="p.time"
+              :title="time(p.time) + ' · 剩 ' + num(p.left) + ' / 缺 ' + num(p.gap)"
+              :aria-label="time(p.time) + ' 预计余量 ' + num(p.left) + ' 缺口 ' + num(p.gap)"
+              @click="
+                emit('show', p.ids, time(p.time) + ' · 剩 ' + num(p.left) + ' / 缺 ' + num(p.gap) + ' 份')
+              "
+            >
+              <i :style="{ height: (p.left / max) * 100 + '%' }" /><i
+                class="gap"
+                :style="{ height: (p.gap / max) * 100 + '%' }"
+              />
+            </button>
+          </div>
+          <div v-else class="empty">没有可靠速率或余量</div>
+          <small
+            >当前 → {{ time(end + horizon * hour) }} ·
+            {{ projection.dual ? '双窗配对推演' : '仅周窗估算，5H 另见排期' }}</small
+          >
+        </div>
+      </div>
+      <div v-if="stats[1].applicable">
+        <small>5H 已用增量 · 过去 24h / 每小时 · 独立刻度</small>
+        <div class="bars short">
+          <button
+            v-for="(bin, i) in stats[1].bins"
+            :key="i"
+            :class="{ missing: !bin.ids.size }"
+            :title="
+              time(end + (i - 24) * hour) +
+              ' · ' +
+              (bin.ids.size ? num(bin.points / 100) + ' 份' : '缺数据')
+            "
+            @click="
+              emit(
+                'show',
+                [...bin.ids],
+                time(end + (i - 24) * hour) +
+                  ' · 5H 增量 ' +
+                  (bin.ids.size ? num(bin.points / 100) + ' 份' : '未知'),
+              )
+            "
+          >
+            <i
+              v-if="bin.ids.size"
+              :style="{
+                height:
+                  Math.max(
+                    2,
+                    (bin.points / Math.max(0.01, ...stats[1].bins.map((b) => b.points))) * 100,
+                  ) + '%',
+              }"
+            />
+          </button>
+        </div>
+      </div>
+      <details>
+        <summary>推演依据与覆盖</summary>
+        常态取滚动 24h 观测增量除以 24，忙时模拟其中最高单小时。每个适用账号至少 3 段、覆盖 12
+        小时，双窗另需每号至少 3 次同步增长。按周重置先后消耗，区间末仅计一次已知重置，后续 5H
+        起点未知。缺口累计，恢复仍需实测。自定义仅指定周需求。不同窗口和套餐不能相加。
+      </details></template
+    >
+  </section>
+</template>

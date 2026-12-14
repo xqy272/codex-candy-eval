@@ -1,0 +1,265 @@
+//! Aggregate narrow facts in memory. No prompts, pricing, cache keys or request IDs leave this call.
+use crate::history::{DAY, HOUR};
+use gateway_plugin_sdk::{PluginFault, call::services::usage::*, client::HostClient};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashSet};
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Counts {
+    requests: u64,
+    counted: u64,
+    comparable: u64,
+    unknown: u64,
+    invalid: u64,
+    failed: u64,
+    recovered: u64,
+    known_input: u128,
+    input: u128,
+    cached: u128,
+}
+
+impl Counts {
+    fn add(&mut self, r: &UsageRecordFact) {
+        self.requests += u64::from(r.request_counted);
+        self.recovered += u64::from(r.recovered);
+        self.failed += u64::from(matches!(
+            r.data.outcome,
+            UsageOutcome::Failed | UsageOutcome::Cancelled | UsageOutcome::Incomplete
+        ));
+        if !r.usage_counted {
+            return;
+        }
+        self.counted += 1;
+        let t = &r.data.tokens;
+        self.known_input += u128::from(t.input_tokens.unwrap_or_default().0);
+        match (t.input_tokens, t.cached_input_tokens) {
+            (Some(i), Some(c)) if c <= i => {
+                self.comparable += 1;
+                self.input += u128::from(i.0);
+                self.cached += u128::from(c.0);
+            }
+            (Some(_), Some(_)) => self.invalid += 1,
+            _ => self.unknown += 1,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Scan {
+    ids: HashSet<String>,
+    duplicates: u64,
+    total: Counts,
+    groups: BTreeMap<(String, String, String, String, u8), Counts>,
+    hours: BTreeMap<i64, Counts>,
+    anomalies: Vec<Value>,
+    anomaly_count: u64,
+}
+
+impl Scan {
+    fn add(&mut self, r: UsageRecordFact, allowed: &HashSet<String>, end: i64) {
+        if !self.ids.insert(r.id.clone()) {
+            self.duplicates += 1;
+            return;
+        }
+        let d = &r.data;
+        let model = d.model.as_deref().unwrap_or("未知");
+        let account = d
+            .account_ref
+            .as_ref()
+            .filter(|v| allowed.contains(*v))
+            .cloned()
+            .unwrap_or_default();
+        let size = match d.tokens.input_tokens.map(|v| v.0) {
+            None => 0,
+            Some(0..=9999) => 1,
+            Some(10000..=99999) => 2,
+            _ => 3,
+        };
+        let group = (
+            d.client_key_ref.clone(),
+            model.into(),
+            d.client_transport.clone(),
+            account.clone(),
+            size,
+        );
+        self.groups.entry(group).or_default().add(&r);
+        self.hours
+            .entry((d.started_at_ms - (end - DAY)).div_euclid(HOUR))
+            .or_default()
+            .add(&r);
+        self.total.add(&r);
+        if r.usage_counted
+            && let (Some(i), Some(c)) = (d.tokens.input_tokens, d.tokens.cached_input_tokens)
+            && i.0 >= 10000
+            && u128::from(c.0) * 2 < u128::from(i.0)
+        {
+            self.anomaly_count += 1;
+            if self.anomalies.len() < 100 {
+                self.anomalies.push(json!({"time":d.started_at_ms,"key":d.client_key_ref,"model":model,"account":account,
+                "transport":d.client_transport,"input":i.0,"cached":c.0,"recovered":r.recovered}));
+            }
+        }
+    }
+}
+
+async fn statistics(
+    host: &HostClient,
+    filter: UsageReadFilter,
+) -> Result<Option<u64>, PluginFault> {
+    let mut reader = host
+        .query_usage_statistics(QueryUsageStatistics {
+            filter,
+            group_by: UsageGrouping::KeyModel,
+            batch_size: Some(32),
+        })
+        .await?;
+    let result = reader.next_batch().await;
+    reader.close().await?;
+    Ok(result?.and_then(|batch| {
+        batch.items.into_iter().find_map(|item| match item {
+            UsageReadItem::Statistics(s) if s.group.is_none() => {
+                Some(s.metrics.native_request_count.0)
+            }
+            _ => None,
+        })
+    }))
+}
+
+pub async fn analyze(
+    host: &HostClient,
+    key: Option<String>,
+    allowed: HashSet<String>,
+    end: i64,
+) -> Result<Value, PluginFault> {
+    let filter = UsageReadFilter {
+        routing_group_ref: None,
+        records: UsageRecordFilter {
+            start_ms: end - DAY,
+            end_ms: end,
+            provider: Some("openai".into()),
+            model: None,
+            account_ref: None,
+            client_key_ref: key.clone(),
+        },
+    };
+    let native = statistics(host, filter.clone()).await.ok().flatten();
+    let mut reader = host
+        .scan_usage_records(ScanUsageRecords {
+            filter,
+            batch_size: Some(512),
+        })
+        .await?;
+    let mut scan = Scan::default();
+    let mut partial = false;
+    'scan: loop {
+        match reader.next_batch().await {
+            Ok(Some(batch)) => {
+                for item in batch.items {
+                    if let UsageReadItem::Record(r) = item {
+                        if key.as_ref().is_some_and(|k| k != &r.data.client_key_ref)
+                            || !(end - DAY..end).contains(&r.data.started_at_ms)
+                            || r.data.provider.as_deref() != Some("openai")
+                        {
+                            partial = true;
+                            continue;
+                        }
+                        scan.add(*r, &allowed, end);
+                        if scan.groups.len() >= 1500 || scan.ids.len() >= 200_000 {
+                            partial = true;
+                            break 'scan;
+                        }
+                    }
+                }
+            }
+            Ok(None) => break,
+            Err(_) => {
+                partial = true;
+                break;
+            }
+        }
+    }
+    reader.close().await?;
+    let groups:Vec<_>=scan.groups.into_iter().map(|((key,model,transport,account,size),counts)|json!({
+        "key":key,"model":model,"transport":transport,"account":account,"size":size,"counts":counts
+    })).collect();
+    Ok(
+        json!({"end":end,"partial":partial,"nativeRequests":native,"total":scan.total,"unique":scan.ids.len(),
+        "duplicates":scan.duplicates,"groups":groups,"hours":scan.hours,"anomalies":scan.anomalies,"anomalyCount":scan.anomaly_count}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn eligibility_and_weighted_inputs() {
+        let mut scan = Scan::default();
+        for (id, i, c, valid) in [
+            ("1", 100000, Some(95000), true),
+            ("2", 300000, Some(120000), true),
+            ("2", 300000, Some(120000), true),
+            ("3", 50000, None, true),
+            ("4", 100000, Some(0), false),
+            ("5", 10, Some(11), true),
+        ] {
+            let row = UsageRecordFact {
+                id: id.into(),
+                usage_counted: valid,
+                request_counted: valid,
+                recovered: !valid,
+                user_agent: None,
+                reasoning_effort: None,
+                subagent_kind: None,
+                request_kind: None,
+                routing_scope: None,
+                routing_group_refs: vec![],
+                data: UsageRecordData {
+                    client_key_ref: "k".into(),
+                    provider: Some("openai".into()),
+                    account_ref: None,
+                    requested_model: None,
+                    model: None,
+                    protocol: String::new(),
+                    operation: String::new(),
+                    endpoint: String::new(),
+                    client_transport: "ws".into(),
+                    service_tier: None,
+                    started_at_ms: 1,
+                    completed_at_ms: None,
+                    outcome: UsageOutcome::Succeeded,
+                    cost: UsageCost::Unavailable,
+                    tokens: UsageTokens {
+                        input_tokens: Some(UsageCount(i)),
+                        cached_input_tokens: c.map(UsageCount),
+                        ..Default::default()
+                    },
+                },
+            };
+            scan.add(row, &HashSet::new(), DAY);
+        }
+        let t = scan.total;
+        assert_eq!(
+            (
+                t.counted,
+                t.comparable,
+                t.unknown,
+                t.invalid,
+                t.recovered,
+                scan.duplicates
+            ),
+            (4, 2, 1, 1, 1, 1)
+        );
+        assert_eq!(
+            (
+                t.input,
+                t.cached,
+                t.input - t.cached,
+                t.cached * 10000 / t.input
+            ),
+            (400000, 215000, 185000, 5375)
+        );
+        assert_eq!(scan.anomaly_count, 1);
+    }
+}

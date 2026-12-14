@@ -75,6 +75,7 @@ elif stage in ("paused", "enabled", "empty"):
     if stage == "enabled":
         r = route("pool/overview", {})["rotation"]["record"]
         route("pool/rotation", {"expectedRevision": r["revision"], "settings": {**r["settings"], "enabled": True}})
+    wait(lambda: "eval-candy" in ledger())
     snapshot = observe()
     settings = snapshot["rotation"]["settings"]
     assert (settings is None if stage == "empty" else settings["enabled"] == (stage == "enabled"))

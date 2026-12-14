@@ -15,7 +15,7 @@ import HostDialog from './components/HostDialog.vue'
 import AccountPool from './components/AccountPool.vue'
 const w = reactive(workspace())
 const viewingPool = ref(false)
-const navOptions = [{ label: '测试', value: 'test' }, { label: '记录', value: 'history' }, { label: '账号池', value: 'pool' }]
+const navOptions = computed(() => [{ label: '测试', value: 'test' }, { label: '记录', value: 'history' }, ...(w.legacyRotation ? [{ label: '旧版轮转', value: 'pool' }] : [])])
 const typeOptions = kinds
 const currentNav = computed({ get: () => viewingPool.value ? 'pool' : w.nav, set: (value: string) => {
   viewingPool.value = value === 'pool'

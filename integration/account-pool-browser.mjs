@@ -27,7 +27,7 @@ try {
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(control.base + '/plugins/' + state.instanceId + '/codex-candy-eval')
   const frame = page.frameLocator('iframe')
-  await frame.getByRole('radio', { name: '账号池', exact: true }).click()
+  await frame.getByRole('radio', { name: state.poolArchiveSha256 ? '账号池' : '旧版轮转', exact: true }).click()
   await frame.getByRole('heading', { name: '周额度预测', exact: true }).waitFor()
   await frame.getByText('已关闭', { exact: true }).waitFor()
   await frame.getByRole('combobox', { name: '账号范围', exact: true }).click()

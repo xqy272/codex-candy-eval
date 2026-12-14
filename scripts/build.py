@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import tempfile
 import subprocess
 from verify_sources import verify
 from check_package import check
@@ -19,6 +20,9 @@ def run(args, cwd=ROOT):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True, choices=TARGETS)
+    parser.add_argument("--plugin", choices=["candy", "pool"], default="candy")
+    parser.add_argument("--zig", action="store_true", help="Linux GLIBC 2.28 发行构建")
+    parser.add_argument("--package-only", action="store_true", help="使用已验证的前端和目标二进制")
     args = parser.parse_args()
     cli = shutil.which(os.environ.get("PLUGIN_CLI", "cpr-plugin"))
     if not cli:
@@ -27,12 +31,30 @@ def main():
     if not npm:
         parser.error("需要 Node.js 24+ 和 npm")
     verify()
-    run([npm, "ci", "--no-audit", "--no-fund"], ROOT / "frontend")
-    run([npm, "run", "build"], ROOT / "frontend")
-    run(["cargo", "+1.99.1", "build", "--release", "--locked", "--target", args.target, "--target-dir", ROOT / "backend/target", "--manifest-path", ROOT / "backend/Cargo.toml"])
-    run([cli, "package", "--manifest", ROOT / "plugin.json", "--binary", ROOT / f"backend/target/{args.target}/release/cpr-candy-eval", "--target", args.target, "--resource-map", "web=frontend/dist", "--output-dir", ROOT / "dist"])
-    manifest = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-    check(ROOT / f"dist/{manifest['publisher']}.{manifest['name']}-{manifest['version']}-{args.target}.tar.gz")
+    pool = args.plugin == "pool"
+    project = ROOT / "plugins/pool-insights" if pool else ROOT
+    ui = ROOT / ("frontend/insights/dist" if pool else "frontend/dist")
+    manifest = json.loads((project / "plugin.json").read_text(encoding="utf-8"))
+    backend = project / "backend"
+    binary = backend / "target" / args.target / "release" / ("cpr-pool-insights" if pool else "cpr-candy-eval")
+    if not args.package_only:
+        run([npm, "ci", "--no-audit", "--no-fund"], ROOT / "frontend")
+        run([npm, "run", "build:pool" if pool else "build"], ROOT / "frontend")
+        run(["cargo", "+1.99.1", "zigbuild" if args.zig else "build", "--release", "--locked",
+             "--target", args.target + (".2.28" if args.zig else ""), "--target-dir", backend / "target",
+             "--manifest-path", backend / "Cargo.toml"])
+    resources = {name: ui / name[4:] if name.startswith("web/") else ROOT / name
+                 for name in manifest["resources"]}
+    with tempfile.TemporaryDirectory() as directory:
+        stage = Path(directory)
+        shutil.copyfile(project / "plugin.json", stage / "plugin.json")
+        for name, source in resources.items():
+            (stage / name).parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(source, stage / name)
+        run([cli, "package", "--manifest", stage / "plugin.json", "--binary", binary,
+             "--target", args.target, "--output-dir", ROOT / "dist"])
+    check(ROOT / f"dist/{manifest['publisher']}.{manifest['name']}-{manifest['version']}-{args.target}.tar.gz",
+          {**resources, manifest["main"]: binary})
 
 
 if __name__ == "__main__":

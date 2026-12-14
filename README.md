@@ -1,22 +1,34 @@
 # codex-candy-eval
 
-CPR 原生插件，版本 **1.4.7**，提供账号池周额度管理，以及糖果题、模型指纹、画鹈鹕和 Ciallo 响应测试。页面沿用 CPR 的主题和控件。Linux x86_64 安装包包含程序、管理页、字体和固定检测资源。
+**1.4.8** 提供两个独立的 CPR 原生插件。两包均适用 Linux x86_64、glibc 2.28+。从 [GitHub Releases](https://github.com/xqy272/codex-candy-eval/releases/tag/v1.4.8) 选择安装包和同名 `.sha256`，核对摘要后上传至 CPR 插件管理。
+
+| 入口 | 安装包前缀 | 宿主范围 |
+| --- | --- | --- |
+| 模型测试 | `cloudops.codex-candy-eval` | `>=3.53.1, <=3.65.0`，本轮实测 3.54.5、3.65.0 |
+| 账号池分析 | `cloudops.codex-pool-insights` | 仅 3.65.0，可单独安装 |
 
 ## 安装与升级
 
-本版新增「账号池」，可按业务 Key 的账号范围查看周额度、重置排期和缺口预测，批量查询额度，并为绑定专用分组的业务 Key 配置自动轮转。
-
-本版构建文件为 `dist/cloudops.codex-candy-eval-1.4.7-x86_64-unknown-linux-gnu.tar.gz` 及同名 `.sha256`。从发布页下载后，上传至 CPR 插件管理并核对摘要，打开“模型测试”。 [GitHub Releases](https://github.com/xqy272/codex-candy-eval/releases)
-
-要求 Linux x86_64、glibc 2.28+。宿主声明为 `>=3.53.1, <3.61.0`，按自用需求放行至 3.60.x。组件对齐 CPR 3.54.5 的 UI 0.13.1。实际验收版本及原实例升级路径见 [验收记录](docs/verification.md)。遮罩覆盖插件页面，弹窗面板随宿主可见区域调整。
+建议先停止活动测试，备份数据库和应用数据，在 CPR 3.54.5 的**原实例切换 Candy 版本**，再按 [CPR 3.65.0 迁移说明](https://github.com/zyycn/codex-proxy-rs/releases/tag/v3.65.0) 停止共用数据库的旧网关并升级宿主。已先升级宿主时，1.4.7 可能停止加载，仍可上传 1.4.8 并在原实例切换。已测路径、限制和摘要见[验收记录](docs/verification.md)。
 
 已有用户在**原实例切换版本**，保留插件 ID `cloudops.codex-candy-eval`。升级前结束活动请求，备份数据库与应用数据，并按宿主提示检查清单。已有报告、暂停任务、冻结题目及样本继续可读。旧版指纹补测需要新建批次，其他测试按原条件恢复。旧同步记录与旧独立任务继续在“记录”查看。
 
 需要退回旧版时，停止任务并使用升级前成套备份；跨版本原地降级未经验证。
 
-## 账号池
+## 账号池分析
 
-- 从「模型测试 → 账号池」选择全部 OpenAI 账号或一个业务 Key。选择 Key 时，采用 CPR 校验的账号范围。总览显示已确认的周余量、24 小时观测用量、最近重置、短窗口受限数量和数据覆盖。账号明细支持搜索、筛选和按重置时间排序，点账号可查看观测详情。
+- 「总览」显示全部 OpenAI 账号或指定 Key 目前可接触的共享额度。按套餐分别查看 5H、周窗和滚动 24 小时增量。点状态、窗口、时段或重置排期查看账号证据。不同窗口和档位分开计量，每份等于同档位单号的完整窗口。
+- 重新读取只取宿主观测。「查询额度」通过 CPR 请求上游，作用于当前筛选内的启用账号，失败项可单独重试。宿主未提供可靠档位时可看单号，但不汇总份数。5H 新鲜度为 30 分钟，周窗为 24 小时，过重置点需新观测。
+- 未来 5 小时、24 小时和 7 天可按常态、忙时或自定义需求推演。样本不足会退回排期或仅周窗估算。Pro 100、200、500 的 5H 适用性依据 [OpenAI 窗口说明](https://help.openai.com/en/articles/20001516-managing-usage-with-gpt-6-astra-in-work-and-codex)，泛称 Pro 不推断具体档位。
+- 「分析」按账号及周期检查末次观测和未用上界。缓存数据按请求当时的 Key 查询，可按模型、客户端传输、输入规模和可判定账号的当前套餐分层。未缓存输入含新增内容，无法据此判断换号损失。可比范围以宿主字段为准。CPR 3.65.0 在一次受控响应中把省略的缓存明细投影为零，插件无法还原原始缺失。
+- 「策略预演」的来源和当前成员由本页临时指定。不会接管旧实例、改动分组或绑定。导出提供可复制的脱敏统计摘要。算法和读取上限见[架构说明](docs/architecture.md)。
+
+## Candy 旧版轮转
+
+新实例默认显示“测试”和“记录”。在 1.4.7 已保存过轮转设置的实例保留“旧版轮转”，沿用原配置和专用组。升级不会主动暂停、启用或迁移轮转。
+
+
+- 从「模型测试 → 旧版轮转」选择全部 OpenAI 账号或一个业务 Key。选择 Key 时，采用 CPR 校验的账号范围。总览显示已确认的周余量、24 小时观测用量、最近重置、短窗口受限数量和数据覆盖。账号明细支持搜索、筛选和按重置时间排序，点账号可查看观测详情。
 - 预测支持 24 小时、3 天和 7 天，提供常态、忙时和自定义消耗。每种套餐单独计算，一份相当于该套餐单个账号的完整周额度。时间轴显示预计余量和缺口，重置时点取自每个账号的额度观测。到期后等待新观测确认。预测以周窗口为口径，五小时额度和运行时准入由 CPR 管理。
 - 「重新读取」获取 CPR 已有观测。打开账号池时也会定期读取。「查询额度」通过 CPR 查询上游，支持整池、单个账号及重试失败的账号。排期显示已知周重置和 CPR 全局预热配置，按账号配置的额度桶预热在 CPR 账号页管理。
 - 「轮转设置」可选全部或指定来源账号，并设置主力账号数、最低周余量和备用补位顺序。开启后插件创建专用分组，并由 CPR 的维护回调按额度补位。把业务 Key 绑定到专用分组后，该 Key 根据当前成员路由。暂停会保留当前成员。换位会改变后续请求的候选范围，依赖原账号的续接由客户端与 CPR 处理。
@@ -89,12 +101,18 @@ cargo +1.99.1 test --manifest-path backend/Cargo.toml --locked
 npm --prefix frontend ci
 npm --prefix frontend run build
 npm --prefix frontend run test:ui
+cargo +1.99.1 fmt --manifest-path plugins/pool-insights/backend/Cargo.toml -- --check
+cargo +1.99.1 clippy --manifest-path plugins/pool-insights/backend/Cargo.toml --all-targets --locked -- -D warnings
+cargo +1.99.1 test --manifest-path plugins/pool-insights/backend/Cargo.toml --locked
+npm --prefix frontend run build:pool
+npm --prefix frontend run test:pool
 python scripts/verify_sources.py
 export PLUGIN_CLI=/path/to/cpr-plugin
-python scripts/build.py --target x86_64-unknown-linux-gnu
+python scripts/build.py --target x86_64-unknown-linux-gnu --zig
+python scripts/build.py --target x86_64-unknown-linux-gnu --plugin pool --zig
 ```
 
-脚本从自身路径定位工程，使用锁文件、验证固定资源，再通过官方 CLI 打包并独立检查。交叉编译需配置目标工具链与链接器。安装包位于 dist，不进入 Git。
+Windows 使用 `npm.cmd`。两套前端共用锁文件，账号池前端位于 `frontend/insights`。跨环境完成发行构建后可加 `--package-only` 使用已编译的二进制和网页，需单独核对 GLIBC 符号。脚本从自身路径定位工程，使用锁文件、验证固定资源，再通过官方 CLI 打包并独立检查。交叉编译需配置目标工具链与链接器。安装包位于 dist，不进入 Git。
 
 Linux 发行程序可使用 cargo-zigbuild 0.24.1 与 Zig 0.15.2 执行 `cargo +1.99.1 zigbuild --release --locked --manifest-path backend/Cargo.toml --target x86_64-unknown-linux-gnu.2.28`，再由官方 `cpr-plugin` 打包。
 
@@ -102,7 +120,7 @@ Linux 发行程序可使用 cargo-zigbuild 0.24.1 与 Zig 0.15.2 执行 `cargo +
 
 ## 来源与许可
 
-本项目 [MIT](LICENSE)。96 个固定来源文件及 SHA-256 见 [vendor/SOURCES.json](vendor/SOURCES.json)，许可文本见 licenses。
+账号池包仅携带本项目、Vue 和 gateway-plugin-sdk 的许可。检测器、题库和下列富文本及字体资源只用于 Candy。本项目 [MIT](LICENSE)。96 个固定来源文件及 SHA-256 见 [vendor/SOURCES.json](vendor/SOURCES.json)，许可文本见 licenses。
 
 - gateway-plugin-sdk：CPR v3.53.1 的公开 SDK，Apache-2.0。展开 workspace 元数据并移除开发依赖。使用协议 7、management v2、maintenance v1，兼容性以真实宿主测试为准。
 - LM Fingerprint Detector Rust SDK 0.2.0，固定 6.2 序列检查修订 `33fb43f`，MIT，仅本地加载和评分。 [上游修订](https://github.com/Ikaleio/lm-detector/commit/33fb43f26670be0ed7817ab13e5c4c4731ccb76a)

@@ -114,7 +114,7 @@ pub fn registration() -> ManagementRegistration {
         pages: vec![ManagementPage {
             id: "codex-candy-eval".into(),
             title: "模型测试".into(),
-            description: Some("模型测试与账号池周额度管理".into()),
+            description: Some("模型测试与旧版轮转".into()),
             entry: "web/index.html".into(),
             icon: None,
         }],
@@ -287,6 +287,7 @@ async fn dispatch(
         ("GET", "api/snapshot") => {
             let accounts = crate::pool::account_facts(&call.host, Some("openai".into())).await?;
             let keys = crate::pool::client_keys(&call.host).await?;
+            let legacy = crate::pool::rotation::configured(&call.host).await.ok();
             let active = state
                 .active
                 .lock()
@@ -294,7 +295,7 @@ async fn dispatch(
                 .as_ref()
                 .map(|a| a.id.clone());
             Ok(
-                json!({"accounts":accounts,"keys":keys,"detectorVersion":state.detector.built_at(),"activeId":active}),
+                json!({"legacyRotation":legacy,"accounts":accounts,"keys":keys,"detectorVersion":state.detector.built_at(),"activeId":active}),
             )
         }
         ("POST", "api/models") => {

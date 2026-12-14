@@ -133,6 +133,7 @@ async function mock(
               return encode({ version: state.version })
             case 'api/snapshot':
               return encode({
+                legacyRotation: !!o.pool,
                 accounts: o.empty
                   ? []
                   : (o.accounts ?? [
@@ -350,7 +351,7 @@ test('账号池按套餐算周容量，预测跨越错峰重置并标出缺口',
   page.on('pageerror', error => errors.push(error.message))
   await mock(page, { pool: true, opaque: true })
   await page.goto('/')
-  await navigate(page, '账号池')
+  await navigate(page, '旧版轮转')
   await expect(page.getByTestId('pool-weekly-remaining')).toHaveText('0.45 / 2 份')
   await expect(page.getByText('预计出现周额度缺口')).toBeVisible()
   await expect(page.getByText(/约 1\.5 小时/)).toBeVisible()
@@ -375,7 +376,7 @@ test('账号池按套餐算周容量，预测跨越错峰重置并标出缺口',
   await expect(page.getByRole('table', { name: '账号额度' }).getByRole('row')).toHaveCount(3)
   await expect(page.getByTestId('pool-weekly-remaining')).toHaveText('0.45 / 2 份')
   await navigate(page, '测试')
-  await navigate(page, '账号池')
+  await navigate(page, '旧版轮转')
   await expect(page.getByRole('combobox', { name: '账号范围', exact: true })).toContainText('Key · 日常业务')
   expect((await calls(page)).filter((call: any) => ['api/pool/refresh', 'api/pool/rotation', 'api/run', 'api/batch-submit'].includes(call.path))).toHaveLength(0)
   expect(errors).toEqual([])
@@ -384,7 +385,7 @@ test('账号池按套餐算周容量，预测跨越错峰重置并标出缺口',
 test('账号池保留查询成功项并仅重试失败账号', async ({ page }) => {
   await mock(page, { pool: true })
   await page.goto('/')
-  await navigate(page, '账号池')
+  await navigate(page, '旧版轮转')
   await expect(page.getByTestId('pool-weekly-remaining')).toHaveText('0.45 / 2 份')
   await page.getByRole('button', { name: '查询额度', exact: true }).click()
   await expect(page.getByText('额度查询完成 · 3 个已读取 · 1 个不支持 · 1 个失败', { exact: true })).toBeVisible()
@@ -406,7 +407,7 @@ test('账号池轮转设置在窄屏和深色主题可操作，暂停保留组�
   await mock(page, { pool: true, dark: true, opaque: true })
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/')
-  await navigate(page, '账号池')
+  await navigate(page, '旧版轮转')
   await expect(page.getByTestId('pool-weekly-remaining')).toHaveText('0.45 / 2 份')
   await page.screenshot({ path: testInfo.outputPath('account-pool-dark-mobile.png'), fullPage: true, animations: 'disabled' })
   await page.getByRole('combobox', { name: '账号范围', exact: true }).click()

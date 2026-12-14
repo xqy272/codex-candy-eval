@@ -8,7 +8,7 @@ import re
 import tarfile
 
 
-def check(archive: Path):
+def check(archive: Path, sources=None):
     expected = Path(str(archive) + ".sha256").read_text(encoding="utf-8").split()[0]
     actual = hashlib.sha256(archive.read_bytes()).hexdigest()
     if actual != expected:
@@ -51,9 +51,19 @@ def check(archive: Path):
         binary = files[manifest["main"]]
         if binary[:5] != b"\x7fELF\x02" or int.from_bytes(binary[18:20], "little") != 62:
             raise ValueError("程序不是 Linux x86_64 ELF")
-    source = json.loads(files["vendor/SOURCES.json"])
-    if source["detectorRevision"] != "sha256:" + hashlib.sha256(files["data/shared_detector.bin"]).hexdigest():
-        raise ValueError("检测器来源摘要不匹配")
+    if sources is not None and (set(sources) != set(packaged["files"]) or
+                                any(files[k] != path.read_bytes() for k, path in sources.items())):
+        raise ValueError("包内文件与构建产物不一致")
+    if manifest["name"] == "codex-pool-insights":
+        if set(manifest["resources"]) != {"web/index.html", "web/app.js", "web/app.css",
+                                           "LICENSE", "licenses/gateway-plugin-sdk.txt", "licenses/vue.txt"}:
+            raise ValueError("分析包资源不匹配")
+    elif manifest["name"] == "codex-candy-eval":
+        source = json.loads(files["vendor/SOURCES.json"])
+        if source["detectorRevision"] != "sha256:" + hashlib.sha256(files["data/shared_detector.bin"]).hexdigest():
+            raise ValueError("检测器来源摘要不匹配")
+    else:
+        raise ValueError("未知插件")
     result = {"archive": str(archive), "sha256": actual, "bytes": archive.stat().st_size, "files": len(files), "protocol": packaged["protocolVersion"], "target": target}
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return result

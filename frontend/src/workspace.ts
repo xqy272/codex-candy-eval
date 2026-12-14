@@ -26,6 +26,7 @@ export function workspace() {
     repeats = ref(1),
     outputVersion = ref('svg-v1'),
     concurrency = ref(2)
+  const legacyRotation = ref(false)
   const accounts = ref<Account[]>([]),
     keys = ref<ClientKey[]>([]),
     models = ref<string[]>([]),
@@ -408,6 +409,7 @@ export function workspace() {
         await readWorkspace()
       }
       const snap = await api.snapshot()
+      legacyRotation.value = snap.legacyRotation !== false
       accounts.value = snap.accounts
       keys.value = snap.keys.filter((k) => k.enabled)
       if (!keys.value.some((k) => k.id === keyId.value))
@@ -652,6 +654,7 @@ export function workspace() {
     repeats,
     outputVersion,
     concurrency,
+    legacyRotation,
     accounts,
     keys,
     models,
