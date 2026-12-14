@@ -5,11 +5,7 @@ use crate::{
 };
 use gateway_plugin_sdk::{
     ErrorCode, PluginFault,
-    call::{
-        data::AccountFactsQuery,
-        host::{KeyListRequest, ModelListRequest},
-        management::*,
-    },
+    call::{host::ModelListRequest, management::*},
     client::{TypedCall, TypedReply},
 };
 use serde::Deserialize;
@@ -25,6 +21,7 @@ pub struct AppState {
     pub(crate) active: Mutex<Option<Active>>,
     pub(crate) admission: tokio::sync::Mutex<()>,
     pub(crate) workers: Mutex<HashMap<String, Worker>>,
+    pub(crate) pool: Arc<crate::pool::PoolState>,
 }
 pub(crate) struct Worker {
     pub account_id: String,
@@ -50,6 +47,7 @@ impl AppState {
             active: Mutex::new(None),
             admission: tokio::sync::Mutex::new(()),
             workers: Mutex::new(HashMap::new()),
+            pool: Arc::default(),
         }
     }
 }
@@ -95,6 +93,10 @@ pub fn registration() -> ManagementRegistration {
             route("POST", "api/batch-submit"),
             route("POST", "api/batch-stop"),
             route("POST", "api/account-stop"),
+            route("POST", "api/pool/overview"),
+            route("POST", "api/pool/refresh"),
+            route("POST", "api/pool/rotation"),
+            route("POST", "api/pool/reconcile"),
         ],
         resources: [
             "web/index.html",
@@ -112,7 +114,7 @@ pub fn registration() -> ManagementRegistration {
         pages: vec![ManagementPage {
             id: "codex-candy-eval".into(),
             title: "模型测试".into(),
-            description: Some("糖果题、模型指纹、画鹈鹕与 Ciallo".into()),
+            description: Some("模型测试与账号池周额度管理".into()),
             entry: "web/index.html".into(),
             icon: None,
         }],
@@ -241,6 +243,19 @@ async fn dispatch(
         return Err(fault(ErrorCode::InvalidInput, "读取接口不能带正文"));
     }
     match (call.request.method.as_str(), call.request.path.as_str()) {
+        ("POST", "api/pool/overview") => {
+            crate::pool::overview(&state.pool, &call.host, body(call)?).await
+        }
+        ("POST", "api/pool/refresh") => {
+            crate::pool::refresh(&state.pool, &call.host, body(call)?).await
+        }
+        ("POST", "api/pool/rotation") => {
+            crate::pool::rotation::save(&state.pool, &call.host, body(call)?).await
+        }
+        ("POST", "api/pool/reconcile") => {
+            let _: gateway_plugin_sdk::client::Empty = body(call)?;
+            crate::pool::rotation::run(&state.pool, &call.host).await
+        }
         ("GET", "api/tasks") => crate::jobs::list(&state, &call.host).await,
         ("GET", "api/workspace") => crate::workspace::get(&call.host).await,
         ("POST", "api/workspace") => crate::workspace::save(&state, &call.host, body(call)?).await,
@@ -270,45 +285,8 @@ async fn dispatch(
             crate::jobs::action(&state, &call.host, &req.id, &call.request.path).await
         }
         ("GET", "api/snapshot") => {
-            let mut accounts = Vec::new();
-            let mut cursor = None;
-            loop {
-                let page = call
-                    .host
-                    .account_facts(AccountFactsQuery {
-                        provider_id: Some("openai".into()),
-                        cursor: cursor.clone(),
-                        limit: 200,
-                    })
-                    .await?;
-                accounts.extend(page.accounts);
-                if page.next_cursor.is_none() {
-                    break;
-                }
-                if page.next_cursor == cursor || accounts.len() > 10_000 {
-                    return Err(history::invalid());
-                }
-                cursor = page.next_cursor;
-            }
-            let mut keys = Vec::new();
-            let mut cursor = None;
-            loop {
-                let page = call
-                    .host
-                    .list_keys(KeyListRequest {
-                        cursor: cursor.clone(),
-                        limit: 200,
-                    })
-                    .await?;
-                keys.extend(page.keys);
-                if page.next_cursor.is_none() {
-                    break;
-                }
-                if page.next_cursor == cursor || keys.len() > 10_000 {
-                    return Err(history::invalid());
-                }
-                cursor = page.next_cursor;
-            }
+            let accounts = crate::pool::account_facts(&call.host, Some("openai".into())).await?;
+            let keys = crate::pool::client_keys(&call.host).await?;
             let active = state
                 .active
                 .lock()

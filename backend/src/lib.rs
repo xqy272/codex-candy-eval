@@ -5,6 +5,7 @@ pub mod jobs;
 mod management;
 pub mod migration;
 pub mod model;
+mod pool;
 pub mod prompts;
 mod workspace;
 
@@ -29,7 +30,12 @@ pub fn plugin(data: &Path) -> Result<ComposedPlugin, Box<dyn std::error::Error>>
                 move |call| {
                     let state = Arc::clone(&maintenance_state);
                     async move {
-                        jobs::tick(state, &call).await?;
+                        let pool = Arc::clone(&state.pool);
+                        let (result, ()) = tokio::join!(
+                            jobs::tick(state, &call),
+                            pool::rotation::maintain(&pool, &call.host),
+                        );
+                        result?;
                         Ok(gateway_plugin_sdk::client::TypedReply::new(
                             gateway_plugin_sdk::client::Empty {},
                         ))

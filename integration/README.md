@@ -1,3 +1,20 @@
+# 1.4.7 账号池、周额度和自动轮转
+
+使用下方的隔离宿主流程。以官方 CPR 3.53.1 启动，注册 3.54.5 为唯一 `--matrix-cpr-dir`，并加 `--pool-quota-fixture`。该选项把具备周额度的合成 OAuth 账号和请求全部指向回环夹具，生成端点复用本机可用的 libzstd 解码 OAuth 请求。准备已发布的 1.4.6 和最终 1.4.7 归档，依次执行：
+
+```bash
+python3 integration/native_client.py --baseline dist/cloudops.codex-candy-eval-1.4.6-x86_64-unknown-linux-gnu.tar.gz
+python3 integration/account-pool.py upgrade
+python3 integration/account-pool.py business
+python3 integration/switch-host.py 0 3.54.5
+python3 integration/account-pool.py later-host
+node integration/account-pool-browser.mjs
+```
+
+业务夹具核对所选 Key 的范围、错峰重置、同桶历史、批量查询部分失败、轮转设置冲突和后台补位。专用组绑定的同一 Key 先走即将重置的主力，再走有余量的备用。暂停后核对成员保留。浏览器验收真实 CPR iframe 的预测键盘交互、明细和设置弹窗，以及 390px 深色与 320px 布局。结果位于 `.runtime/integration/account-pool-{native,browser}.json`。使用下方同一清理流程删除临时数据库及控制凭据。
+
+---
+
 # 1.4.6 指纹更新、经典鹈鹕与 CPR 3.54.5
 
 使用下方的隔离宿主流程。以已校验的官方 CPR 3.53.1 启动，注册 3.54.5 为唯一 `--matrix-cpr-dir`，准备已发布 1.4.5 和最终 1.4.6 两份归档。依次执行：

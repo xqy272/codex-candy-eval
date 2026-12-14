@@ -1,0 +1,67 @@
+{
+  "version": "1.4.7",
+  "observedAtUtc": "2026-12-14T03:48:54.767640+00:00",
+  "archive": {
+    "sha256": "71465539beb78507eadf44235af9c5409915d633af7ef36fc6bbe32c273bd79a",
+    "bytes": 7829250,
+    "files": 22,
+    "resources": 20,
+    "binarySha256": "39168d51ac6bc48cb4e166dfdf502519a6519891a686b6ddf5d1dc3f8def92c3",
+    "maximumGlibc": "GLIBC_2.28",
+    "protocol": 7,
+    "originalStateDeclarationsUnchanged": true,
+    "allDeclaredResourceBytesMatch": true
+  },
+  "hostDeclaration": ">=3.53.1, <3.61.0",
+  "nativeHosts": [
+    {
+      "version": "3.53.1",
+      "officialArchiveSha256": "a378588aa3fbc0dffbf5309093c27432d7d36078e13b9e9d1cc4d93043037b82",
+      "binarySha256": "ccbe7d37b9ab42599119353c5f39569a55b065877af43824ab9bf964244ecf77"
+    },
+    {
+      "version": "3.54.5",
+      "officialArchiveSha256": "852e2867fc265f454f11ff1ed476ec3ff4b164aa7869342bbbb7b11892b4111a",
+      "binarySha256": "9b19019fcdd258fb6ed53da0b577a3a3c7e7a30e0a365a8e2c5414b0e4e37d23"
+    }
+  ],
+  "checks": {
+    "rustFmt": true,
+    "clippyWarningsDenied": true,
+    "rustTestsPassed": 45,
+    "pinnedSourcesVerified": 96,
+    "frontendProductionBuild": true,
+    "uiTestsPassed": 54,
+    "nativeBusiness": [
+      "Published 1.4.6 state survived the same-instance upgrade on CPR 3.53.1",
+      "Native quota bridge kept independent 7-day resets, 5-hour limits and source scope; rotation started off",
+      "Same-bucket Provider history distinguished Plus and Pro after controlled completed requests",
+      "Opt-in setup created a dedicated group, rejected a stale setting write and routed the bound Key to the earliest reset",
+      "Explicit batch refresh preserved the good observation on a failed account and rejected an account outside the pool",
+      "Host maintenance rotated from the low weekly balance to the next backup; the bound Key followed and the source group kept all members",
+      "Pausing automatic rotation preserved the existing scoped Key and group membership",
+      "CPR 3.54.5 kept the source pool, paused rotation and old records, and supplied the global warmup settings"
+    ],
+    "nativeBrowser": [
+      "Native iframe rendered real scope, staggered resets and a keyboard-accessible shortage forecast",
+      "Reset drill-down and rotation settings showed the saved source and paused state",
+      "390px dark and 320px layouts fit; viewing sent zero controlled generation requests and raised zero page errors"
+    ]
+  },
+  "controlledQuotaReads": 10,
+  "controlledGeneration": {
+    "eval-candy": 1,
+    "eval-pool": 5
+  },
+  "realModelRequests": 0,
+  "cleanup": {
+    "temporaryDatabaseAndCredentialsRemoved": true,
+    "controlFileRemoved": true,
+    "portsClosed": {
+      "18380": true,
+      "18381": true,
+      "15432": true,
+      "16379": true
+    }
+  }
+}

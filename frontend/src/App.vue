@@ -12,10 +12,14 @@ import HistoryList, { type HistoryRow } from './components/HistoryList.vue'
 import ArtworkComparison from './components/ArtworkComparison.vue'
 import WorkspaceFeedback from './components/WorkspaceFeedback.vue'
 import HostDialog from './components/HostDialog.vue'
+import AccountPool from './components/AccountPool.vue'
 const w = reactive(workspace())
-const navOptions = [{ label: '测试', value: 'test' }, { label: '记录', value: 'history' }]
+const viewingPool = ref(false)
+const navOptions = [{ label: '测试', value: 'test' }, { label: '记录', value: 'history' }, { label: '账号池', value: 'pool' }]
 const typeOptions = kinds
-const currentNav = computed({ get: () => w.nav, set: (value: string) => {
+const currentNav = computed({ get: () => viewingPool.value ? 'pool' : w.nav, set: (value: string) => {
+  viewingPool.value = value === 'pool'
+  if (viewingPool.value) { window.scrollTo(0, 0); return }
   w.nav = value === 'history' ? 'history' : 'test'
 }})
 const currentKind = computed({ get: () => w.kind, set: (value: string) => w.chooseKind(value) })
@@ -63,7 +67,7 @@ function dismissResult() { if (canCloseResult()) resultOpen.value = false }
       <ZPageHeader v-if="isPreview" title="模型测试" description="独立预览" />
       <header class="page-heading">
         <ZSegmented v-model="currentNav" aria-label="插件导航" :options="navOptions" />
-        <div class="heading-actions">
+        <div v-if="!viewingPool" class="heading-actions">
           <ZPopover trigger="click">
             <template #reference><ZButton size="small" variant="text">保留规则</ZButton></template>
             <section class="help-popover" aria-label="保留规则说明"><h2>保留规则</h2><p>历史有容量上限，旧的已结束检测可能淘汰</p><p>排队、执行与等待处理的检测受到保护</p></section>
@@ -71,9 +75,10 @@ function dismissResult() { if (canCloseResult()) resultOpen.value = false }
           <ZButton size="small" :disabled="w.loading || isPreview" :loading="w.loading && !isPreview" @click="w.refresh">刷新</ZButton>
         </div>
       </header>
-      <p v-if="isPreview" class="feedback notice">从 CPR 插件入口打开后，可读取账号并发起检测</p>
-      <WorkspaceFeedback v-if="!resultOpen" :w="w" />
-      <section v-if="w.nav === 'test'" class="test-workbench">
+      <KeepAlive><AccountPool v-if="viewingPool" /></KeepAlive>
+      <p v-if="isPreview && !viewingPool" class="feedback notice">从 CPR 插件入口打开后，可读取账号并发起检测</p>
+      <WorkspaceFeedback v-if="!resultOpen && !viewingPool" :w="w" />
+      <section v-if="!viewingPool && w.nav === 'test'" class="test-workbench">
         <ZSegmented v-model="currentKind" class="type-tabs" aria-label="测试类型" :options="typeOptions" />
         <RequestPanel :w="w" />
         <div class="workspace">
@@ -81,10 +86,10 @@ function dismissResult() { if (canCloseResult()) resultOpen.value = false }
           <ResultWorkspace :w="w" @open="openAccount" />
         </div>
       </section>
-      <section v-else class="history-workspace">
+      <section v-else-if="!viewingPool" class="history-workspace">
         <HistoryList :w="w" @open="openHistory" />
       </section>
-      <HostDialog v-model="resultOpen" :title="dialogTitle" width="72rem" :draggable="false" :before-close="canCloseResult" @closed="resultClosed">
+      <HostDialog v-if="!viewingPool" v-model="resultOpen" :title="dialogTitle" width="72rem" :draggable="false" :before-close="canCloseResult" @closed="resultClosed">
         <template #header="{ titleId }">
           <div class="result-dialog-heading">
             <h2 :id="titleId">{{ dialogTitle }}</h2>
@@ -97,7 +102,7 @@ function dismissResult() { if (canCloseResult()) resultOpen.value = false }
         <ResultWorkspace :w="w" dialog @open="openAccount" />
         <template #footer><ZButton @click="dismissResult">{{ historyAccountDetail ? '返回批次' : w.detailOpen ? '关闭结果' : '关闭批次' }}</ZButton></template>
       </HostDialog>
-      <ArtworkComparison :w="w" />
+      <ArtworkComparison v-if="!viewingPool" :w="w" />
     </main>
   </ZConfigProvider>
 </template>

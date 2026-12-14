@@ -1,18 +1,25 @@
 # codex-candy-eval
 
-CPR 原生模型测试插件，版本 **1.4.6**。使用 CPR 官方 UI 组件，随宿主主题同步配色、字体、圆角和控件密度。提供糖果题、模型指纹、画鹈鹕和 Ciallo 响应测试。开始前显示队列任务余量，暂停记录保留且不占队列名额，页面按活动情况调整刷新频率。选择账号后提交一个批次，离开页面后由 CPR 继续执行。Linux x86_64 安装包包含程序、管理页、字体和固定检测资源，无需独立服务。
+CPR 原生插件，版本 **1.4.7**，提供账号池周额度管理，以及糖果题、模型指纹、画鹈鹕和 Ciallo 响应测试。页面沿用 CPR 的主题和控件。Linux x86_64 安装包包含程序、管理页、字体和固定检测资源。
 
 ## 安装与升级
 
-本版更新模型指纹库与评分器，收录 GPT-6.2 Sol 和 Astra。画鹈鹕默认使用经典 SVG 原题，并支持预览里复用同一份 SVG 图形。
+本版新增「账号池」，可按业务 Key 的账号范围查看周额度、重置排期和缺口预测，批量查询额度，并为绑定专用分组的业务 Key 配置自动轮转。
 
-本版构建文件为 `dist/cloudops.codex-candy-eval-1.4.6-x86_64-unknown-linux-gnu.tar.gz` 及同名 `.sha256`。从发布页下载后，上传至 CPR 插件管理并核对摘要，打开“模型测试”。 [v1.4.6 Release](https://github.com/xqy272/codex-candy-eval/releases/tag/v1.4.6)
+本版构建文件为 `dist/cloudops.codex-candy-eval-1.4.7-x86_64-unknown-linux-gnu.tar.gz` 及同名 `.sha256`。从发布页下载后，上传至 CPR 插件管理并核对摘要，打开“模型测试”。 [GitHub Releases](https://github.com/xqy272/codex-candy-eval/releases)
 
 要求 Linux x86_64、glibc 2.28+。宿主声明为 `>=3.53.1, <3.61.0`，按自用需求放行至 3.60.x。组件对齐 CPR 3.54.5 的 UI 0.13.1。实际验收版本及原实例升级路径见 [验收记录](docs/verification.md)。遮罩覆盖插件页面，弹窗面板随宿主可见区域调整。
 
 已有用户在**原实例切换版本**，保留插件 ID `cloudops.codex-candy-eval`。升级前结束活动请求，备份数据库与应用数据，并按宿主提示检查清单。已有报告、暂停任务、冻结题目及样本继续可读。旧版指纹补测需要新建批次，其他测试按原条件恢复。旧同步记录与旧独立任务继续在“记录”查看。
 
 需要退回旧版时，停止任务并使用升级前成套备份；跨版本原地降级未经验证。
+
+## 账号池
+
+- 从「模型测试 → 账号池」选择全部 OpenAI 账号或一个业务 Key。选择 Key 时，采用 CPR 校验的账号范围。总览显示已确认的周余量、24 小时观测用量、最近重置、短窗口受限数量和数据覆盖。账号明细支持搜索、筛选和按重置时间排序，点账号可查看观测详情。
+- 预测支持 24 小时、3 天和 7 天，提供常态、忙时和自定义消耗。每种套餐单独计算，一份相当于该套餐单个账号的完整周额度。时间轴显示预计余量和缺口，重置时点取自每个账号的额度观测。到期后等待新观测确认。预测以周窗口为口径，五小时额度和运行时准入由 CPR 管理。
+- 「重新读取」获取 CPR 已有观测。打开账号池时也会定期读取。「查询额度」通过 CPR 查询上游，支持整池、单个账号及重试失败的账号。排期显示已知周重置和 CPR 全局预热配置，按账号配置的额度桶预热在 CPR 账号页管理。
+- 「轮转设置」可选全部或指定来源账号，并设置主力账号数、最低周余量和备用补位顺序。开启后插件创建专用分组，并由 CPR 的维护回调按额度补位。把业务 Key 绑定到专用分组后，该 Key 根据当前成员路由。暂停会保留当前成员。换位会改变后续请求的候选范围，依赖原账号的续接由客户端与 CPR 处理。
 
 ## 使用
 
@@ -67,7 +74,7 @@ Ciallo 列表摘要最多保存 512 字节，按两行显示。执行时显示�
 
 队列最多 16 份排队、执行和保存中的子任务；等待处理不占队列名额，仍计入历史和样本存储。最多保留 100 份任务、约 12 MB 样本和 100 份批次元数据，优先淘汰已结束旧任务，保护未结束及等待处理的任务。糖果重复次数占用对应子任务数；指纹三样本属于同一子任务。每份回答正文最多 48 KiB，样本分别存取；活动正文预览最多 4096 字符，不把大流全部写入状态。批次元数据与子任务独立淘汰，缺失时明确提示部分记录已淘汰。旧 history/details 保留边界不变。
 
-不合成“健康分”，不自动禁用或移组账号，也没有新增定时检测。
+模型测试的账号启停和分组继续由 CPR 管理。账号池的轮转仅管理专用分组的成员。
 
 ## 构建与验证
 
@@ -89,15 +96,15 @@ python scripts/build.py --target x86_64-unknown-linux-gnu
 
 脚本从自身路径定位工程，使用锁文件、验证固定资源，再通过官方 CLI 打包并独立检查。交叉编译需配置目标工具链与链接器。安装包位于 dist，不进入 Git。
 
-1.4.6 发行程序使用 cargo-zigbuild 0.24.1 与 Zig 0.15.2 执行 `cargo +1.99.1 zigbuild --release --locked --manifest-path backend/Cargo.toml --target x86_64-unknown-linux-gnu.2.28`，再由 CPR 3.54.5 源码构建的官方 `cpr-plugin` 打包。
+Linux 发行程序可使用 cargo-zigbuild 0.24.1 与 Zig 0.15.2 执行 `cargo +1.99.1 zigbuild --release --locked --manifest-path backend/Cargo.toml --target x86_64-unknown-linux-gnu.2.28`，再由官方 `cpr-plugin` 打包。
 
 真实宿主、受控上游和页面测试见 [integration](integration/README.md)，持久化与恢复规则见 [架构说明](docs/architecture.md)，验证范围和边界见 [验收记录](docs/verification.md)。CI 模板在 ci/github-actions.yml，尚未启用。
 
 ## 来源与许可
 
-本项目 [MIT](LICENSE)。93 个固定来源文件及 SHA-256 见 [vendor/SOURCES.json](vendor/SOURCES.json)，许可文本见 licenses。
+本项目 [MIT](LICENSE)。96 个固定来源文件及 SHA-256 见 [vendor/SOURCES.json](vendor/SOURCES.json)，许可文本见 licenses。
 
-- gateway-plugin-sdk：CPR v3.35.1 的公开 SDK，Apache-2.0；展开 workspace 元数据并移除开发依赖。使用协议 7、management v2、maintenance v1，兼容性以真实宿主测试为准。
+- gateway-plugin-sdk：CPR v3.53.1 的公开 SDK，Apache-2.0。展开 workspace 元数据并移除开发依赖。使用协议 7、management v2、maintenance v1，兼容性以真实宿主测试为准。
 - LM Fingerprint Detector Rust SDK 0.2.0，固定 6.2 序列检查修订 `33fb43f`，MIT，仅本地加载和评分。 [上游修订](https://github.com/Ikaleio/lm-detector/commit/33fb43f26670be0ed7817ab13e5c4c4731ccb76a)
 - 指纹参考数据固定至 `97180b3`，共 76 个候选，built_at 为 `2026-11-23T06:25:02.164646+00:00`。 [上游快照](https://github.com/Ikaleio/lm-detector/commit/97180b3b5da7069930c5244c758aa004f183b231)
 - codex-proxy-ui v0.13.1，Apache-2.0，组件和样式编入包内并消费宿主主题。Vue 为 MIT，DOMPurify 选用 Apache-2.0。

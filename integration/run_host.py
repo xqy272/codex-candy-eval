@@ -29,6 +29,7 @@ parser.add_argument('--redis-server',type=Path,required=True)
 parser.add_argument('--library-dir',type=Path)
 parser.add_argument('--upgrade-cpr-dir',type=Path)
 parser.add_argument('--matrix-cpr-dir',type=Path,action='append',default=[])
+parser.add_argument('--pool-quota-fixture', action='store_true')
 args=parser.parse_args()
 WORK=ROOT/'.runtime/integration';WORK.mkdir(parents=True,exist_ok=True)
 CPR=args.cpr_dir.resolve()
@@ -59,8 +60,32 @@ def wait_url(url):
             if urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url,timeout=1).status<300:return
         except Exception:time.sleep(.25)
     raise RuntimeError('Server did not become ready')
+
+
+def decode_fixture_body(body, encoding):
+    if encoding != 'zstd':
+        return json.loads(body)
+    # The OAuth transport compresses request bodies. Keep the fixture output bounded.
+    import ctypes
+    library=ctypes.CDLL('libzstd.so.1')
+    library.ZSTD_decompress.argtypes=[ctypes.c_void_p,ctypes.c_size_t,ctypes.c_char_p,ctypes.c_size_t]
+    library.ZSTD_decompress.restype=ctypes.c_size_t
+    library.ZSTD_isError.argtypes=[ctypes.c_size_t]
+    library.ZSTD_isError.restype=ctypes.c_uint
+    output=ctypes.create_string_buffer(1024*1024)
+    length=library.ZSTD_decompress(output,len(output),body,len(body))
+    if library.ZSTD_isError(length):
+        raise ValueError('Fixture cannot decode bounded zstd body')
+    return json.loads(output.raw[:length])
+
+
 class Mock(http.server.BaseHTTPRequestHandler):
     calls=[];lock=threading.Lock();closed=0;active=0;peak=0;per_account={};account_peak={}
+    quota_reads=[]
+    def pool_quota(self, alias):
+        if not args.pool_quota_fixture or not self.headers.get('Authorization', '').endswith('-fixture-pool-'+alias.lower()):
+            return None
+        return json.loads((WORK/'pool-fixture.json').read_text()).get(alias)
     def do_POST(self):
         alias=self.headers.get("Authorization", "").rsplit("-",1)[-1].upper()
         if alias not in list("ABCDEFGH"):raise ValueError("Only controlled fixture credentials are accepted")
@@ -73,10 +98,30 @@ class Mock(http.server.BaseHTTPRequestHandler):
                 self.observation["end"]=time.monotonic();type(self).active-=1;self.per_account[alias]-=1
     def log_message(self,*args):pass
     def do_GET(self):
-        data=json.dumps({'object':'list','data':[{'id':n,'object':'model','owned_by':'fixture'}for n in ['eval-candy','eval-ciallo','eval-ciallo-incomplete','eval-markdown','eval-fp','eval-pelican','eval-pelican-slow','eval-pelican-resume','eval-pelican-wrapped','eval-error','eval-incomplete','eval-slow','eval-large','eval-batch','eval-partial','gpt-6.2-sol','gpt-6.2-astra']]}).encode()
+        if args.pool_quota_fixture and self.path.split('?')[0] == '/backend-api/wham/usage':
+            alias=self.headers.get('Authorization','').rsplit('-',1)[-1].upper()
+            quota=self.pool_quota(alias)
+            if quota is None:
+                self.send_error(404)
+                return
+            with self.lock:self.quota_reads.append(alias)
+            if quota.get('fail'):
+                self.send_error(503)
+                return
+            reached=max(quota['weekly'],quota['short']) >= 100
+            document={
+                'plan_type':quota['plan'], 'rate_limit':{'allowed':not reached, 'limit_reached':reached,
+                    'primary_window':{'used_percent':quota['short'],'limit_window_seconds':18000,'reset_at':quota['shortReset']},
+                    'secondary_window':{'used_percent':quota['weekly'],'limit_window_seconds':604800,'reset_at':quota['weeklyReset']}}
+            }
+        elif args.pool_quota_fixture and self.path.split('?')[0] == '/backend-api/codex/models':
+            document={'models':[{'slug':'eval-pool','display_name':'Pool fixture'}]}
+        else:
+            document={'object':'list','data':[{'id':n,'object':'model','owned_by':'fixture'}for n in ['eval-candy','eval-ciallo','eval-ciallo-incomplete','eval-markdown','eval-fp','eval-pelican','eval-pelican-slow','eval-pelican-resume','eval-pelican-wrapped','eval-error','eval-incomplete','eval-slow','eval-large','eval-batch','eval-partial','gpt-6.2-sol','gpt-6.2-astra']]}
+        data=json.dumps(document).encode()
         self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',len(data));self.end_headers();self.wfile.write(data)
     def respond(self):
-        body=json.loads(self.rfile.read(int(self.headers.get('Content-Length',0))))
+        body=decode_fixture_body(self.rfile.read(int(self.headers.get('Content-Length',0))), self.headers.get('Content-Encoding'))
         model=body.get('model','')
         with self.lock:
             self.observation.update({'model':model,'body':body,'effort':(body.get('reasoning') or {}).get('effort')});self.calls.append(self.observation);index=len(self.calls)
@@ -109,6 +154,10 @@ class Mock(http.server.BaseHTTPRequestHandler):
         item={'id':mid,'type':'message','role':'assistant','status':'completed','content':[{'type':'output_text','text':text,'annotations':[]}]}
         response={'id':rid,'object':'response','status':'completed','model':model,'output':[item],'usage':{'input_tokens':20,'output_tokens':5,'total_tokens':25,'input_tokens_details':{'cached_tokens':0},'output_tokens_details':{'reasoning_tokens':0}}}
         events=[('response.created',{'response':dict(response,status='in_progress',output=[])}),('response.output_item.added',{'output_index':0,'item':dict(item,status='in_progress',content=[])}),('response.content_part.added',{'item_id':mid,'output_index':0,'content_index':0,'part':{'type':'output_text','text':'','annotations':[]}}),('response.output_text.delta',{'item_id':mid,'output_index':0,'content_index':0,'delta':text}),('response.output_text.done',{'item_id':mid,'output_index':0,'content_index':0,'text':text}),('response.output_item.done',{'output_index':0,'item':item})]
+        if quota:=self.pool_quota(self.observation['account']):
+            events.insert(1, ('codex.rate_limits', {'plan_type':quota['plan'],'rate_limits':{'allowed':True,'limit_reached':False,
+                'primary':{'used_percent':quota['short'],'window_minutes':300,'reset_at':quota['shortReset']},
+                'secondary':{'used_percent':quota['weekly'],'window_minutes':10080,'reset_at':quota['weeklyReset']}}}))
         if model not in ['eval-incomplete','eval-ciallo-incomplete'] and not(model=='eval-pelican-resume' and same_model_count==1):events.append(('response.completed',{'response':response}))
         if model=='eval-large':
             large=[('response.output_text.delta',{'item_id':mid,'output_index':0,'content_index':0,'delta':'','fixture_padding':'r'*8192}) for _ in range(800)]
@@ -157,6 +206,12 @@ try:
     template['store']['redis']={'url':'redis://127.0.0.1:16379/','password':password}
     template['admin']['default_username']='eval-admin';template['admin']['default_password']=password
     template['api']['asset_directory']=str(CPR/'web/dist')
+    if args.pool_quota_fixture:
+        template['openai'].update({
+            'api':{'base_url':'http://127.0.0.1:18381/backend-api'},
+            'auth':{'refresh_enabled':False,'oauth_client_id':'fixture-codex','oauth_token_endpoint':'http://127.0.0.1:18381/fixture-token'},
+            'ws_pool':{'enabled':False},
+        })
     (deploy/'config.yaml').write_text(json.dumps(template));(deploy/'config.yaml').chmod(0o600)
     upstream=http.server.ThreadingHTTPServer(('127.0.0.1',18381),Mock);upstream.daemon_threads=True
     threading.Thread(target=upstream.serve_forever,daemon=True).start()
@@ -165,6 +220,7 @@ try:
     except Exception:
         print((RUNTIME/'app.log').read_text(errors='replace').replace(password, '[REDACTED]')[-4500:]);raise
     control={'root':str(RUNTIME),'username':'eval-admin','password':password,'base':'http://127.0.0.1:18380'}
+    if args.pool_quota_fixture:control['pool_quota_fixture']=True
     (WORK/'control.json').write_text(json.dumps(control));(WORK/'control.json').chmod(0o600)
     control_written=True
     print('Isolated CPR host ready on 127.0.0.1:18380',flush=True)
@@ -194,7 +250,7 @@ try:
 
         if app.poll() is not None:raise RuntimeError('CPR host exited')
         temporary=WORK/'upstream-observations.tmp'
-        temporary.write_text(json.dumps({'models':[c['model']for c in Mock.calls],'closed':Mock.closed,'peak':Mock.peak,'active':Mock.active,'account_peak':Mock.account_peak,'timeline':[{k:v for k,v in c.items() if k!='body'}for c in Mock.calls],'request_facts':[{'model':c['model'],'instructions_chars':len(c['body'].get('instructions','')),'input_items':len(c['body'].get('input',[])),'tools':len(c['body'].get('tools',[])),'tool_choice':c['body'].get('tool_choice')}for c in Mock.calls]}))
+        temporary.write_text(json.dumps({'models':[c['model']for c in Mock.calls],'closed':Mock.closed,'peak':Mock.peak,'active':Mock.active,'account_peak':Mock.account_peak,'quota_reads':Mock.quota_reads,'timeline':[{k:v for k,v in c.items() if k!='body'}for c in Mock.calls],'request_facts':[{'model':c['model'],'instructions_chars':len(c['body'].get('instructions','')),'input_items':len(c['body'].get('input',[])),'tools':len(c['body'].get('tools',[])),'tool_choice':c['body'].get('tool_choice')}for c in Mock.calls]}))
         temporary.replace(WORK/'upstream-observations.json')
         time.sleep(1)
 finally:

@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { createTheme, createThemeVars } from '@codex-proxy/ui/theme'
+import type { PoolAccount, Rotation, RotationSettings } from '../src/pool'
 const asset = (name: string, type: string): string => {
   let bytes = readFileSync(new URL(`../dist/${name}`, import.meta.url))
   if (type === 'text/css') {
@@ -34,6 +35,7 @@ async function mock(
     responseText?: string
     keys?: { id: string; name: string; enabled: boolean }[]
     soft?: boolean
+    pool?: boolean
     accounts?: { account_id: string; name: string; email: string | null; enabled: boolean }[]
   } = {},
 ) {
@@ -54,6 +56,24 @@ async function mock(
         },
       })
     const state = JSON.parse(sessionStorage.getItem('fixture-state') ?? '{"rows":[],"batches":[]}')
+    const poolHour = 3_600_000
+    const poolNow = Date.now()
+    const poolWindow = (used: number, hours: number) => ({ used, resetAtMs: poolNow + hours * poolHour, reached: used === 100 })
+    const poolAccount = (id: string, name: string, used: number, resetHours: number, plan: string | null, status: PoolAccount['quota']['status'], pace: number | null): PoolAccount => ({
+      id, name, email: `${id}@example.invalid`, enabled: status !== 'disabled',
+      quota: { status, weekly: status === 'unknown' ? null : poolWindow(used, resetHours), short: poolWindow(status === 'shortLimited' ? 100 : 40, 3), observedAtMs: poolNow - 60_000 },
+      history: { plan, planInferred: false, usedDay: pace, perDay: pace, busyDay: pace == null ? null : pace * 1.25, sampleHours: 30, partial: false },
+    })
+    const poolAccounts = [
+      poolAccount('pool-a', '晨间工作号', 90, 6, 'plus', 'ready', 120),
+      poolAccount('pool-b', '晚间工作号', 65, 48, 'plus', 'shortLimited', 120),
+      poolAccount('pool-c', '长任务号', 10, 96, 'pro', 'ready', 5),
+      poolAccount('pool-d', '上轮已到期', 99, -1, 'pro', 'resetPending', null),
+      poolAccount('pool-e', '外部 API', 0, 6, null, 'unknown', null),
+      poolAccount('pool-f', '暂时下线', 19, 32, 'plus', 'disabled', 20),
+    ]
+    const poolKey = 'key-fixture-9a2e4b'
+    const rotation: Rotation = state.poolRotation ?? { record: { revision: 0, settings: null, group: null, members: [], checkedAtMs: null, changedAtMs: null, outcome: null } }
     const encode = (v: any, status = 200) => ({
       status,
       contentType: 'application/json',
@@ -70,6 +90,38 @@ async function mock(
           ;(window as any).__requests.push({ path: input.path, data: d })
           if (o.error) return encode({ error: { message: '模拟读取失败' } }, 502)
           switch (input.path) {
+            case 'api/pool/overview': {
+              if (!o.pool) throw Error('Missing pool fixture')
+              const rows = d.clientKeyId === poolKey ? poolAccounts.slice(0, 2) : poolAccounts
+              return encode({ nowMs: poolNow, scopes: [{ id: poolKey, name: '日常业务' }], directory: poolAccounts.map(({ id, name, enabled }) => ({ id, name, enabled })),
+                accounts: rows.map(account => d.history ? account : { ...account, history: { ...account.history, plan: null, usedDay: null, perDay: null, busyDay: null } }),
+                historyLoaded: d.history, warmup: { enabled: true, cron: '0 8,13,19 * * *', model: 'gpt-test' }, rotation,
+              })
+            }
+            case 'api/pool/refresh': {
+              state.poolQueries = (state.poolQueries ?? 0) + 1
+              const results = Object.fromEntries(d.accountIds.map((id: string) => [id, id === 'pool-e' ? 'unsupported' : id === 'pool-a' && state.poolQueries === 1 ? 'failed' : 'updated']))
+              const a = poolAccounts[0]
+              if (results[a.id] === 'updated' && a.quota.weekly) a.quota.weekly.used = 85
+              return encode({ results })
+            }
+            case 'api/pool/rotation': {
+              if (d.expectedRevision !== rotation.record.revision) return encode({ error: { message: '轮转设置已在其他页面更新，请重新读取' } }, 409)
+              const settings: RotationSettings = d.settings
+              rotation.record.revision++
+              rotation.record.settings = settings
+              if (settings.enabled) {
+                rotation.record.group = { id: 'rotation-group', name: 'Candy 账号池轮转', enabled: true }
+                rotation.record.members = ['pool-a']
+                rotation.record.checkedAtMs = poolNow
+                rotation.record.outcome = 'applied'
+              }
+              state.poolRotation = rotation
+              save()
+              return encode(rotation)
+            }
+            case 'api/pool/reconcile':
+              return encode(rotation)
             case 'api/workspace':
               if (!d)
                 return encode({ draft: state.workspace ?? null, version: state.version ?? null })
@@ -292,6 +344,100 @@ const closeResult = async (page: Page) => {
   await expect(dialog).toHaveCount(0)
 }
 const taskReads = async (page: Page) => (await calls(page)).filter((r: any) => r.path === 'api/tasks').length
+
+test('账号池按套餐算周容量，预测跨越错峰重置并标出缺口', async ({ page }, testInfo) => {
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await mock(page, { pool: true, opaque: true })
+  await page.goto('/')
+  await navigate(page, '账号池')
+  await expect(page.getByTestId('pool-weekly-remaining')).toHaveText('0.45 / 2 份')
+  await expect(page.getByText('预计出现周额度缺口')).toBeVisible()
+  await expect(page.getByText(/约 1\.5 小时/)).toBeVisible()
+  await expect(page.getByText('重置待确认', { exact: true })).toBeVisible()
+  await expect(page.getByText('短窗口受限', { exact: true })).toBeVisible()
+  await expect(page.getByText('0 8,13,19 * * *')).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('account-pool-light.png'), fullPage: true, animations: 'disabled' })
+  const chart = page.getByRole('img', { name: 'Plus 预计周额度余量' })
+  await chart.focus()
+  await chart.press('End')
+  await expect(page.locator('.pool-chart-value')).toContainText('预计剩')
+  await kind(page, '忙时')
+  await expect(page.getByText('3 份/天', { exact: true })).toBeVisible()
+  await kind(page, '自定义')
+  await page.getByLabel('自定义每天消耗', { exact: true }).fill('0.12')
+  await expect(page.getByText('预测范围内周额度够用', { exact: true })).toBeVisible()
+  await choose(page, '预测套餐', 'Pro · 2 个')
+  await expect(page.getByTestId('pool-weekly-remaining')).toHaveText('0.9 / 1 份')
+  await expect(page.getByText('已知样本暂未显示缺口', { exact: true })).toBeVisible()
+  await page.getByRole('combobox', { name: '账号范围', exact: true }).click()
+  await page.getByRole('option', { name: /Key · 日常业务/ }).click()
+  await expect(page.getByRole('table', { name: '账号额度' }).getByRole('row')).toHaveCount(3)
+  await expect(page.getByTestId('pool-weekly-remaining')).toHaveText('0.45 / 2 份')
+  await navigate(page, '测试')
+  await navigate(page, '账号池')
+  await expect(page.getByRole('combobox', { name: '账号范围', exact: true })).toContainText('Key · 日常业务')
+  expect((await calls(page)).filter((call: any) => ['api/pool/refresh', 'api/pool/rotation', 'api/run', 'api/batch-submit'].includes(call.path))).toHaveLength(0)
+  expect(errors).toEqual([])
+})
+
+test('账号池保留查询成功项并仅重试失败账号', async ({ page }) => {
+  await mock(page, { pool: true })
+  await page.goto('/')
+  await navigate(page, '账号池')
+  await expect(page.getByTestId('pool-weekly-remaining')).toHaveText('0.45 / 2 份')
+  await page.getByRole('button', { name: '查询额度', exact: true }).click()
+  await expect(page.getByText('额度查询完成 · 3 个已读取 · 1 个不支持 · 1 个失败', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '重试失败的账号', exact: true }).click()
+  await expect(page.getByText('额度查询完成 · 1 个已读取', { exact: true })).toBeVisible()
+  await expect(page.getByTestId('pool-weekly-remaining')).toHaveText('0.5 / 2 份')
+  const detail = page.getByRole('dialog', { name: '晨间工作号' })
+  await page.getByRole('button', { name: '查看 晨间工作号 的重置', exact: true }).click()
+  await expect(detail.getByText('15%', { exact: true })).toBeVisible()
+  await detail.getByRole('button', { name: '查询此账号额度', exact: true }).click()
+  await expect.poll(async () => (await calls(page)).filter((item: any) => item.path === 'api/pool/refresh').map((item: any) => item.data.accountIds)).toEqual([
+    ['pool-a', 'pool-b', 'pool-c', 'pool-d', 'pool-e'], ['pool-a'], ['pool-a'],
+  ])
+})
+
+test('账号池轮转设置在窄屏和深色主题可操作，暂停保留组内成员', async ({ page }, testInfo) => {
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await mock(page, { pool: true, dark: true, opaque: true })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/')
+  await navigate(page, '账号池')
+  await expect(page.getByTestId('pool-weekly-remaining')).toHaveText('0.45 / 2 份')
+  await page.screenshot({ path: testInfo.outputPath('account-pool-dark-mobile.png'), fullPage: true, animations: 'disabled' })
+  await page.getByRole('combobox', { name: '账号范围', exact: true }).click()
+  await page.getByRole('option', { name: /Key · 日常业务/ }).click()
+  await expect(page.getByRole('table', { name: '账号额度' }).getByRole('row')).toHaveCount(2)
+  await page.getByRole('button', { name: '轮转设置', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '轮转设置' })
+  const automatic = dialog.getByRole('checkbox', { name: '自动同步轮转分组' })
+  await automatic.locator('..').click()
+  await expect(automatic).toBeChecked()
+  await choose(page, '备用补位顺序', '周余量比例高的优先')
+  await dialog.getByLabel('主力账号数', { exact: true }).fill('1')
+  await dialog.getByRole('button', { name: '保存设置', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByText('自动轮转中', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '立即评估', exact: true }).click()
+  await expect(page.getByText('Candy 账号池轮转', { exact: true })).toBeVisible()
+  await expect(page.getByText('Plus · 轮转在组', { exact: true })).toBeVisible()
+  const saves = (await calls(page)).filter((item: any) => item.path === 'api/pool/rotation')
+  expect(saves[0].data.settings.sourceAccountIds).toEqual(['pool-a', 'pool-b'])
+  await page.getByRole('button', { name: '轮转设置', exact: true }).click()
+  await automatic.locator('..').click()
+  await expect(automatic).not.toBeChecked()
+  await dialog.getByRole('button', { name: '保存设置', exact: true }).click()
+  await expect(page.getByText('已暂停', { exact: true })).toBeVisible()
+  await expect(page.getByText('Plus · 轮转在组', { exact: true })).toBeVisible()
+  await page.setViewportSize({ width: 320, height: 844 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(321)
+  expect(errors).toEqual([])
+})
+
 const synchronize = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event('focus')))
 async function occupyQueue(page: Page, count: number, status = 'queued') {
   await page.evaluate(({ count, status }) => {
