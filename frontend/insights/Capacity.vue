@@ -1,8 +1,19 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { forecast, hour, label, num, planName, summarize, time, windows, type Account } from './metrics'
-const props = defineProps<{ rows: Account[]; plan: string; end: number; mode: string; horizon: number }>()
+const props = defineProps<{
+  rows: Account[]
+  plan: string
+  end: number
+  mode: string
+  horizon: number
+}>()
 const emit = defineEmits<{ show: [ids: string[], title: string] }>()
+const reasons = computed(() => {
+  const counts = new Map<string, number>()
+  for (const { planReason } of props.rows) counts.set(planReason, (counts.get(planReason) ?? 0) + 1)
+  return [...counts].map(([reason, n]) => reason + ' ' + n + ' 个').join('、')
+})
 const custom = ref(1)
 const stats = computed(() => windows.map((k) => ({ k, ...summarize(props.rows, k, props.end) })))
 const projection = computed(() =>
@@ -28,9 +39,9 @@ const busy = computed(() => stats.value[0].bins.findIndex((b) => b.points === pe
       <button v-if="next" class="link" @click="emit('show', [next.row.id], '下一次可能恢复')">
         可能恢复 {{ time(next.recovery) }} ↗
       </button>
-      <small v-else>暂无可确认的恢复排期</small>
+      <small v-else-if="rows.some((a) => a.state === '受限')">受限账号缺少恢复时间</small>
     </div>
-    <p v-if="!plan">档位证据不足，暂不合并份数。点窗口查看各号观测。</p>
+    <p v-if="!plan">{{ reasons }}。仅对有效账号等权平均，不折算套餐份数。</p>
     <div class="grid">
       <button
         v-for="s in stats"
@@ -44,20 +55,23 @@ const busy = computed(() => stats.value[0].bins.findIndex((b) => b.points === pe
           )
         "
       >
-        <span>{{ label[s.k] }} · 账面余量 ↗</span>
+        <span>{{ label[s.k] }} · {{ plan ? '账面余量' : '平均剩余' }} ↗</span>
         <strong>{{
-          !plan
-            ? '待确认'
+          !plan && s.average !== null
+            ? num(s.average) + '%'
             : s.known
               ? num(s.shares) + ' 份'
               : s.applicable || s.unknown
                 ? '未知'
                 : '不适用'
         }}</strong>
-        <span v-if="plan" class="track"
-          ><i :style="{ width: (100 * s.shares) / (s.applicable || 1) + '%' }"></i
+        <span v-if="s.average !== null" class="track"
+          ><i :style="{ width: (plan ? (100 * s.shares) / (s.applicable || 1) : s.average) + '%' }"></i
         ></span>
-        <small>有效 {{ s.known }} / 适用 {{ s.applicable }} · 适用性未知 {{ s.unknown }}</small>
+        <small
+          >有效 {{ s.known }} / 适用 {{ s.applicable
+          }}<template v-if="s.unknown"> · 适用性未知 {{ s.unknown }}</template></small
+        >
         <small v-if="plan"
           >受限账号余量 {{ num(s.frozen) }} 份 · 24h 增量
           {{ s.samples ? num(s.total / 100) + ' 份' : '未知' }}（{{ s.samples }} 号）</small
@@ -107,7 +121,8 @@ const busy = computed(() => stats.value[0].bins.findIndex((b) => b.points === pe
             </button>
           </div>
           <small
-            >峰值 {{ busy >= 0 ? num(peak / 100) + ' 份 · ' + time(end + (busy - 24) * hour) : '未知' }} ·
+            >峰值
+            {{ busy >= 0 ? num(peak / 100) + ' 份 · ' + time(end + (busy - 24) * hour) : '未知' }} ·
             斜纹缺测</small
           >
         </div>
@@ -120,7 +135,11 @@ const busy = computed(() => stats.value[0].bins.findIndex((b) => b.points === pe
               :title="time(p.time) + ' · 剩 ' + num(p.left) + ' / 缺 ' + num(p.gap)"
               :aria-label="time(p.time) + ' 预计余量 ' + num(p.left) + ' 缺口 ' + num(p.gap)"
               @click="
-                emit('show', p.ids, time(p.time) + ' · 剩 ' + num(p.left) + ' / 缺 ' + num(p.gap) + ' 份')
+                emit(
+                  'show',
+                  p.ids,
+                  time(p.time) + ' · 剩 ' + num(p.left) + ' / 缺 ' + num(p.gap) + ' 份',
+                )
               "
             >
               <i :style="{ height: (p.left / max) * 100 + '%' }" /><i

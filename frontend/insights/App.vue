@@ -3,6 +3,7 @@ import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
 import { trackDialogViewport } from '../src/dialogViewport'
 import { usePool } from './data'
 import { summarize, inspect, label, planName, time, num, hour, windows, type Account } from './metrics'
+import Paged from './Paged.vue'
 import Capacity from './Capacity.vue'
 import Analysis from './Analysis.vue'
 const {
@@ -50,12 +51,16 @@ const counts = computed(() =>
     ids: filtered.value.filter((a) => a.state === state).map((a) => a.row.id),
   })),
 )
+const scheduleFilter = ref('全部')
 const schedule = computed(() => {
   const items = new Map<number, { accounts: Set<string>; released: Set<string>; titles: Set<string> }>()
   for (const a of active.value)
     for (const k of windows) {
       const w = a[k]
       if (!w.reset || w.reset <= now.value || w.reset > end.value + horizon.value * hour || w.reason)
+        continue
+      const filter = scheduleFilter.value
+      if (filter === '可能恢复' ? a.recovery !== w.reset : filter !== '全部' && filter !== label[k])
         continue
       const slot = Math.floor(w.reset / 60000) * 60000
       if (!items.has(slot))
@@ -149,6 +154,7 @@ function exportSummary() {
           return {
             window: label[k],
             valid: s.known,
+            averageRemainingPercent: s.average,
             applicable: s.applicable,
             unknown: s.unknown,
             shares: g.plan && s.known ? s.shares : null,
@@ -183,9 +189,16 @@ function exportSummary() {
       <div>
         <select aria-label="账号范围" v-model="key" :disabled="busy" @change="changeKey">
           <option value="">全部 OpenAI 账号</option>
-          <option v-for="v in keys" :key="v.id" :value="v.id">{{ v.name }} · {{ v.id.slice(-6) }}</option>
+          <option v-for="v in keys" :key="v.id" :value="v.id">
+            {{ v.name }} · {{ v.id.slice(-6) }}
+          </option>
         </select>
-        <select v-if="plans.length > 1" v-model="selected" aria-label="套餐" :disabled="busy || !!status">
+        <select
+          v-if="plans.length > 1"
+          v-model="selected"
+          aria-label="套餐"
+          :disabled="busy || !!status"
+        >
           <option value="*">全部套餐</option>
           <option v-for="p in plans" :key="p" :value="p">{{ planName(p) }}</option>
         </select>
@@ -250,17 +263,40 @@ function exportSummary() {
         @show="show"
       />
       <section>
-        <h2>重置排期 <small>按本地时间 · 待新观测确认</small></h2>
-        <p v-if="!schedule.length">所选时段内暂无可信重置</p>
-        <button
-          class="row"
-          v-for="[t, item] in schedule"
-          :key="t"
-          @click="show([...item.accounts], time(t) + ' · 重置排期')"
+        <div class="line">
+          <h2>
+            重置排期 <small>本地时间 · {{ schedule.length }} 个时点</small>
+          </h2>
+          <select aria-label="排期筛选" v-model="scheduleFilter">
+            <option v-for="v in ['全部', '5H', '周额度', '可能恢复']" :key="v">{{ v }}</option>
+          </select>
+        </div>
+        <p v-if="!schedule.length && scheduleFilter === '全部'">所选时段内暂无可信重置</p>
+        <Paged
+          v-else
+          :key="[key, selected, horizon, scheduleFilter].join('|')"
+          :items="schedule"
+          label="重置排期"
+          v-slot="{ rows: slots }"
         >
-          <b>{{ time(t) }} · {{ [...item.titles].join(' / ') }}</b
-          ><span>{{ item.accounts.size }} 号重置 · 可能恢复 {{ item.released.size }} ↗</span>
-        </button>
+          <div class="slots">
+            <button
+              v-for="[t, item] in slots"
+              :key="t"
+              @click="show([...item.accounts], time(t) + ' · 重置排期')"
+            >
+              <span
+                ><b>{{ time(t) }}</b
+                ><small>{{ [...item.titles].join(' / ') }}</small></span
+              >
+              <span
+                >{{ item.accounts.size }} 个账号
+                <b v-if="item.released.size">可能恢复 {{ item.released.size }}</b> ↗</span
+              >
+            </button>
+          </div></Paged
+        >
+        <small v-if="schedule.length">重置后以新观测为准。</small>
       </section>
     </template>
     <Analysis
@@ -291,16 +327,26 @@ function exportSummary() {
           拟移出 <b>{{ preview.remove.map((a) => a.row.name).join('、') || '无' }}</b>
         </div>
       </div>
-      <div class="row" v-for="a in active" :key="a.row.id">
-        <span
-          >{{ a.row.name }} · {{ reason(a) }}
-          {{ a.week.left !== null && a.week.left <= 5 ? '周余量低' : '' }}</span
-        >
-        <span
-          ><label><input type="checkbox" v-model="source" :value="a.row.id" /> 来源</label>
-          <label><input type="checkbox" v-model="members" :value="a.row.id" /> 假设当前成员</label></span
-        >
-      </div>
+      <Paged
+        :items="active"
+        :key="key + '|' + selected"
+        label="策略账号"
+        :size="12"
+        v-slot="{ rows: membersPage }"
+      >
+        <div class="row" v-for="a in membersPage" :key="a.row.id">
+          <span
+            >{{ a.row.name }} · {{ reason(a) }}
+            {{ a.week.left !== null && a.week.left <= 5 ? '周余量低' : '' }}</span
+          >
+          <span
+            ><label><input type="checkbox" v-model="source" :value="a.row.id" /> 来源</label>
+            <label
+              ><input type="checkbox" v-model="members" :value="a.row.id" /> 假设当前成员</label
+            ></span
+          >
+        </div>
+      </Paged>
     </section>
     <footer><button @click="exportSummary">导出统计摘要</button></footer>
     <dialog ref="drawer" @close="close" aria-labelledby="drawer-title">
@@ -320,8 +366,9 @@ function exportSummary() {
         <h3>{{ a.row.name }} · {{ reason(a) }}</h3>
         <small
           >{{ planName(a.plan) }} ·
-          {{ a.at ? '额度历史 ' + time(a.at) + (a.current ? '' : ' · 推断') : '无套餐证据' }}<br />CPR
-          快照 {{ time(a.row.quota?.observed) }} {{ a.row.retained ? '读取失败，沿用旧值' : '' }}</small
+          {{ a.at ? '额度历史 ' + time(a.at) + (a.current ? '' : ' · 推断') : '无套餐证据' }}
+          {{ a.planReason }}<br />CPR 快照 {{ time(a.row.quota?.observed) }}
+          {{ a.row.retained ? '读取失败，沿用旧值' : '' }}</small
         >
         <div v-for="k in windows" :key="k">
           <b>{{ label[k] }} · {{ a[k].reason || num(a[k].left!) + '% 剩余' }}</b> · 重置
@@ -345,11 +392,7 @@ function exportSummary() {
           >
         </div>
         <p v-if="a.recovery">最后已知限制可能解除 {{ time(a.recovery) }}</p>
-        <button
-          v-if="a.row.enabled"
-          :disabled="busy || !!status"
-          @click="queryOne(a.row.id)"
-        >
+        <button v-if="a.row.enabled" :disabled="busy || !!status" @click="queryOne(a.row.id)">
           查询此号额度
         </button>
       </article>

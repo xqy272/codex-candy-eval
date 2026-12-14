@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Paged from './Paged.vue'
 import { computed, ref } from 'vue'
 import { num, time, label, windows, planName, hour, type Account } from './metrics'
 import type { Usage, Counts } from './data'
@@ -11,6 +12,13 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ show: [ids: string[], title: string]; retry: [] }>()
 const by = ref<'model' | 'key' | 'transport' | 'size' | 'plan'>('model')
+const dimensions = {
+  model: '实际模型',
+  key: '业务 Key',
+  transport: '客户端传输',
+  size: '输入规模',
+  plan: '当前套餐',
+}
 const sizes = ['未知', '< 10k', '10k – 100k', '≥ 100k']
 const keyName = (key: string) => props.keys.find((v) => v.id === key)?.name || key
 const hit = (c: Counts) => (c.input ? num((100 * c.cached) / c.input) + '%' : '不可计算')
@@ -65,6 +73,7 @@ const hours = computed(() =>
 )
 const peak = computed(() => Math.max(1, ...hours.value.map((v) => v ?? 0)))
 const size = ref(10000)
+const anomalies = computed(() => props.usage?.anomalies.filter((v) => v.input >= size.value) ?? [])
 </script>
 <template>
   <section>
@@ -73,22 +82,41 @@ const size = ref(10000)
       最后观测距重置 ≤ 5 分钟且无已知异常时，剩余量是未用上界。此后仍可能消费。提前变更和缺末样本单列。
     </p>
     <p v-if="!cycles.length" class="empty">暂无周期证据</p>
-    <details v-for="c in cycles" :key="c.name">
+    <details class="cycle" v-for="c in cycles" :key="c.name">
       <summary>
-        {{ c.name }} · 利用率估计 {{ c.util }} · 末样本 {{ c.eligible }} / {{ c.items.length }} · 排除
-        {{ c.items.length - c.eligible }}
+        <b>{{ c.name }}</b
+        ><span
+          >利用率估计 <b>{{ c.eligible ? c.util : '样本不足' }}</b></span
+        >
+        <span
+          >有效末样本 <b>{{ c.eligible }} / {{ c.items.length }}</b></span
+        >
+        <span
+          >排除 <b>{{ c.items.length - c.eligible }}</b></span
+        >
       </summary>
-      <button class="row" v-for="(v, i) in c.items" :key="i" @click="emit('show', [v.id], c.name)">
-        {{ accounts.get(v.id)?.row.name }} · {{ time(v.reset) }} · 提前
-        {{ num(v.distance / 60000) }} 分钟观测
-        <b>{{
-          v.early
-            ? '周期提前变化'
-            : v.upper === null
-              ? '末样本不足或异常'
-              : '未用 ≤ ' + num(v.upper) + '%'
-        }}</b>
-      </button>
+      <Paged :items="c.items" :label="c.name" v-slot="{ rows }">
+        <button
+          class="record ended"
+          v-for="(v, i) in rows"
+          :key="i"
+          @click="emit('show', [v.id], c.name)"
+        >
+          <b>{{ accounts.get(v.id)?.row.name }}</b
+          ><span>{{ time(v.reset) }}</span>
+          <span>提前 {{ num(v.distance / 60000) }} 分钟观测</span>
+          <b
+            >{{
+              v.early
+                ? '周期提前变化'
+                : v.upper === null
+                  ? '末样本不足或异常'
+                  : '未用 ≤ ' + num(v.upper) + '%'
+            }}
+            ↗</b
+          >
+        </button></Paged
+      >
     </details>
   </section>
   <section>
@@ -120,9 +148,10 @@ const size = ref(10000)
         </div>
       </div>
       <p>
-        原生统计请求 {{ usage.nativeRequests ?? '未知' }} · 明细请求 {{ usage.total.requests }} · 唯一记录
-        {{ usage.unique }} · 重复 {{ usage.duplicates }} · 输入或缓存未知 {{ usage.total.unknown }} · 无效
-        {{ usage.total.invalid }} · 失败或未完成 {{ usage.total.failed }} · 恢复标记
+        原生统计请求 {{ usage.nativeRequests ?? '未知' }} · 明细请求 {{ usage.total.requests }} ·
+        唯一记录 {{ usage.unique }} · 重复 {{ usage.duplicates }} · 输入或缓存未知
+        {{ usage.total.unknown }} · 无效 {{ usage.total.invalid }} · 失败或未完成
+        {{ usage.total.failed }} · 恢复标记
         {{ usage.total.recovered }}
       </p>
       <h3>每小时未缓存输入</h3>
@@ -140,41 +169,78 @@ const size = ref(10000)
       <div class="line">
         <h3>消耗分布</h3>
         <select aria-label="统计维度" v-model="by">
-          <option value="model">实际模型</option>
-          <option value="key">业务 Key</option>
-          <option value="transport">客户端传输</option>
-          <option value="size">输入规模</option>
-          <option value="plan">当前套餐</option>
+          <option v-for="(name, id) in dimensions" :key="id" :value="id">{{ name }}</option>
         </select>
       </div>
-      <div class="row" v-for="[v, c] in distribution" :key="v">
-        <b>{{ by === 'key' ? keyName(v) + ' · ' + v.slice(-6) : v }}</b>
-        <span
-          >请求 {{ c.requests }} · 可比 {{ c.comparable }} · 输入 {{ num(c.input) }} · 未缓存
-          {{ num(c.input - c.cached) }} · {{ hit(c) }}</span
-        >
+      <Paged :items="distribution" :key="by" label="消耗分布" v-slot="{ rows }">
+        <table>
+          <thead>
+            <tr>
+              <th>{{ dimensions[by] }}</th>
+              <th>请求</th>
+              <th>可比请求</th>
+              <th>可比输入</th>
+              <th>未缓存输入</th>
+              <th>命中率</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="[v, c] in rows" :key="v">
+              <th scope="row">
+                {{ by === 'key' ? keyName(v) + ' · ' + v.slice(-6) : v }}
+                <span class="track"
+                  ><i :style="{ width: (100 * c.input) / (usage.total.input || 1) + '%' }"></i
+                ></span>
+              </th>
+              <td data-label="请求">{{ num(c.requests) }}</td>
+              <td data-label="可比请求">{{ num(c.comparable) }}</td>
+              <td data-label="可比输入">{{ num(c.input) }}</td>
+              <td data-label="未缓存输入">{{ num(c.input - c.cached) }}</td>
+              <td data-label="命中率">
+                <b>{{ hit(c) }}</b>
+              </td>
+            </tr>
+          </tbody>
+        </table></Paged
+      >
+    </template>
+  </section>
+  <section v-if="usage">
+    <div class="line">
+      <h2>
+        长输入低命中 <small>命中率 &lt; 50% · 筛选后 {{ anomalies.length }} 条</small>
+      </h2>
+      <select v-model="size" aria-label="异常输入规模">
+        <option :value="10000">≥ 10k</option>
+        <option :value="100000">≥ 100k</option>
+      </select>
+    </div>
+    <small
+      >扫描到 {{ usage.anomalyCount }} 条 ≥ 10k 的低命中请求。<template
+        v-if="usage.anomalyCount > usage.anomalies.length"
+        >仅在前 {{ usage.anomalies.length }} 条中筛选。</template
+      >429 无法定位具体受限窗口。</small
+    >
+    <Paged :items="anomalies" :key="size" label="低命中请求" v-slot="{ rows }">
+      <div class="record headings">
+        <span>时间</span><span>业务 Key</span><span>实际模型</span><span>客户端传输</span
+        ><span>缓存 / 输入</span><span>命中率</span>
       </div>
-      <div class="line">
-        <h3>长输入低命中 &lt; 50% · {{ usage.anomalyCount }} 条</h3>
-        <select v-model="size" aria-label="异常输入规模">
-          <option :value="10000">≥ 10k</option>
-          <option :value="100000">≥ 100k</option>
-        </select>
-      </div>
-      <small>最多显示扫描到的前 100 条。429 无法定位具体受限窗口。</small>
       <button
-        class="row"
-        v-for="(v, i) in usage.anomalies.filter((v) => v.input >= size)"
+        class="record"
+        v-for="(v, i) in rows"
         :key="i"
         @click="emit('show', v.account ? [v.account] : [], '请求记录 · 无法关联换号')"
       >
-        {{ time(v.time) }} · {{ keyName(v.key) }} · {{ v.model }} · {{ v.transport }}
-        {{ v.recovered ? '恢复标记' : '' }}
-        <b
-          >{{ v.cached ? num((v.cached / v.input) * 100) + '%' : '零命中' }} · {{ num(v.cached) }} /
-          {{ num(v.input) }}</b
+        <span>{{ time(v.time) }}</span
+        ><span>{{ keyName(v.key) }}</span
+        ><b>{{ v.model }}</b
+        ><span>{{ v.transport }} {{ v.recovered ? '恢复标记' : '' }}</span>
+        <span>{{ num(v.cached) }} / {{ num(v.input) }}</span>
+        <b :class="{ warn: !v.cached }"
+          >{{ v.cached ? num((v.cached / v.input) * 100) + '%' : '零命中' }} ↗</b
         >
       </button>
-    </template>
+    </Paged>
   </section>
 </template>

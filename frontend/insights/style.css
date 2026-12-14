@@ -322,3 +322,170 @@ textarea {
     --signal: var(--z-color-warning-text, #ffc182);
   }
 }
+
+.pager,
+.slots button span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pager {
+  justify-content: flex-end;
+  color: var(--muted);
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.pager button {
+  padding: 4px 10px;
+  color: var(--fg);
+}
+.slots {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(220px, 24%)), 1fr));
+  gap: 8px;
+}
+.slots button {
+  text-align: left;
+  padding: 10px 14px;
+  display: grid;
+  gap: 4px;
+}
+.slots button span + span {
+  font-size: 13px;
+  color: var(--muted);
+}
+.slots small,
+.slots span + span b {
+  color: var(--accent);
+  font-weight: 600;
+}
+.cycle {
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+}
+.cycle summary,
+.record {
+  display: grid;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  text-align: left;
+}
+.cycle summary {
+  grid-template-columns: 1.3fr 1fr 1fr 0.7fr auto;
+  border-radius: 8px;
+  background: var(--tint);
+}
+.cycle b {
+  color: var(--fg);
+}
+.cycle summary::after {
+  content: '展开 ⌄';
+  color: var(--accent);
+}
+.cycle[open] summary::after {
+  content: '收起 ⌃';
+}
+.cycle .paged {
+  padding: 8px;
+}
+.record {
+  width: 100%;
+  grid-template-columns: 1fr 1fr 1.6fr 1fr 1.6fr 0.8fr;
+  font-size: 13px;
+  border: 0;
+  border-top: 1px solid var(--edge);
+  border-radius: 0;
+}
+.record.ended {
+  grid-template-columns: 1.3fr 1fr 1fr 1fr;
+}
+.record :last-child,
+.record:not(.ended) :nth-last-child(2),
+td,
+th {
+  text-align: right;
+}
+.headings,
+thead {
+  color: var(--muted);
+  background: var(--bg);
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+th,
+td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--edge);
+}
+th:first-child {
+  text-align: left;
+  width: 27%;
+}
+th .track {
+  margin-top: 5px;
+  height: 4px;
+}
+th .track i {
+  height: 100%;
+}
+tbody tr:hover {
+  background: var(--tint);
+}
+@media (max-width: 820px) {
+  .record,
+  .cycle summary,
+  .record.ended {
+    grid-template-columns: 1fr 1fr;
+    gap: 5px 12px;
+    padding: 10px;
+  }
+  .cycle summary::after {
+    content: '展开明细 ↓';
+  }
+  .cycle[open] summary::after {
+    content: '收起明细 ↑';
+  }
+  .record :nth-child(even) {
+    text-align: right;
+  }
+  .record:not(.ended) :nth-last-child(2) {
+    text-align: left;
+  }
+  .headings,
+  thead {
+    display: none;
+  }
+  table,
+  tbody {
+    display: block;
+  }
+  tr {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    border-top: 1px solid var(--edge);
+    gap: 6px;
+    padding: 10px 0;
+  }
+  th:first-child {
+    width: auto;
+    grid-column: 1/-1;
+  }
+  td,
+  th {
+    text-align: left;
+    padding: 0;
+    border: 0;
+  }
+  td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--muted);
+    font-size: 12px;
+  }
+}

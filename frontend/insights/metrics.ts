@@ -101,18 +101,21 @@ export function inspect(row: Row, now: number) {
   const last = evidence[0],
     at = last?.observed_at_ms
   const plan = last?.plan_type.trim().toLowerCase() ?? ''
-  const current =
-    plan !== 'pro' &&
-    plan !== 'unknown' &&
-    !!at &&
-    at <= now &&
-    now - at <= hour / 2 &&
-    !!row.quota?.observed &&
-    row.quota.observed <= now &&
-    Math.abs(at - row.quota.observed) <= hour / 2 &&
-    !row.retained &&
-    windows.every((k) => row[k] && !row[k]?.partial) &&
-    !evidence.some((s) => s.observed_at_ms === at && s.plan_type.toLowerCase() !== plan)
+  const planReason = (() => {
+    if (row.retained) return '沿用旧快照'
+    if (!row.week || !row.short) return '缺少窗口历史'
+    if (row.week.partial || row.short.partial) return '历史不完整'
+    if (!plan || plan === 'unknown' || !at) return '缺少套餐记录'
+    if (plan === 'pro') return 'Pro 档位未知'
+    if (!row.quota?.observed) return '缺少快照时间'
+    if (at > now || row.quota.observed > now) return '观测时间异常'
+    if (now - at > hour / 2) return '套餐记录超过 30 分钟'
+    if (Math.abs(at - row.quota.observed) > hour / 2) return '快照与套餐记录相差超过 30 分钟'
+    if (evidence.some((s) => s.observed_at_ms === at && s.plan_type.trim().toLowerCase() !== plan))
+      return '套餐记录冲突'
+    return ''
+  })()
+  const current = !planReason
   const week = read(row, 'week', now, plan, current),
     short = read(row, 'short', now, plan, current)
   const required = [week, short].filter((w) => w.applies !== false)
@@ -139,7 +142,7 @@ export function inspect(row: Row, now: number) {
     required.every((w) => w.reset && w.reset > now && !w.reason && (w.limited || w.left! > 0))
       ? Math.max(...blockers.map((w) => w.reset!))
       : null
-  return { row, plan, at, current, week, short, state, recovery, anonymous }
+  return { row, plan, at, current, planReason, week, short, state, recovery, anonymous }
 }
 export type Account = ReturnType<typeof inspect>
 export function summarize(rows: Account[], k: Period, end: number) {
@@ -177,6 +180,7 @@ export function summarize(rows: Account[], k: Period, end: number) {
     !unknown &&
     known.every((a) => a.current)
   return {
+    average: known.length ? (shares * 100) / known.length : null,
     shares,
     frozen,
     known: known.length,

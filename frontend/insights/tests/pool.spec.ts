@@ -77,6 +77,9 @@ test('混合池与 Key 范围使用同档位覆盖及最后限制', () => {
 })
 test('新鲜度边界、冲突、分桶及顶层限制', () => {
   const a = structuredClone(fixture[0])
+  expect(inspect(a, t + hour / 2 + 1).planReason).toContain('超过 30 分钟')
+  expect(summarize([inspect(a, t + hour / 2 + 1)], 'short', t).average).toBeNull()
+  expect(summarize([inspect(a, t + hour / 2 + 1)], 'week', t).average).toBe(74)
   expect(inspect(a, t + hour / 2).short.left).toBe(6)
   expect(inspect(a, t + hour / 2 + 1).short.left).toBeNull()
   expect(inspect(a, t + 24 * hour).week.left).toBe(74)
@@ -105,12 +108,25 @@ test('短窗只补给一次，缺少配对降级', () => {
   row.short.increases = []
   expect(forecast([inspect(row, t)], t, 24, 'normal', 1).dual).toBe(false)
 })
-async function mount(page: Page, n = 9) {
+async function mount(page: Page, n = 9, large = false) {
   await page.addInitScript(
-    ({ fixture, n, t }) => {
+    ({ fixture, n, t, large }) => {
       const rows = Array.from({ length: n }, (_, i) =>
         i < 9 ? fixture[i] : { ...fixture[0], id: String(i) },
       )
+      if (large) {
+        for (const [i, row] of rows.entries()) {
+          const sample = structuredClone(fixture[0])
+          sample.id = row.id
+          sample.name = '账号 ' + row.id
+          sample.quota!.windows[1].reset_at_ms = t + (10 + i) * 60000
+          if (i === 0) sample.quota!.windows[1].reset_at_ms = t - 1
+          sample.week!.latest = null
+          sample.short = { ...sample.week!, ends: [[t - (1 + i) * 3600000, 100000, 20, 'plus', false]] }
+          rows[i] = sample
+        }
+      }
+
       const calls: any[] = []
       ;(window as any).calls = calls
       ;(window as any).codexProxyPlugin = {
@@ -143,8 +159,17 @@ async function mount(page: Page, n = 9) {
               end: t,
               hours: { 23: total },
               groups: [{ ...detail, size: 3, counts: total }],
-              anomalyCount: 1,
-              anomalies: [{ ...detail, time: t - 50, input: 300000, cached: 120000, recovered: false }],
+              anomalyCount: large ? 132 : 1,
+              anomalies: large
+                ? Array.from({ length: 100 }, (_, i) => ({
+                    ...detail,
+                    model: 'sample-model-' + i,
+                    time: t - i * 60000,
+                    input: i === 0 ? 200000 : 20000,
+                    cached: 0,
+                    recovered: false,
+                  }))
+                : [{ ...detail, time: t - 50, input: 300000, cached: 120000, recovered: false }],
             })
           }
           if (input.path === 'api/refresh')
@@ -166,7 +191,7 @@ async function mount(page: Page, n = 9) {
         },
       }
     },
-    { fixture, n, t },
+    { fixture, n, t, large },
   )
   await page.goto('/')
   await expect(page.getByRole('status')).toContainText(n + ' / ' + n)
@@ -222,11 +247,11 @@ for (const n of [0, 1, 400])
 test('按可比输入加权，恢复不推断切换', async ({ page }) => {
   await mount(page)
   await page.getByRole('button', { name: '分析', exact: true }).click()
-  await expect(page.getByText('53.75%', { exact: true })).toBeVisible()
-  await expect(page.getByText('185,000', { exact: true })).toBeVisible()
+  await expect(page.locator('.stat').getByText('53.75%', { exact: true })).toBeVisible()
+  await expect(page.locator('.stat').getByText('185,000', { exact: true })).toBeVisible()
   await expect(page.getByText(/唯一记录 5 · 重复 1/)).toBeVisible()
   await page.getByLabel('统计维度').selectOption('transport')
-  await expect(page.getByText('ws', { exact: true })).toBeVisible()
+  await expect(page.locator('table').getByText('ws', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: /40%/ }).click()
   await expect(page.getByRole('dialog')).toContainText('无法关联换号')
 })
@@ -248,4 +273,41 @@ test('读取失败保留时间，权限冲突清除旧范围', async ({ page }) 
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '重新读取', exact: true }).click()
   await expect(page.getByRole('status')).toContainText('0 / 0')
+})
+
+test('套餐未知仍显示有效读数，排期筛选和翻页保留明细', async ({ page }) => {
+  await mount(page, 10, true)
+  await expect(page.getByRole('button', { name: /周额度 · 平均剩余/ })).toContainText('74%')
+  const short = page.getByRole('button', { name: /5H · 平均剩余/ })
+  await expect(short).toContainText('6%')
+  await expect(short).toContainText('有效 9 / 适用 10')
+  await expect(page.locator('.slots button')).toHaveCount(8)
+  await page.screenshot({ path: '../.runtime/overview149.png', fullPage: true })
+  await page.getByRole('group', { name: '重置排期分页' }).getByText('下一页').click()
+  await expect(page.locator('.slots button')).toHaveCount(1)
+  await page.locator('.slots button').click()
+  await expect(page.getByRole('dialog')).toContainText('账号 9')
+  await page.keyboard.press('Escape')
+  await page.getByLabel('排期筛选').selectOption('周额度')
+  await expect(page.getByText('暂无符合条件的记录')).toBeVisible()
+  await page.getByLabel('排期筛选').selectOption('5H')
+  await expect(page.locator('.slots button')).toHaveCount(8)
+})
+test('窗口和低命中明细独立翻页，筛选重置页码', async ({ page }) => {
+  await mount(page, 10, true)
+  await page.getByRole('button', { name: '分析', exact: true }).click()
+  await page.locator('.cycle summary').click()
+  await expect(page.locator('.ended')).toHaveCount(8)
+  await page.locator('.cycle').getByText('下一页').click()
+  await expect(page.locator('.ended')).toHaveCount(2)
+  await page.getByRole('group', { name: '低命中请求分页' }).getByText('下一页').click()
+  await expect(page.getByText('sample-model-8', { exact: true })).toBeVisible()
+  await page.screenshot({ path: '../.runtime/analysis149.png', fullPage: true })
+  for (const width of [1440, 820, 390, 320]) {
+    await page.setViewportSize({ width, height: 800 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
+  }
+  await page.getByLabel('异常输入规模').selectOption('100000')
+  await expect(page.getByText('sample-model-0', { exact: true })).toBeVisible()
+  await expect(page.getByText(/筛选后 1 条/)).toBeVisible()
 })
