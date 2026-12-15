@@ -1,6 +1,6 @@
 # codex-candy-eval
 
-[下载 v1.4.15](https://github.com/xqy272/codex-candy-eval/releases/tag/v1.4.15)。三个独立插件均适用 Linux x86_64、glibc 2.28+，按需安装。CPR 3.65.0 可以直接从 GitHub 安装与更新。
+[下载 v1.4.16](https://github.com/xqy272/codex-candy-eval/releases/tag/v1.4.16)。三个独立插件均适用 Linux x86_64、glibc 2.28+，按需安装。CPR 3.65.0 可以直接从 GitHub 安装与更新。
 
 | 入口 | 安装包前缀 | 宿主范围 |
 | --- | --- | --- |
@@ -12,11 +12,11 @@
 
 在 CPR 3.65.0 的「插件管理」中，首次安装点安装图标，已上传过的插件打开详情 →「手动安装版本」。选择 **GitHub**，仓库填 `xqy272/codex-candy-eval`，标签留空。更换来源时点「保存来源并继续」。选对应前缀的 `.tar.gz`，核对发布者、版本和摘要后确认。已有实例在原实例上切换，保留配置。以后在各自详情里点「检查更新」。首次从上传来源改用 GitHub 或无法唯一匹配时需要手选包。
 
-**以包内版本为准**。Astra 公益分流更新至 1.4.15，账号池分析 1.4.13 和模型测试 1.4.8 保持原版。宿主无法访问 GitHub 时也可下载对应包和同名 `.sha256`，核对后上传。参见 [CPR 3.65.0 插件说明](https://github.com/zyycn/codex-proxy-rs/blob/v3.65.0/docs/plugins.md)。
+**以包内版本为准**。Astra 公益分流更新至 1.4.16，账号池分析 1.4.13 和模型测试 1.4.8 保持原版。宿主无法访问 GitHub 时也可下载对应包和同名 `.sha256`，核对后上传。参见 [CPR 3.65.0 插件说明](https://github.com/zyycn/codex-proxy-rs/blob/v3.65.0/docs/plugins.md)。
 
 ## Astra 公益分流
 
-在 Codex 选择 `GPT-6.3 Astra · 公益` 时使用指定公益账号，选择原名时仍走自有池。公益请求失败不会改用自有账号。使用 CPR 原生 Responses 转发，保留原来的网关入口。新建的公益账号先保持停用。在 **插件 → 分流设置** 勾选公益账号和允许调用的客户端密钥，保存后再启用账号。旧版即使没有填完 JSON，也可以在原实例切换并启用。见[配置与停用步骤](plugins/astra-router/README.md)。
+在 Codex 选择 `GPT-6.3 Astra · 公益` 时使用指定公益账号，选择原名时仍走自有池。公益请求失败不会改用自有账号。使用 CPR 原生 Responses 转发，保留原来的网关入口。新建的公益账号先保持停用。在 **插件 → 分流设置** 勾选公益账号和允许调用的客户端密钥，保存后再启用账号。1.4.16 修复大目录导致的 Codex 模型列表 502。请在原实例切换，保留已选账号和密钥。见[配置与停用步骤](plugins/astra-router/README.md)。
 
 ## 模型测试升级
 

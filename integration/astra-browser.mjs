@@ -13,7 +13,7 @@ const id=read('astra-instance')
 assert.match(id,/^[a-z0-9_-]+$/i)
 const browser = await chromium.launch({channel:'chrome',headless:true})
 try {
-  const ctx = await browser.newContext({viewport:{width:1320,height:950}})
+  const ctx = await browser.newContext({viewport:{width:1320,height:950},reducedMotion:'reduce'})
   const login=await ctx.request.post(control.base+'/api/auth/login',{
     headers:{Origin:control.base},data:{mode:'admin',username:control.username,password:control.password}
   })
@@ -24,6 +24,12 @@ try {
   const view=page.frameLocator('iframe')
   const account=view.getByRole('checkbox',{name:/Fixture B/})
   const key=view.getByRole('checkbox',{name:/owner/})
+  await account.waitFor()
+  await page.locator('iframe').evaluate(async el => {
+    for (let node=el; node; node=node.parentElement) {
+      await Promise.allSettled(node.getAnimations().filter(a=>a.effect?.getTiming().iterations!==Infinity).map(a=>a.finished))
+    }
+  })
   await account.check()
   await key.check()
   const field=view.getByLabel('模型显示名称')

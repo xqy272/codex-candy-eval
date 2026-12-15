@@ -32,7 +32,10 @@ parser.add_argument('--matrix-cpr-dir',type=Path,action='append',default=[])
 parser.add_argument('--pool-quota-fixture', action='store_true')
 parser.add_argument('--cache-fixture', action='store_true')
 parser.add_argument('--astra-fixture', action='store_true')
+parser.add_argument('--catalog-padding', type=int, default=0, metavar='BYTES')
 args=parser.parse_args()
+if not 0 <= args.catalog_padding <= 1000000 or (args.catalog_padding and not args.astra_fixture):
+    parser.error('--catalog-padding requires --astra-fixture and 0–1000000 bytes')
 WORK=ROOT/'.runtime/integration';WORK.mkdir(parents=True,exist_ok=True)
 CPR=args.cpr_dir.resolve()
 RUNTIME=Path(tempfile.mkdtemp(prefix='cpr-eval-'));RUNTIME.chmod(0o755)
@@ -122,6 +125,22 @@ class Mock(http.server.BaseHTTPRequestHandler):
             document={'object':'list','data':[{'id':n,'object':'model','owned_by':'fixture'}for n in ['eval-candy','eval-ciallo','eval-ciallo-incomplete','eval-markdown','eval-fp','eval-pelican','eval-pelican-slow','eval-pelican-resume','eval-pelican-wrapped','eval-error','eval-incomplete','eval-slow','eval-large','eval-batch','eval-partial','gpt-6.2-sol','gpt-6.2-astra']]}
         if args.astra_fixture and 'data' in document:
             document['data'].append({'id':'gpt-6.3-astra','object':'model','owned_by':'fixture'})
+        if args.astra_fixture and args.catalog_padding and self.path.startswith('/v1/models'):
+            profile = {
+                'visibility': 'list', 'supported_in_api': True, 'shell_type': 'shell_command',
+                'base_instructions': 'A' * args.catalog_padding, 'description': 'Local fixture',
+                'default_reasoning_level': 'low', 'supported_reasoning_levels': [
+                    {'effort': 'low', 'description': 'Local fixture'}],
+                'additional_speed_tiers': [], 'service_tiers': [], 'supports_parallel_tool_calls': True,
+                'supports_reasoning_summary_parameter': False, 'default_reasoning_summary': 'none',
+                'support_verbosity': False, 'truncation_policy': {'mode': 'tokens', 'limit': 10000},
+                'context_window': 100000, 'max_context_window': 100000, 'effective_context_window_percent': 95,
+                'input_modalities': ['text'], 'experimental_supported_tools': [], 'supports_search_tool': False,
+                'supports_image_detail_original': False, 'web_search_tool_type': 'text',
+                'include_skills_usage_instructions': False, 'use_responses_lite': False,
+            }
+            ids = ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6.2-astra']
+            document = {'models': [dict(profile, slug=m, display_name=m, priority=j) for j, m in enumerate(ids)]}
         data=json.dumps(document).encode()
         self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',len(data));self.end_headers();self.wfile.write(data)
     def respond(self):
@@ -238,7 +257,7 @@ try:
     control={'root':str(RUNTIME),'username':'eval-admin','password':password,'base':'http://127.0.0.1:18380'}
     if args.pool_quota_fixture:control['pool_quota_fixture']=True
     if args.cache_fixture:control['cache_fixture']=True
-    if args.astra_fixture:control['astra_fixture']=True
+    if args.astra_fixture:control.update(astra_fixture=True, catalog_padding=args.catalog_padding)
     (WORK/'control.json').write_text(json.dumps(control));(WORK/'control.json').chmod(0o600)
     control_written=True
     print('Isolated CPR host ready on 127.0.0.1:18380',flush=True)

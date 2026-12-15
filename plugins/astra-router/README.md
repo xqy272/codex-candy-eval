@@ -1,4 +1,4 @@
-# Astra 公益分流 1.4.15
+# Astra 公益分流 1.4.16
 
 适用 CPR **3.65.0**，Linux x86_64，glibc 2.28+。使用 CPR 原生 OpenAI Responses 账号和现有网关地址。无需 CPA、独立 HTTP 服务或自定义客户端身份。
 
@@ -8,9 +8,13 @@
 | GPT-6.3 Astra · 公益 | `gpt-6.3-astra-free` | 公益池，上游收到 `gpt-6.3-astra` |
 | 其他模型 | 原 ID | 排除配置内所有公益账号 |
 
-## 升级 1.4.14
+## 从 1.4.15 或 1.4.14 升级
 
-在 **插件管理 → Astra 公益分流** 点「检查更新」，选择 1.4.15 并在原实例切换。手动安装可使用[安装包](https://github.com/xqy272/codex-candy-eval/releases/download/v1.4.15/cloudops.codex-astra-router-1.4.15-x86_64-unknown-linux-gnu.tar.gz)和[校验文件](https://github.com/xqy272/codex-candy-eval/releases/download/v1.4.15/cloudops.codex-astra-router-1.4.15-x86_64-unknown-linux-gnu.tar.gz.sha256)。无需先保存旧版 JSON。未完成首次配置的实例在切换后点「启用」。
+1.4.16 修复了普通列表有公益别名、Codex 专用目录却返回 HTTP 502 的问题。1.4.15 已保存的设置会随原实例保留，不用重新选择账号或密钥。
+
+在 **插件管理 → Astra 公益分流** 点「检查更新」，选择 1.4.16 并在原实例切换。手动安装可使用[安装包](https://github.com/xqy272/codex-candy-eval/releases/download/v1.4.16/cloudops.codex-astra-router-1.4.16-x86_64-unknown-linux-gnu.tar.gz)和[校验文件](https://github.com/xqy272/codex-candy-eval/releases/download/v1.4.16/cloudops.codex-astra-router-1.4.16-x86_64-unknown-linux-gnu.tar.gz.sha256)。无需先保存旧版 JSON。未完成首次配置的实例在切换后点「启用」。
+
+1.4.15 升级后，等宿主显示 1.4.16 正在运行，再重新打开 Codex 查看模型列表。若使用自定义绑定，请检查新增的 `http` 阶段是否已开启。对照同一把客户端密钥的 `GET /v1/models` 和 `GET /v1/models?client_version=0.178.0`，后者应返回 200，且 `models` 中同时存在原模型与配置的公益别名。未授权的密钥应只看到原目录。
 
 从左侧 **插件 → 分流设置** 打开页面，也可点击插件详情里的同名入口。升级后核对原有选择。发现「原选择已失效」时，取消勾选失效项，再从当前列表重选。旧版误填的密钥不要继续使用，请在对应服务撤销后换新。
 
@@ -33,9 +37,11 @@
 
 ## 工作方式与限制
 
-1.4.15 通过 CPR 管理桥读取 OpenAI API Key 账号和客户端密钥的非敏感列表。初次启用沿用旧版配置；在页面保存后使用当前实例的私有状态，更新时检查记录版本。更改立即用于新请求。停用后重新启用保留设置。回退到 1.4.14 会使用旧配置，回退前请先停用公益账号。
+1.4.16 通过 CPR 管理桥读取 OpenAI API Key 账号和客户端密钥的非敏感列表。初次启用沿用旧版配置；在页面保存后使用当前实例的私有状态，更新时检查记录版本。更改立即用于新请求。停用后重新启用保留设置。回退到 1.4.14 会使用旧配置，回退前请先停用公益账号。
 
-保留默认的 `request`、`routing`、`scheduling` 和 `attempt` 绑定及拒绝失败策略。只运行一个实例，避免其他调度器或同名映射抢先处理。插件基于用户可见的上游模型生成普通和 Codex 模型列表中的别名，通过模型路由指定目标，再按请求 ID 筛选账号并在发送前复查。不会向其他插件的内部静态目录注册动态别名。绕过请求中间件的内部调用可能被拒绝。
+保留默认的 `http`、`request`、`routing`、`scheduling` 和 `attempt` 绑定及拒绝失败策略。只运行一个实例，避免其他调度器或同名映射抢先处理。插件基于用户可见的上游模型生成普通和 Codex 模型列表中的别名，通过模型路由指定目标，再按请求 ID 筛选账号并在发送前复查。不会向其他插件的内部静态目录注册动态别名。绕过请求中间件的内部调用可能被拒绝。
+
+CPR 3.65.0 的 JSON 请求中间件要求完整文档放在一帧内，而单帧发送窗口最多为 256 KiB。新版在请求阶段只核对 CPR 提供的客户端身份，保留原响应句柄。HTTP 阶段对 `GET /v1/models` 的已授权成功响应分段读取，在内存中补充别名，通过 HTTP 二进制正文交还宿主。原始目录上限为 8 MiB。HTTP 绑定在宿主内全局生效，其他路径直接传递给下游。未授权、错误或已编码的响应保持原样。
 
 仅在 CPR 3.65.0 的本地模拟上游验证过模型列表、Responses HTTP 与 SSE。没有验证 WebSocket、其他调度插件组合、生产网关或第三方上游。
 

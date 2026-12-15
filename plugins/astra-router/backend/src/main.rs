@@ -5,9 +5,13 @@ use gateway_plugin_sdk::{
         policy::ModelRouteDecision,
         policy::{AccountScheduleDecision as Decision, AccountScheduleRequest},
     },
-    client::{PluginBuilder, PluginSession, RequestCall, SessionConfig, TypedReply, methods},
+    client::{
+        MiddlewareCall, MiddlewareResult, PluginBuilder, PluginSession, RequestCall, SessionConfig,
+        TypedReply, methods,
+    },
 };
 use serde::{Deserialize, Serialize};
+mod catalog;
 mod settings;
 use serde_json::Value;
 use std::{
@@ -206,19 +210,6 @@ impl Router {
             return next.run(request).await;
         }
         let _ticket = match h.mount {
-            MiddlewareMount::Request if h.endpoint == "/v1/models" && h.operation == "query" => {
-                let mut response = next.run(request).await?;
-                if response.status == 200 {
-                    let cfg = Arc::clone(&self.config);
-                    response.remove_header("content-length");
-                    response.remove_header("etag");
-                    response.body = response.body.map_frames(move |mut frame| {
-                        cfg.label(&mut frame.payload, allowed)?;
-                        Ok(vec![frame])
-                    })?;
-                }
-                return Ok(response);
-            }
             MiddlewareMount::Request => {
                 let pool = if h.model.as_deref() == Some(&self.config.alias) {
                     if !allowed {
@@ -270,18 +261,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let admin = settings.clone();
     let scheduler = settings.clone();
     let routes = settings.clone();
+    let catalogs = Arc::new(catalog::Catalogs::default());
     let plugin = PluginBuilder::from_json(MANIFEST)?
         .management(settings::registration(), move |call| {
             let admin = admin.clone();
             async move { admin.manage(call).await }
         })?
-        .middleware(move |call: RequestCall| {
+        .middleware(move |call: MiddlewareCall| {
             let settings = settings.clone();
+            let catalogs = catalogs.clone();
             async move {
-                let router = settings
-                    .router(&call.host, &call.request.head.request_id)
-                    .await?;
-                router.handle(call).await
+                match call {
+                    MiddlewareCall::Http(http) => {
+                        catalogs.http(*http).await.map(MiddlewareResult::Http)
+                    }
+                    MiddlewareCall::Request(request) => {
+                        let h = &request.request.head;
+                        let router = settings.router(&request.host, &h.request_id).await?;
+                        if h.mount == MiddlewareMount::Request
+                            && h.endpoint == "/v1/models"
+                            && h.operation == "query"
+                        {
+                            catalogs.authorize(&h.headers, &h.client_key_id, &router.config)?;
+                            return request
+                                .next
+                                .run(request.request)
+                                .await
+                                .map(MiddlewareResult::Request);
+                        }
+                        router.handle(*request).await.map(MiddlewareResult::Request)
+                    }
+                    other => other.forward().await,
+                }
             }
         })?
         .on(methods::ROUTE_MODEL, move |call| {

@@ -15,8 +15,10 @@ for package in ["candy-eval-1.4.8", "pool-insights-1.4.13"]:
 archive = ROOT / "dist/cloudops.codex-astra-router-1.4.14-x86_64-unknown-linux-gnu.tar.gz"
 incomplete = "--incomplete" in sys.argv
 upgrade = "--upgrade" in sys.argv or incomplete
-current = ROOT / "dist/cloudops.codex-astra-router-1.4.15-x86_64-unknown-linux-gnu.tar.gz"
-installed, digest = c.install(archive if upgrade else current)
+current = ROOT / "dist/cloudops.codex-astra-router-1.4.16-x86_64-unknown-linux-gnu.tar.gz"
+from15 = "--from15" in sys.argv
+previous = ROOT / "dist/cloudops.codex-astra-router-1.4.15-x86_64-unknown-linux-gnu.tar.gz"
+installed, digest = c.install(previous if from15 else archive if upgrade else current)
 c.page_id = "codex-astra-router"
 instances = "/api/admin/plugins/instances"
 item = next(i for i in c.api(instances) if i["artifactSha256"] == digest)
@@ -98,7 +100,13 @@ if not upgrade or incomplete:
 running=instance()
 assert running["running"], running.get("loadError")
 assert sum(i["running"] for i in c.api(instances)) == 3
-assert {b["stage"] for b in running["bindings"]} == {"request", "attempt", "scheduling", "routing"}
+def check_bindings():
+    assert {b["stage"] for b in instance()["bindings"]} == {
+        "http", "request", "attempt", "scheduling", "routing"}
+
+
+if not from15:
+    check_bindings()
 if "--browser" in sys.argv:
     (WORK / "astra-instance").write_text(item["id"])
     print("Ready for browser", flush=True)
@@ -109,13 +117,16 @@ assert stored["version"] == snapshot()["version"]
 toggle(True)
 
 
-def request(model=None, key=owner, stream=False, catalog="/v1/models?client_version=0.171.0"):
+def request(model=None, key=owner, stream=False, catalog="/v1/models?client_version=0.178.0"):
     path = "/v1/responses" if model else catalog
     payload = json.dumps({"input": [{"role": "user", "content": "fixture"}],
                           "instructions": "B" if model == alias else "AA",
                           "model": model, "store": False, "stream": stream}).encode() if model else None
     req = urllib.request.Request(c.base + path, data=payload, headers={
         "Content-Type": "application/json", "Authorization": "Bearer " + key["plaintextKey"]})
+    if not model:
+        req.add_header("X-Cpr-Astra-Catalog-Call", "1")
+        req.add_header("Accept-Encoding", "gzip, deflate")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         with opener.open(req, timeout=30) as r:
@@ -130,6 +141,27 @@ def ledger():
             json.loads((WORK / "upstream-observations.json").read_text())["timeline"]]
 
 
+if from15:
+    for _ in range(25):
+        status, body = request()
+        if status != 503:
+            break
+        time.sleep(.4)
+    assert status == 502 and json.loads(body)["error"]["code"] == "middleware_failed", (status,len(body))
+    for _ in range(30):
+        status, body = request(catalog="/v1/models")
+        if status == 200 and real.encode() in body:
+            break
+        time.sleep(.4)
+    assert status == 200 and alias.encode() in body, (status, body[:200])
+    print("Confirmed old directory failure on identical upstream", flush=True)
+    _, target = c.install(current)
+    c.api(instances + "/switch-version", {"id": item["id"], "target": {
+        "artifactSha256": target, "expectedRevision": instance()["revision"]}})
+    check_bindings()
+    assert snapshot()["config"] == configuration and snapshot()["version"] == stored["version"]
+    print("PASS 1.4.15 upgrade, bindings, configuration and private state version", flush=True)
+
 for _ in range(25):
     status, body = request()
     if status == 200 and alias.encode() in body:
@@ -137,7 +169,18 @@ for _ in range(25):
     time.sleep(0.4)
 assert status == 200 and alias.encode() in body, (status, body[:180])
 models = {m["slug"]: m for m in json.loads(body)["models"]}
-assert models[alias]["display_name"] == label and models[real]["display_name"] != label
+assert models[alias] == {**models[real], "display_name": label, "slug": alias}
+assert models[real]["display_name"] != label
+print("PASS catalog bytes",len(body),flush=True)
+if size := c.control.get("catalog_padding"):
+    assert len(models) == 5 and len(json.loads(body)["models"]) == 5
+    assert all(m["base_instructions"] == "A"*size for m in models.values())
+    (WORK / f"astra-catalog-{size}.json").write_bytes(body)
+    with ThreadPoolExecutor(4) as executor:
+        results = executor.map(lambda k: request(key=k), [guest,owner]*3)
+        for i,(status,body) in enumerate(results):
+            assert status == 200 and (alias.encode() in body) == bool(i%2), (status,i,len(body))
+    print("PASS intact fields, concurrent guest and owner catalogs", flush=True)
 for _ in range(25):
     status, body = request(catalog="/v1/models")
     if status == 200 and real.encode() in body:
