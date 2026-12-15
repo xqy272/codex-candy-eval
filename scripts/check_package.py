@@ -54,7 +54,10 @@ def check(archive: Path, sources=None):
     if sources is not None and (set(sources) != set(packaged["files"]) or
                                 any(files[k] != path.read_bytes() for k, path in sources.items())):
         raise ValueError("包内文件与构建产物不一致")
-    if manifest["name"] == "codex-pool-insights":
+    if manifest["name"] == "codex-astra-router":
+        if set(manifest["resources"]) != {"LICENSE", "licenses/gateway-plugin-sdk.txt"}:
+            raise ValueError("分流包资源不匹配")
+    elif manifest["name"] == "codex-pool-insights":
         if set(manifest["resources"]) != {"web/index.html", "web/app.js", "web/app.css",
                                            "LICENSE", "licenses/gateway-plugin-sdk.txt", "licenses/vue.txt"}:
             raise ValueError("分析包资源不匹配")

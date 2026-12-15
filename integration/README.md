@@ -1,3 +1,17 @@
+# 1.4.14 Astra 公益分流
+
+准备 v1.4.14 三个发行包及摘要到 dist，启动一次全新的隔离宿主。以下命令从仓库根目录运行，工具路径按本机调整。
+
+```bash
+python3 integration/run_host.py --astra-fixture \
+  --cpr-dir .runtime/hosts/3.65.0/codex-proxy-rs \
+  --postgres-bin .runtime/integration-deps/tools/usr/lib/postgresql/16/bin \
+  --redis-server .runtime/integration-deps/tools/usr/bin/redis-server \
+  --library-dir .runtime/integration-deps/tools/usr/lib/x86_64-linux-gnu
+```
+
+看到 ready 后在另一终端运行 `python3 integration/astra.py`。仅用于本机空白测试环境。夹具创建两个模拟 API Key 账号和两把临时客户端 Key，测试目录、授权、并发、流式转发、模拟拒绝及配置更新。结束后执行 `touch .runtime/integration/stop`，等待宿主确认清理。
+
 # 1.4.13 账号池原实例远程升级
 
 在全新的隔离 CPR 3.65.0 中使用下方 run_host.py 加 `--pool-quota-fixture --cache-fixture`。准备 Candy 1.4.8、账号池 1.4.12 和当前发行归档。升级前保存常用范围，切换后核对状态、历史聚合、低命中筛选与越界拒绝。对单个模拟账号连续刷新两次，每次从全池回读并核对时间戳，验证只增加两次模拟额度读取。使用一次性回环地址测试更换来源、预检、安装与原实例切换。只在测试夹具内写入模拟账号、Key 和常用范围，完成后按下文清理。

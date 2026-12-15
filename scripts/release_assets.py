@@ -1,4 +1,4 @@
-"""Validate the current pair and assemble one CPR-compatible stable release."""
+"""Validate all current plugins and assemble one CPR-compatible stable release."""
 from pathlib import Path
 import hashlib
 import json
@@ -14,7 +14,7 @@ TARGET = "x86_64-unknown-linux-gnu"
 def main():
     assets = []
     sums = []
-    for project in (ROOT, ROOT / "plugins/pool-insights"):
+    for project in (ROOT, ROOT / "plugins/pool-insights", ROOT / "plugins/astra-router"):
         manifest = json.loads((project / "plugin.json").read_text(encoding="utf-8"))
         name = f"{manifest['publisher']}.{manifest['name']}-{manifest['version']}-{TARGET}.tar.gz"
         archive = DIST / name

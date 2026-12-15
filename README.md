@@ -1,9 +1,10 @@
 # codex-candy-eval
 
-[账号池分析 1.4.13](https://github.com/xqy272/codex-candy-eval/releases/tag/v1.4.13) 和 [模型测试 1.4.8](https://github.com/xqy272/codex-candy-eval/releases/tag/v1.4.8) 分别安装。两包均适用 Linux x86_64、glibc 2.28+。CPR 3.65.0 可以直接从 GitHub 安装与更新。
+[下载 v1.4.14](https://github.com/xqy272/codex-candy-eval/releases/tag/v1.4.14)。三个独立插件均适用 Linux x86_64、glibc 2.28+，按需安装。CPR 3.65.0 可以直接从 GitHub 安装与更新。
 
 | 入口 | 安装包前缀 | 宿主范围 |
 | --- | --- | --- |
+| [Astra 公益分流](plugins/astra-router/README.md) | `cloudops.codex-astra-router` | 仅 3.65.0，可单独安装 |
 | 模型测试 | `cloudops.codex-candy-eval` | `>=3.53.1, <=3.65.0`，1.4.8 实测 3.54.5、3.65.0 |
 | 账号池分析 | `cloudops.codex-pool-insights` | 仅 3.65.0，可单独安装 |
 
@@ -11,7 +12,11 @@
 
 在 CPR 3.65.0 的「插件管理」中，首次安装点安装图标，已上传过的插件打开详情 →「手动安装版本」。选择 **GitHub**，仓库填 `xqy272/codex-candy-eval`，标签留空。更换来源时点「保存来源并继续」。选对应前缀的 `.tar.gz`，核对发布者、版本和摘要后确认。已有实例在原实例上切换，保留配置。以后在各自详情里点「检查更新」。首次从上传来源改用 GitHub 或无法唯一匹配时需要手选包。
 
-同一稳定版同时提供两款插件，**以包内版本为准**。本次账号池升级至 1.4.13，已用模型测试 1.4.8 可保持原版。宿主无法访问 GitHub 时也可下载对应包和同名 `.sha256`，核对后上传。参见 [CPR 3.65.0 插件说明](https://github.com/zyycn/codex-proxy-rs/blob/v3.65.0/docs/plugins.md)。
+**以包内版本为准**。新增 Astra 公益分流 1.4.14，账号池分析 1.4.13 和模型测试 1.4.8 保持原版。宿主无法访问 GitHub 时也可下载对应包和同名 `.sha256`，核对后上传。参见 [CPR 3.65.0 插件说明](https://github.com/zyycn/codex-proxy-rs/blob/v3.65.0/docs/plugins.md)。
+
+## Astra 公益分流
+
+在 Codex 选择 `GPT-6.3 Astra · 公益` 时使用指定公益账号，选择原名时仍走自有池。公益请求失败不会改用自有账号。使用 CPR 原生 Responses 转发，保留原来的网关入口。**先停用新建的公益账号**，配置公益账号 ID 与允许的 Client Key ID，核对三项绑定后再启用账号。见[配置与停用步骤](plugins/astra-router/README.md)。
 
 建议先停止活动测试，备份数据库和应用数据，在 CPR 3.54.5 的**原实例切换 Candy 版本**，再按 [CPR 3.65.0 迁移说明](https://github.com/zyycn/codex-proxy-rs/releases/tag/v3.65.0) 停止共用数据库的旧网关并升级宿主。已先升级宿主时，1.4.7 可能停止加载，仍可上传 1.4.8 并在原实例切换。已测路径、限制和摘要见[验收记录](docs/verification.md)。
 
@@ -116,13 +121,17 @@ cargo +1.99.1 clippy --manifest-path plugins/pool-insights/backend/Cargo.toml --
 cargo +1.99.1 test --manifest-path plugins/pool-insights/backend/Cargo.toml --locked
 npm --prefix frontend run build:pool
 npm --prefix frontend run test:pool
+cargo +1.99.1 fmt --manifest-path plugins/astra-router/backend/Cargo.toml -- --check
+cargo +1.99.1 clippy --manifest-path plugins/astra-router/backend/Cargo.toml --all-targets --locked -- -D warnings
+cargo +1.99.1 test --manifest-path plugins/astra-router/backend/Cargo.toml --locked
 python scripts/verify_sources.py
 export PLUGIN_CLI=/path/to/cpr-plugin
 python scripts/build.py --target x86_64-unknown-linux-gnu --zig
 python scripts/build.py --target x86_64-unknown-linux-gnu --plugin pool --zig
+python scripts/build.py --target x86_64-unknown-linux-gnu --plugin astra --zig
 ```
 
-准备稳定发行时，把未改动插件的已验证原包和同名摘要原样放入 dist，核对上次 Release 的摘要。运行 `python scripts/release_assets.py` 校验两个清单对应的归档与平台。将输出目录中的两个包、两个同名摘要和 `checksums.txt` 一起发布为最新稳定版，保留文件名前缀和平台后缀。不要重新构建相同版本的已发布插件。
+准备稳定发行时，把未改动插件的已验证原包和同名摘要原样放入 dist，核对上次 Release 的摘要。运行 `python scripts/release_assets.py` 校验三个清单对应的归档与平台。将输出目录中的三个包、三个同名摘要和 `checksums.txt` 一起发布为最新稳定版，保留文件名前缀和平台后缀。不要重新构建相同版本的已发布插件。
 
 Windows 使用 `npm.cmd`。两套前端共用锁文件，账号池前端位于 `frontend/insights`。跨环境完成发行构建后可加 `--package-only` 使用已编译的二进制和网页，需单独核对 GLIBC 符号。脚本从自身路径定位工程，使用锁文件、验证固定资源，再通过官方 CLI 打包并独立检查。交叉编译需配置目标工具链与链接器。安装包位于 dist，不进入 Git。
 

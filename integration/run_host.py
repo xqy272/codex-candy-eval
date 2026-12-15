@@ -31,6 +31,7 @@ parser.add_argument('--upgrade-cpr-dir',type=Path)
 parser.add_argument('--matrix-cpr-dir',type=Path,action='append',default=[])
 parser.add_argument('--pool-quota-fixture', action='store_true')
 parser.add_argument('--cache-fixture', action='store_true')
+parser.add_argument('--astra-fixture', action='store_true')
 args=parser.parse_args()
 WORK=ROOT/'.runtime/integration';WORK.mkdir(parents=True,exist_ok=True)
 CPR=args.cpr_dir.resolve()
@@ -119,6 +120,8 @@ class Mock(http.server.BaseHTTPRequestHandler):
             document={'models':[{'slug':'eval-pool','display_name':'Pool fixture'}]}
         else:
             document={'object':'list','data':[{'id':n,'object':'model','owned_by':'fixture'}for n in ['eval-candy','eval-ciallo','eval-ciallo-incomplete','eval-markdown','eval-fp','eval-pelican','eval-pelican-slow','eval-pelican-resume','eval-pelican-wrapped','eval-error','eval-incomplete','eval-slow','eval-large','eval-batch','eval-partial','gpt-6.2-sol','gpt-6.2-astra']]}
+        if args.astra_fixture and 'data' in document:
+            document['data'].append({'id':'gpt-6.3-astra','object':'model','owned_by':'fixture'})
         data=json.dumps(document).encode()
         self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',len(data));self.end_headers();self.wfile.write(data)
     def respond(self):
@@ -127,6 +130,9 @@ class Mock(http.server.BaseHTTPRequestHandler):
         with self.lock:
             self.observation.update({'model':model,'body':body,'effort':(body.get('reasoning') or {}).get('effort')});self.calls.append(self.observation);index=len(self.calls)
             same_model_count=sum(c['model']==model for c in self.calls)
+        if args.astra_fixture and self.observation['account']=='B' and (WORK/'astra-reject').exists():
+            data=json.dumps({'error':{'message':'fixture group exhausted','type':'billing_error'}}).encode()
+            self.send_response(403);self.send_header('Content-Type','application/json');self.send_header('Content-Length',len(data));self.end_headers();self.wfile.write(data);return
         if model=='eval-error':
             data=json.dumps({'error':{'message':'Isolated fixture failure','type':'invalid_request_error','code':'fixture_error'}}).encode()
             self.send_response(400);self.send_header('Content-Type','application/json');self.send_header('Content-Length',len(data));self.end_headers();self.wfile.write(data);return
@@ -232,6 +238,7 @@ try:
     control={'root':str(RUNTIME),'username':'eval-admin','password':password,'base':'http://127.0.0.1:18380'}
     if args.pool_quota_fixture:control['pool_quota_fixture']=True
     if args.cache_fixture:control['cache_fixture']=True
+    if args.astra_fixture:control['astra_fixture']=True
     (WORK/'control.json').write_text(json.dumps(control));(WORK/'control.json').chmod(0o600)
     control_written=True
     print('Isolated CPR host ready on 127.0.0.1:18380',flush=True)
