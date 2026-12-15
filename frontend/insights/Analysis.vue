@@ -8,7 +8,7 @@ const props = defineProps<{
   usage?: Usage
   keys: { id: string; name: string }[]
   error: string
-  plan: string
+  narrowed: boolean
 }>()
 const emit = defineEmits<{ show: [ids: string[], title: string]; retry: [] }>()
 const by = ref<'model' | 'key' | 'transport' | 'size' | 'plan'>('model')
@@ -53,7 +53,6 @@ const cycles = computed(() => {
   for (const a of props.accounts)
     for (const k of windows) {
       for (const [reset, distance, upper, plan, reason] of a[k].history?.ends ?? []) {
-        if (props.plan !== '*' && props.plan !== plan) continue
         const name = planName(plan) + ' · ' + label[k]
         if (!result.has(name)) result.set(name, [])
         result.get(name)!.push({
@@ -72,7 +71,11 @@ const cycles = computed(() => {
     for (const item of items) {
       const group =
         item.reason ||
-        (item.distance <= 300000 ? '≤ 5 分钟' : item.distance <= hour ? '5 分钟至 1 小时' : '> 1 小时')
+        (item.distance <= 300000
+          ? '≤ 5 分钟'
+          : item.distance <= hour
+            ? '5 分钟至 1 小时'
+            : '> 1 小时')
       breakdown.set(group, (breakdown.get(group) ?? 0) + 1)
     }
     const usable = items.filter((i) => i.upper !== null)
@@ -121,7 +124,7 @@ const anomalies = computed(() => props.usage?.anomalies.filter((v) => v.input >=
       按可用周期等权平均。假设周期内用量不回退，最后观测后仍可能消耗。距重置越久，下界越保守。提前变化和异常周期单列。
     </p>
     <small v-if="historyStats.merged || historyStats.omitted || historyStats.incomplete">
-      当前账号范围（所有套餐） · 合并重置偏移 {{ historyStats.merged }} 次 · 省略较早周期
+      当前账号范围 · 合并重置偏移 {{ historyStats.merged }} 次 · 省略较早周期
       {{ historyStats.omitted }} 个 · 读取不完整 {{ historyStats.incomplete }} 个窗口
     </small>
     <p v-if="!cycles.length" class="empty">暂无周期证据</p>
@@ -170,8 +173,9 @@ const anomalies = computed(() => props.usage?.anomalies.filter((v) => v.input >=
       输入与缓存 <small>滚动 24h · {{ usage ? time(usage.end) : '' }}</small>
     </h2>
     <p>
-      按请求发生时的 Key 统计，含已移出账号。套餐筛选只影响额度，套餐分布用近 7
-      天最近可辨认的套餐，可能与请求当时不同。客户端传输不代表上游。跨请求恢复无法关联，未缓存输入含新增内容。
+      按请求发生时的 Key 统计，{{
+        narrowed ? '只计可关联到筛选账号的记录' : '含已移出账号'
+      }}。套餐分布用当前资料或近期历史，可能与请求当时不同。客户端传输不代表上游。跨请求恢复无法关联，未缓存输入含新增内容。
     </p>
     <button v-if="error" @click="emit('retry')">{{ error }} · 重试</button>
     <p v-else-if="!usage">正在读取用量…</p>
@@ -194,24 +198,30 @@ const anomalies = computed(() => props.usage?.anomalies.filter((v) => v.input >=
         </div>
       </div>
       <p>
-        原生统计请求 {{ usage.nativeRequests ?? '未知' }} · 明细请求 {{ usage.total.requests }} ·
-        唯一记录 {{ usage.unique }} · 重复 {{ usage.duplicates }} · 输入或缓存未知
-        {{ usage.total.unknown }} · 无效 {{ usage.total.invalid }} · 失败或未完成
-        {{ usage.total.failed }} · 恢复标记
+        <template v-if="!narrowed"
+          >原生统计请求 {{ usage.nativeRequests ?? '未知' }} · 唯一记录 {{ usage.unique }} · 重复
+          {{ usage.duplicates }} ·</template
+        >
+        明细请求 {{ usage.total.requests }} · 输入或缓存未知 {{ usage.total.unknown }} · 无效
+        {{ usage.total.invalid }} · 失败或未完成 {{ usage.total.failed }} · 恢复标记
         {{ usage.total.recovered }}
       </p>
-      <h3>每小时未缓存输入</h3>
-      <div class="bars">
-        <button
-          v-for="(n, i) in hours"
-          :key="i"
-          :class="{ missing: n === null }"
-          :title="time(usage.end + (i - 24) * hour) + ' · ' + (n ?? '未知')"
-          @click="emit('show', [], time(usage.end + (i - 24) * hour) + ' · 未缓存输入 ' + (n ?? '未知'))"
-        >
-          <i v-if="n !== null" :style="{ height: (100 * n) / peak + '%' }" />
-        </button>
-      </div>
+      <template v-if="!narrowed"
+        ><h3>每小时未缓存输入</h3>
+        <div class="bars">
+          <button
+            v-for="(n, i) in hours"
+            :key="i"
+            :class="{ missing: n === null }"
+            :title="time(usage.end + (i - 24) * hour) + ' · ' + (n ?? '未知')"
+            @click="
+              emit('show', [], time(usage.end + (i - 24) * hour) + ' · 未缓存输入 ' + (n ?? '未知'))
+            "
+          >
+            <i v-if="n !== null" :style="{ height: (100 * n) / peak + '%' }" />
+          </button>
+        </div>
+      </template>
       <div class="line">
         <h3>消耗分布</h3>
         <select aria-label="统计维度" v-model="by">
@@ -262,9 +272,9 @@ const anomalies = computed(() => props.usage?.anomalies.filter((v) => v.input >=
       </select>
     </div>
     <small
-      >扫描到 {{ usage.anomalyCount }} 条 ≥ 10k 的低命中请求。<template
-        v-if="usage.anomalyCount > usage.anomalies.length"
-        >仅在前 {{ usage.anomalies.length }} 条中筛选。</template
+      >筛选前共扫描到 {{ usage.anomalyCount }} 条 ≥ 10k 的低命中请求。<template
+        v-if="usage.anomalyCount > 100"
+        >仅在前 100 条中筛选。</template
       >429 无法定位具体受限窗口。</small
     >
     <Paged :items="anomalies" :key="size" label="低命中请求" v-slot="{ rows }">

@@ -1,3 +1,16 @@
+# 1.4.11 账号池原实例远程升级
+
+在全新的隔离 CPR 3.65.0 中使用下方 run_host.py 加 `--pool-quota-fixture --cache-fixture`。准备 Candy 1.4.8、账号池 1.4.10 和当前发行归档。使用一次性回环地址测试更换来源、预检、安装与原实例切换。只在测试夹具内写入模拟账号、Key 和常用范围，完成后按下文清理。
+
+```bash
+python3 integration/native_client.py --baseline dist/cloudops.codex-candy-eval-1.4.8-x86_64-unknown-linux-gnu.tar.gz
+python3 integration/account-pool.py baseline
+python3 integration/insights-update.py
+node integration/insights-browser.mjs
+```
+
+可选的发行后检查 `python3 integration/insights-release.py --public-github` 会把临时实例的两个更新来源改为项目公开仓库，通过 CPR 检查最新稳定版并核对两包，不安装。需要隔离宿主可访问 GitHub。
+
 # 1.4.8 双包与 CPR 3.65.0
 
 每条路径单独启动下方的 `run_host.py` 临时环境，使用 `--pool-quota-fixture`，将官方 3.65.0 目录注册为唯一 `--matrix-cpr-dir`。结束时从本轮 control.json 只提取 root，在 cleanup-target.json 记录该目录与 ports 数组 [15432,16379,18380,18381]。创建 stop，等待进程退出，运行 `python3 integration/cleanup-ui.py`。控制文件、测试数据库、原始快照和数据留在忽略目录或删除，不能提交。
@@ -35,7 +48,7 @@ python3 integration/insights.py refresh
 python3 integration/insights.py coexist
 python3 integration/switch-host.py 0 3.65.0
 python3 integration/insights.py check
-node integration/insights-browser.mjs
+node integration/insights-browser.mjs legacy
 ```
 
 每次用完整的新库验证归档，CPR 会拒绝同版本不同摘要的重复上传。各脚本均要求本机回环夹具。运行期间不要并行执行多个改变账本的步骤。

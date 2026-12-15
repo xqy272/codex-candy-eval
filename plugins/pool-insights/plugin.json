@@ -3,8 +3,8 @@
   "name": "codex-pool-insights",
   "publisher": "cloudops",
   "displayName": "账号池分析",
-  "version": "1.4.10",
-  "description": "分套餐双窗口趋势、重置排期与缓存分析",
+  "version": "1.4.11",
+  "description": "账号消耗热力图、分组对比、额度预测与缓存分析",
   "license": "MIT",
   "engines": {
     "codex-proxy-rs": "=3.65.0"
@@ -28,5 +28,28 @@
     "LICENSE": "text/plain",
     "licenses/gateway-plugin-sdk.txt": "text/plain",
     "licenses/vue.txt": "text/plain"
-  }
+  },
+  "state": [
+    {
+      "namespace": "views",
+      "schemaVersion": 1,
+      "schema": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 16
+          }
+        },
+        "additionalProperties": false
+      },
+      "maximumRecords": 1,
+      "maximumBytes": 131072,
+      "maximumValueBytes": 131072,
+      "migratesFrom": []
+    }
+  ]
 }

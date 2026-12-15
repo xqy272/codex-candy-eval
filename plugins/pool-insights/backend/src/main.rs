@@ -2,12 +2,17 @@
 mod accounts;
 mod history;
 mod usage;
+mod views;
 
 use accounts::{account_facts, account_label, client_keys, now_ms, scoped_accounts};
 use gateway_plugin_sdk::{
     ErrorCode, Manifest, PluginFault,
-    call::{data::QuotaFactsQuery, management::*},
-    client::{PluginBuilder, PluginSession, SessionConfig, TypedCall, TypedReply},
+    call::{
+        data::{ClientKeyFactsQuery, QuotaFactsQuery},
+        host::{self, AuthGetRequest, AuthRuntimeAccount},
+        management::*,
+    },
+    client::{HostClient, PluginBuilder, PluginSession, SessionConfig, TypedCall, TypedReply},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,7 +22,7 @@ const MANIFEST: &[u8] = include_bytes!("../../plugin.json");
 
 fn registration() -> ManagementRegistration {
     ManagementRegistration {
-        routes: ["snapshot", "history", "usage", "refresh"]
+        routes: ["snapshot", "history", "usage", "refresh", "views"]
             .map(|path| ManagementRoute {
                 method: "POST".into(),
                 path: format!("api/{path}"),
@@ -53,14 +58,37 @@ struct Query {
 fn invalid() -> PluginFault {
     PluginFault::new(ErrorCode::InvalidInput, "无效范围")
 }
+// The runtime projection has no credential material. Send only the plan and state to the page.
+async fn profile(client: &HostClient, id: &str) -> Option<Value> {
+    let request = AuthGetRequest {
+        account_id: id.into(),
+    };
+    let reply = client
+        .call(
+            host::AUTH_GET_RUNTIME,
+            json!({}),
+            serde_json::to_vec(&request).ok()?,
+        )
+        .await
+        .ok()?;
+    let account: AuthRuntimeAccount = serde_json::from_slice(&reply.payload).ok()?;
+    (account.account_id == id && account.provider_id == "openai")
+        .then(|| json!({"plan":account.plan_type,"state":account.credential_state}))
+}
+
 async fn dispatch(
     call: &TypedCall<ManagementRequest>,
     lock: &Mutex<()>,
 ) -> Result<Value, PluginFault> {
     let host = &call.host;
     let path = call.request.path.as_str();
-    if call.request.method != "POST" || call.payload.len() > 8192 {
+    if call.request.method != "POST"
+        || call.payload.len() > if path == "api/views" { 131072 } else { 8192 }
+    {
         return Err(invalid());
+    }
+    if path == "api/views" {
+        return views::handle(host, &call.payload).await;
     }
     if path == "api/refresh" {
         return accounts::refresh(
@@ -81,12 +109,13 @@ async fn dispatch(
     }
     let now = now_ms();
     let end = q.end.unwrap_or(now);
-    if end > now || now - end > history::HOUR {
+    if !(now - history::HOUR..=now).contains(&end) {
         return Err(invalid());
     }
     let all = account_facts(host, Some("openai".into())).await?;
     let mut rows = scoped_accounts(host, all, q.client_key_id.clone()).await?;
     rows.sort_by(|a, b| a.account_id.cmp(&b.account_id));
+    let mut bindings = None;
     let mut next = None;
     match path {
         "api/usage" => {
@@ -99,6 +128,18 @@ async fn dispatch(
             .await;
         }
         "api/snapshot" => {
+            if q.after.is_none()
+                && let Some(key) = q.client_key_id
+            {
+                bindings = host
+                    .key_facts(ClientKeyFactsQuery {
+                        client_key_id: key.clone(),
+                    })
+                    .await
+                    .ok()
+                    .filter(|f| f.client_key_id == key && f.enabled && f.schema_version == 1)
+                    .map(|f| f.group_ids);
+            }
             if let Some(after) = q.after {
                 rows.retain(|a| a.account_id > after)
             }
@@ -127,6 +168,7 @@ async fn dispatch(
             let id = row.account_id.clone();
             let name = account_label(row);
             let enabled = row.enabled;
+            let groups = row.group_ids.clone();
             let history = path == "api/history";
             tasks.spawn(async move {
                 if history {
@@ -134,6 +176,7 @@ async fn dispatch(
                     let short = history::load(&host, &id, history::SHORT, end).await;
                     return json!({"id":id,"week":week,"short":short});
                 }
+                let runtime=profile(&host,&id).await;
                 let details = host.quota_details(QuotaFactsQuery { account_id: id.clone() })
                     .await.ok()
                     .filter(|d| d.account_id == id && d.schema_version == 1)
@@ -143,7 +186,7 @@ async fn dispatch(
                             .collect();
                         json!({"observed":d.observed_at_ms,"limited":d.limit_reached,"windows":windows})
                     });
-                json!({"id":id,"name":name,"enabled":enabled,"quota":details})
+                json!({"id":id,"name":name,"enabled":enabled,"groups":groups,"profile":runtime,"quota":details})
             });
         }
         while let Some(value) = tasks.join_next().await {
@@ -153,7 +196,7 @@ async fn dispatch(
     if path == "api/history" {
         Ok(json!({"rows":values}))
     } else {
-        Ok(json!({"keys":keys,"rows":values,"next":next,"end":end}))
+        Ok(json!({"bindings":bindings,"keys":keys,"rows":values,"next":next,"end":end}))
     }
 }
 

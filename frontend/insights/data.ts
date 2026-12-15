@@ -12,7 +12,9 @@ export type Counts = {
   input: number
   cached: number
 }
+export type Activity = { last: number; succeeded: number; hours: number[] }
 export type Usage = {
+  activity?: Record<string, Activity>
   total: Counts
   end: number
   unique: number
@@ -41,6 +43,7 @@ export type Usage = {
   }[]
 }
 type Snapshot = {
+  bindings?: string[] | null
   instance: string
   end: number
   rows: Row[]
@@ -48,10 +51,12 @@ type Snapshot = {
   keys: { id: string; name: string }[]
 }
 class ScopeError extends Error {}
-async function post<T>(path: string, data: unknown): Promise<T> {
+export async function post<T>(path: string, data: unknown): Promise<T> {
   const bridge = (
     window as unknown as {
-      codexProxyPlugin: { request: (arg: unknown) => Promise<{ status: number; body: ArrayBuffer }> }
+      codexProxyPlugin: {
+        request: (arg: unknown) => Promise<{ status: number; body: ArrayBuffer }>
+      }
     }
   ).codexProxyPlugin
   if (!bridge) throw Error('请从 CPR 管理页打开')
@@ -71,7 +76,7 @@ export function usePool() {
     keys = ref<Snapshot['keys']>([]),
     key = ref(''),
     end = ref(0),
-    instance = ref('')
+    bindings = ref<string[] | null>(null)
   const status = ref(''),
     error = ref(''),
     busy = ref(false),
@@ -96,6 +101,7 @@ export function usePool() {
     }
   }
   async function load(reset = false) {
+    lastRead = Date.now()
     const id = ++revision,
       clientKeyId = key.value || null
     deferred = false
@@ -107,6 +113,7 @@ export function usePool() {
     if (reset) {
       rows.value = []
       failed.value = []
+      bindings.value = null
       end.value = 0
     }
     const old = new Map(rows.value.map((a) => [a.id, a]))
@@ -124,10 +131,13 @@ export function usePool() {
         if (id !== revision) return
         at = page.end
         keys.value = page.keys
-        instance.value = page.instance
+        if (!after) bindings.value = page.bindings ?? null
         for (const row of page.rows) {
           const prior = old.get(row.id)
-          if ((!row.quota || (failed.value.includes(row.id) && !row.quota.observed)) && prior?.quota) {
+          if (
+            (!row.quota || (failed.value.includes(row.id) && !row.quota.observed)) &&
+            prior?.quota
+          ) {
             row.quota = prior.quota
             row.retained = true
           }
@@ -148,11 +158,14 @@ export function usePool() {
         }
         status.value = '读取历史 ' + i + ' / ' + results.length
         const batch = results.slice(i, i + 8)
-        const data = await post<{ rows: { id: string; week: History; short: History }[] }>('history', {
-          clientKeyId,
-          end: at,
-          ids: batch.map((r) => r.id),
-        })
+        const data = await post<{ rows: { id: string; week: History; short: History }[] }>(
+          'history',
+          {
+            clientKeyId,
+            end: at,
+            ids: batch.map((r) => r.id),
+          },
+        )
         if (id !== revision) return
         for (const h of data.rows) Object.assign(next.get(h.id)!, h)
         rows.value = results.slice()
@@ -161,6 +174,7 @@ export function usePool() {
       if (id !== revision) return
       if (e instanceof ScopeError) {
         rows.value = []
+        bindings.value = null
         end.value = 0
         failed.value = []
         error.value = '账号范围已变化，请重新读取。'
@@ -197,8 +211,21 @@ export function usePool() {
       await load()
     }
   }
+  let lastRead = 0
+  function updateVisible() {
+    if (
+      !document.hidden &&
+      !status.value &&
+      !busy.value &&
+      !document.querySelector('dialog[open]') &&
+      Date.now() - lastRead >= 180000
+    )
+      void load()
+  }
+  const timer = setInterval(updateVisible, 30000)
   function resume() {
     if (!document.hidden && deferred) void load()
+    else updateVisible()
   }
   onMounted(() => {
     document.addEventListener('visibilitychange', resume)
@@ -206,6 +233,7 @@ export function usePool() {
   })
   onUnmounted(() => {
     revision++
+    clearInterval(timer)
     document.removeEventListener('visibilitychange', resume)
   })
   return {
@@ -213,7 +241,7 @@ export function usePool() {
     keys,
     key,
     end,
-    instance,
+    bindings,
     status,
     error,
     busy,

@@ -21,6 +21,7 @@ export const planName = (v: string) =>
         ? 'Pro · 档位未知'
         : v || '套餐未知'
 export type History = {
+  observed7d?: number | null
   partial: boolean
   readIncomplete?: boolean
   omittedEnds?: number
@@ -43,6 +44,8 @@ type Raw = {
 export type Row = {
   id: string
   name: string
+  groups?: string[]
+  profile?: { plan: string | null; state: string } | null
   enabled: boolean
   quota: { observed: number | null; limited: boolean; windows: Raw[] } | null
   short?: History
@@ -88,6 +91,10 @@ function read(row: Row, k: Period, now: number, plan: string, current: boolean) 
     return reset ? '' : '重置未知'
   }
   const reason = quality()
+  const previous =
+    reason === '观测过期' && reset && reset > now && used != null && used >= 0 && used <= 100
+      ? 100 - used
+      : null
   const left = !reason && used != null ? 100 - used : null
   const limited = !!(
     w &&
@@ -97,7 +104,7 @@ function read(row: Row, k: Period, now: number, plan: string, current: boolean) 
     (!reset || reset > now) &&
     (w.limit_reached || used === 100)
   )
-  return { left, applies, limited, reset, raw: matches, key, reason, history: row[k] }
+  return { left, previous, applies, limited, reset, raw: matches, key, reason, history: row[k] }
 }
 export function inspect(row: Row, now: number) {
   const evidence = windows
@@ -105,21 +112,40 @@ export function inspect(row: Row, now: number) {
     .sort((a, b) => b.observed_at_ms - a.observed_at_ms)
   const last = evidence[0],
     at = last?.observed_at_ms
-  const plan = last?.plan_type.trim().toLowerCase() ?? ''
+  const recorded = last?.plan_type.trim().toLowerCase() ?? ''
+  const raw = row.profile?.plan?.trim().toLowerCase() ?? ''
+  const profile = raw === 'unknown' ? '' : raw
+  const recent = !!at && at <= now && now - at <= 7 * 24 * hour
+  const concrete = (v: string) => !!v && !['unknown', 'pro'].includes(v)
+  const useProfile = concrete(profile)
+  const plan = useProfile ? profile : recorded || profile
+  const conflict = recent && concrete(recorded) && useProfile && recorded !== profile
+  const origin = useProfile ? '宿主资料' : '额度历史'
   const planReason = (() => {
-    if (windows.some((k) => (row[k]?.planConflict ?? -1) >= (at ?? 0))) return '套餐记录冲突'
+    if (
+      conflict ||
+      windows.some((k) => (row[k]?.planConflict ?? -1) >= Math.max(at ?? 0, now - 7 * 24 * hour))
+    )
+      return '套餐记录冲突'
+    if (
+      recent &&
+      evidence.some((s) => s.observed_at_ms === at && s.plan_type.trim().toLowerCase() !== recorded)
+    )
+      return '套餐记录冲突'
+    if (useProfile) return ''
     if (!plan || plan === 'unknown' || !at) return '缺少套餐记录'
     if (plan === 'pro') return 'Pro 档位未知'
     if (at > now) return '观测时间异常'
     if (now - at > 7 * 24 * hour) return '套餐记录超过 7 天'
-    if (evidence.some((s) => s.observed_at_ms === at && s.plan_type.trim().toLowerCase() !== plan))
-      return '套餐记录冲突'
+
     return ''
   })()
   const classified = !planReason
   // Inferred plans can group observed percentages, but cannot exempt a missing 5H window.
   const current =
     classified &&
+    recent &&
+    recorded === plan &&
     !!at &&
     now - at <= hour / 2 &&
     !!row.quota?.observed &&
@@ -153,7 +179,21 @@ export function inspect(row: Row, now: number) {
     required.every((w) => w.reset && w.reset > now && !w.reason && (w.limited || w.left! > 0))
       ? Math.max(...blockers.map((w) => w.reset!))
       : null
-  return { row, plan, at, current, classified, planReason, week, short, state, recovery, anonymous }
+  return {
+    row,
+    plan,
+    at,
+    origin,
+    recorded,
+    current,
+    classified,
+    planReason,
+    week,
+    short,
+    state,
+    recovery,
+    anonymous,
+  }
 }
 export type Account = ReturnType<typeof inspect>
 export function summarize(rows: Account[], k: Period, end: number) {
@@ -222,10 +262,44 @@ export function summarize(rows: Account[], k: Period, end: number) {
   }
 }
 
+// Extrapolate only paired observation intervals, without treating gaps as idle time.
+export function observedRate(a: Account) {
+  const h = a.week.history
+  if (
+    !a.classified ||
+    !h ||
+    h.readIncomplete ||
+    h.omittedIncreases ||
+    h.increases.some((d) => d[3] !== a.plan)
+  )
+    return null
+  const duration = h.increases.reduce((n, d) => n + d[2], 0)
+  return duration >= hour ? (h.increases.reduce((n, d) => n + d[1], 0) * hour) / duration : null
+}
+
 // Both rates stay in their own units. Simulate the same workload fraction on each account.
-export function forecast(rows: Account[], end: number, horizon: number, mode: string, custom: number) {
+export function forecast(
+  rows: Account[],
+  end: number,
+  horizon: number,
+  mode: string,
+  custom: number,
+) {
   const enabled = rows.filter((a) => a.row.enabled)
   const eligible = summarize(enabled, 'week', end)
+  const recent = mode === 'observed'
+  if (recent) {
+    eligible.covered.clear()
+    for (const a of enabled) {
+      if (a.classified && a.week.left !== null && !a.anonymous) {
+        if (observedRate(a) !== null) {
+          eligible.covered.add(a.row.id)
+          eligible.exclusions.delete(a.row.id)
+        } else if (!a.week.history?.readIncomplete && !a.week.history?.omittedIncreases)
+          eligible.exclusions.set(a.row.id, '同套餐观测不足 1 小时')
+      }
+    }
+  }
   // Rate and available capacity must describe exactly the same accounts.
   const cohort = enabled.filter((a) =>
     mode === 'custom'
@@ -241,7 +315,13 @@ export function forecast(rows: Account[], end: number, horizon: number, mode: st
   const coverage = { included: cohort.length, total: enabled.length, excluded }
   const w = summarize(cohort, 'week', end),
     s = summarize(cohort, 'short', end)
-  const weekly = mode === 'custom' ? custom / 24 : mode === 'busy' ? w.busy : w.normal
+  const weekly = recent
+    ? cohort.reduce((s, a) => s + observedRate(a)!, 0) / 100
+    : mode === 'custom'
+      ? custom / 24
+      : mode === 'busy'
+        ? w.busy
+        : w.normal
   const short = mode === 'busy' ? s.busy : s.normal
   const paired = cohort
     .filter((a) => a.row.enabled && a.short.applies === true)
@@ -258,6 +338,7 @@ export function forecast(rows: Account[], end: number, horizon: number, mode: st
       )
     })
   const dual = !!(
+    !recent &&
     horizon <= 24 &&
     paired &&
     s.applicable === w.applicable &&

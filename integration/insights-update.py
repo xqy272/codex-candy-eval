@@ -1,0 +1,86 @@
+"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.10."""
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
+import hashlib
+import json
+import time
+from native_client import Client, WORK, ROOT
+
+client = Client()
+assert client.control.get("pool_quota_fixture") and client.control.get("cache_fixture")
+client.page_id = "codex-pool-insights"
+state_path = WORK / "state.json"
+state = json.loads(state_path.read_text())
+plugin = "cloudops.codex-pool-insights"
+prefix = "/api/admin/plugins/"
+target = "x86_64-unknown-linux-gnu"
+old = ROOT / f"dist/{plugin}-1.4.10-{target}.tar.gz"
+version = json.loads((ROOT / "plugins/pool-insights/plugin.json").read_text())["version"]
+archive = ROOT / f"dist/{plugin}-{version}-{target}.tar.gz"
+payload = archive.read_bytes()
+digest = hashlib.sha256(payload).hexdigest()
+assert digest == archive.with_name(archive.name + ".sha256").read_text().split()[0]
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def do_GET(self):
+        assert self.path == "/pool.tar.gz"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/gzip")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+def ledger():
+    time.sleep(1.2)
+    data = json.loads((WORK / "upstream-observations.json").read_text())
+    return len(data["models"]), len(data["quota_reads"])
+
+
+before = ledger()
+instances = client.api(prefix + "instances")
+if not any(i["artifactSha256"] == hashlib.sha256(old.read_bytes()).hexdigest() for i in instances):
+    client.install(old)
+source = client.extension()["target"]
+assert source["artifactSha256"] == hashlib.sha256(old.read_bytes()).hexdigest()
+with HTTPServer(("127.0.0.1", 0), Fixture) as server:
+    Thread(target=server.serve_forever, daemon=True).start()
+    location = {"kind": "url", "url": f"http://127.0.0.1:{server.server_port}/pool.tar.gz"}
+    client.api(prefix + "update-sources", {"pluginId": plugin, "source": location,
+               "policy": {"kind": "manual"}, "outboundProxyId": None})
+    request = {"credentialIds": [], "outboundProxyId": None, "location": {**location, "sha256": digest}}
+    verified = client.api(prefix + "artifacts/verify", {**request, "expectedPluginId": plugin})
+    assert verified["metadata"]["sha256"] == digest and verified["metadata"]["version"] == version
+    client.api(prefix + "artifacts/install", {**request, "pluginId": plugin, "version": version})
+    server.shutdown()
+assert client.extension()["target"]["artifactSha256"] == source["artifactSha256"]
+item = next(i for i in client.api(prefix + "instances") if i["id"] == source["instanceId"])
+client.api(prefix + "instances/switch-version", {"id": item["id"], "target": {
+    "artifactSha256": digest, "expectedRevision": item["revision"]}})
+assert client.extension()["target"]["artifactSha256"] == digest
+assert client.extension()["target"]["instanceId"] == item["id"]
+state.update(insightsId=item["id"], insightsDigest=digest)
+state_path.write_text(json.dumps(state))
+print("PASS remote verification, install and explicit same-instance switch", digest, flush=True)
+scope = {"clientKeyId": state["poolSourceId"]}
+code, snapshot = client.route("api/snapshot", scope)
+assert code == 200 and len(snapshot["rows"]) == 3
+print("profiles, plans, groups, bindings", sum(bool(r["profile"]) for r in snapshot["rows"]),
+      sum(bool((r["profile"] or {}).get("plan")) for r in snapshot["rows"]),
+      sum(bool(r["groups"]) for r in snapshot["rows"]), len(snapshot["bindings"] or []), flush=True)
+assert snapshot["bindings"] and all(r["profile"] and r["groups"] for r in snapshot["rows"])
+code, usage = client.route("api/usage", scope)
+assert code == 200 and len(usage["activity"]) == 3
+assert sum(sum(a["hours"]) for a in usage["activity"].values()) == 3
+assert all(a["succeeded"] == 1 for a in usage["activity"].values())
+code, initial = client.route("api/views", {})
+assert code == 200 and initial["items"] == []
+filters = {"items": [{"name": "Fixture", "key": scope["clientKeyId"], "plan": "*", "activity": "active",
+                       "group": snapshot["bindings"][0], "ids": [snapshot["rows"][0]["id"]]}], "version": None}
+code, result = client.route("api/views", filters)
+assert code == 200 and result["items"] == filters["items"]
+assert client.route("api/views", filters)[0] == 409
+assert client.route("api/views", {})[1] == result
+assert ledger() == before
+print("PASS activity, saved views, write conflict, no extra upstream traffic")

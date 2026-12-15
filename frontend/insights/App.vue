@@ -2,10 +2,23 @@
 import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
 import { trackDialogViewport } from '../src/dialogViewport'
 import { usePool } from './data'
-import { summarize, inspect, label, planName, time, num, hour, windows, type Account } from './metrics'
+import {
+  summarize,
+  inspect,
+  label,
+  planName,
+  time,
+  num,
+  hour,
+  windows,
+  type Account,
+} from './metrics'
 import Paged from './Paged.vue'
 import Capacity from './Capacity.vue'
 import Analysis from './Analysis.vue'
+import Accounts from './Accounts.vue'
+import Views from './Views.vue'
+import { profiles, subset, type View } from './portfolio'
 const {
   rows,
   key,
@@ -20,23 +33,83 @@ const {
   load,
   loadUsage,
   refresh,
-  instance,
+  bindings,
 } = usePool()
 const tab = ref('总览'),
   mode = ref('normal'),
   horizon = ref(24),
   now = ref(Date.now())
 const clock = setInterval(() => (now.value = Date.now()), 15000)
-const accounts = computed(() => rows.value.map((row) => inspect(row, Math.max(end.value, now.value))))
+const accounts = computed(() =>
+  rows.value.map((row) => inspect(row, Math.max(end.value, now.value))),
+)
 const plans = computed(() =>
   [...new Set(accounts.value.map((a) => (a.classified ? a.plan : '')))].sort(),
 )
 const selected = ref('*')
-const filtered = computed(() =>
-  accounts.value.filter(
-    (a) => selected.value === '*' || (a.classified ? a.plan : '') === selected.value,
-  ),
+const group = ref(''),
+  activity = ref('all'),
+  picked = ref<string[]>([]),
+  only = ref(false)
+const groupIds = computed(() => [...new Set(rows.value.flatMap((r) => r.groups ?? []))].sort())
+const allProfiles = computed(() => profiles(accounts.value, usage.value))
+const lookup = computed(() => new Map(allProfiles.value.map((p) => [p.id, p])))
+const selection = computed(() => new Set(picked.value))
+const narrowed = computed(
+  () => only.value || !!group.value || selected.value !== '*' || activity.value !== 'all',
 )
+const matching = computed(() =>
+  allProfiles.value.filter((p) => {
+    const a = p.a
+    return (
+      (selected.value === '*' || (a.classified ? a.plan : '') === selected.value) &&
+      (!group.value ||
+        (group.value === '-' ? !a.row.groups?.length : a.row.groups?.includes(group.value))) &&
+      (activity.value === 'all' ||
+        (activity.value === 'active' ? !!p.requests : !usage.value?.partial && p.requests === 0))
+    )
+  }),
+)
+const shown = computed(() =>
+  only.value ? matching.value.filter((p) => selection.value.has(p.id)) : matching.value,
+)
+const filtered = computed(() => shown.value.map((p) => p.a))
+const scopedUsage = computed(() =>
+  usage.value && narrowed.value
+    ? subset(usage.value, new Set(shown.value.map((p) => p.id)))
+    : usage.value,
+)
+function pick(ids: string[]) {
+  picked.value = ids
+  if (!ids.length) only.value = false
+}
+function apply(v: View) {
+  const different = key.value !== v.key
+  key.value = v.key
+  group.value = v.group
+  selected.value = v.plan
+  activity.value = v.activity
+  pick(v.ids)
+  only.value = !!v.ids.length
+  if (different) void load(true)
+}
+function changeKey() {
+  selected.value = '*'
+  group.value = ''
+  activity.value = 'all'
+  pick([])
+  void load(true)
+}
+function reset() {
+  apply({ name: '', key: key.value, group: '', activity: 'all', plan: '*', ids: [] })
+}
+const currentView = computed(() => ({
+  key: key.value,
+  group: group.value,
+  activity: activity.value,
+  plan: selected.value,
+  ids: only.value ? picked.value : [],
+}))
 const active = computed(() => filtered.value.filter((a) => a.row.enabled))
 const groups = computed(() => {
   const result = new Map<string, Account[]>()
@@ -57,11 +130,19 @@ const counts = computed(() =>
 )
 const scheduleFilter = ref('全部')
 const schedule = computed(() => {
-  const items = new Map<number, { accounts: Set<string>; released: Set<string>; titles: Set<string> }>()
+  const items = new Map<
+    number,
+    { accounts: Set<string>; released: Set<string>; titles: Set<string> }
+  >()
   for (const a of active.value)
     for (const k of windows) {
       const w = a[k]
-      if (!w.reset || w.reset <= now.value || w.reset > end.value + horizon.value * hour || w.reason)
+      if (
+        !w.reset ||
+        w.reset <= now.value ||
+        w.reset > end.value + horizon.value * hour ||
+        w.reason
+      )
         continue
       const filter = scheduleFilter.value
       if (filter === '可能恢复' ? a.recovery !== w.reset : filter !== '全部' && filter !== label[k])
@@ -112,39 +193,54 @@ function reason(a: Account) {
         .map((k) => label[k] + ' 受限')
         .join('、') || a.state
 }
-watch([tab, status, end], () => {
-  if (tab.value === '分析' && !status.value) void loadUsage()
-})
-watch([plans, status], ([v, loading]) => {
-  if (!loading && !v.includes(selected.value)) selected.value = '*'
-})
-function changeKey() {
-  selected.value = '*'
-  void load(true)
-}
-const source = ref<string[]>([]),
-  members = ref<string[]>([])
-watch([key, selected], () => {
-  source.value = []
-  members.value = []
+watch([tab, status, end, activity], () => {
+  if ((tab.value !== '总览' || activity.value !== 'all') && !status.value) void loadUsage()
 })
 const unclassified = computed(() => active.value.filter((a) => !a.classified).length)
-const inferred = computed(() => active.value.filter((a) => a.classified && !a.current).length)
-const retryIds = computed(() => failed.value.filter((id) => active.value.some((a) => a.row.id === id)))
-const preview = computed(() => {
-  const set = new Set(source.value)
-  const current = new Set(members.value)
-  const remove = active.value.filter(
-    (a) => current.has(a.row.id) && set.has(a.row.id) && a.state === '受限',
-  )
-  const add = active.value
+const inferred = computed(
+  () => active.value.filter((a) => a.classified && a.origin === '额度历史' && !a.current).length,
+)
+const retryIds = computed(() =>
+  failed.value.filter((id) => active.value.some((a) => a.row.id === id)),
+)
+const stale = computed(() =>
+  active.value
     .filter(
-      (a) => !current.has(a.row.id) && set.has(a.row.id) && a.state === '有余量' && a.week.left! > 5,
+      (a) =>
+        windows.some((k) =>
+          [
+            '未知',
+            '重置未知',
+            '观测过期',
+            '未观测',
+            '重置待确认',
+            '读取失败',
+            '读取失败 · 旧值',
+            '读数未知',
+          ].includes(a[k].reason),
+        ) || !a.row.quota?.observed,
     )
-    .sort((a, b) => a.week.reset! - b.week.reset!)
-    .slice(0, remove.length)
-  return { remove: remove.slice(0, add.length), add }
-})
+    .map((a) => a.row.id),
+)
+const soon = computed(() =>
+  active.value.filter(
+    (a) => a.week.left !== null && a.week.left >= 50 && a.week.reset! <= now.value + 24 * hour,
+  ),
+)
+const blocked = computed(() => active.value.filter((a) => a.short.limited && a.week.left))
+function observedRate(id: string) {
+  const p = lookup.value.get(id)
+  if (!p?.rate || p.week === null || !p.reset || p.week <= 0 || p.a.state !== '有余量') return ''
+  const hours = p.week / p.rate
+  return (
+    '周窗平均每小时消耗 ' +
+    num(p.rate) +
+    ' 个百分点，按此速度' +
+    (hours * hour + p.a.row.quota!.observed! < p.reset
+      ? '预计 ' + time(p.a.row.quota!.observed! + hours * hour) + ' 用尽'
+      : '预计重置前仍有余量')
+  )
+}
 const exported = ref('')
 function exportSummary() {
   exported.value = JSON.stringify(
@@ -154,7 +250,8 @@ function exportSummary() {
       plans: groups.value.map((g) => ({
         plan: planName(g.plan),
         accounts: g.rows.length,
-        historicalPlans: g.rows.filter((a) => a.classified && !a.current).length,
+        historicalPlans: g.rows.filter((a) => a.classified && a.origin === '额度历史' && !a.current)
+          .length,
         windows: windows.map((k) => {
           const s = summarize(g.rows, k, end.value)
           return {
@@ -168,7 +265,7 @@ function exportSummary() {
           }
         }),
       })),
-      proposed: preview.value.add.length,
+      requests24h: scopedUsage.value?.total.requests ?? null,
     },
     null,
     2,
@@ -179,10 +276,10 @@ function exportSummary() {
 <template>
   <main>
     <header class="line">
-      <h1>{{ tab === '总览' ? '容量概览' : tab === '分析' ? '窗口与缓存' : '分组模拟' }}</h1>
+      <h1>{{ tab === '总览' ? '容量概览' : tab === '分析' ? '窗口与缓存' : '账号画像' }}</h1>
       <nav>
         <button
-          v-for="v in ['总览', '分析', '策略预演']"
+          v-for="v in ['总览', '账号', '分析']"
           :key="v"
           :aria-pressed="v === tab"
           @click="tab = v"
@@ -200,17 +297,49 @@ function exportSummary() {
           </option>
         </select>
         <select
-          v-if="plans.length > 1"
+          v-if="plans.length > 1 || selected !== '*'"
+          @change="pick([])"
           v-model="selected"
           aria-label="套餐"
           :disabled="busy || !!status"
         >
           <option value="*">全部套餐</option>
+          <option v-if="selected !== '*' && !plans.includes(selected)" :value="selected">
+            {{ planName(selected) }} · 暂无
+          </option>
           <option v-for="p in plans" :key="p" :value="p">{{ planName(p) }}</option>
         </select>
+        <select aria-label="账号分组" v-model="group" @change="pick([])" :disabled="busy">
+          <option value="">全部分组</option>
+          <option value="-">未分组</option>
+          <option v-if="group && group !== '-' && !groupIds.includes(group)" :value="group">
+            分组已不可见
+          </option>
+          <option v-for="id in groupIds" :key="id" :value="id">{{ id }}</option>
+        </select>
+        <select aria-label="请求活跃度" v-model="activity" @change="pick([])" :disabled="busy">
+          <option value="all">全部活跃度</option>
+          <option value="active">24h 有请求</option>
+          <option value="idle">24h 无请求</option>
+        </select>
+        <label v-if="picked.length"
+          ><input type="checkbox" v-model="only" :disabled="busy" />仅看已选 ({{
+            picked.length
+          }})</label
+        >
+        <button class="plain" v-if="narrowed || picked.length" @click="reset" :disabled="busy">
+          清除筛选
+        </button>
       </div>
+      <Views :current="currentView" :disabled="busy || !!status" @apply="apply" />
       <div>
         <button @click="load()" :disabled="busy">重新读取</button
+        ><button
+          v-if="stale.length"
+          :disabled="busy || !!status || !!error"
+          @click="refresh(stale)"
+        >
+          补查过期或缺测 ({{ stale.length }})</button
         ><button
           class="primary"
           @click="refresh(active.map((a) => a.row.id))"
@@ -222,16 +351,32 @@ function exportSummary() {
     </div>
     <small role="status"
       >截止 {{ time(end) }} · {{ rows.filter((a) => a.week && a.short).length }} /
-      {{ rows.length }} 号读过历史 · {{ key ? '当前 Key 可接触的共享额度' : '全部账号' }} ·
-      仅查询额度会请求上游 {{ status }}</small
+      {{ rows.length }} 号读过历史 · {{ key ? '当前 Key 可接触的共享额度' : '全部账号' }} · 前台约 3
+      分钟更新宿主数据 · 补查和查询额度会请求上游 {{ status }}</small
     >
+    <small v-if="key"
+      >Key 显式绑定 · {{ bindings?.join('、') || (bindings ? '无显式分组' : '未能读取') }} ·
+      访问范围以 CPR 校验为准</small
+    >
+    <p v-if="only && shown.length < picked.length && !status">
+      已选 {{ picked.length }} 个，当前匹配 {{ shown.length }} 个，仅分析仍在范围内的账号。
+    </p>
+    <p v-if="activity !== 'all' && !usage">
+      {{ usageError || '正在读取请求记录…'
+      }}<button v-if="usageError" @click="loadUsage">重试</button>
+    </p>
+    <p v-if="activity !== 'all' && usage?.partial" class="warn">
+      请求记录不完整，无法判定无请求账号。
+    </p>
     <p v-if="error" class="warn">{{ error }}</p>
     <p v-if="retryIds.length" class="warn">
       查询失败 {{ retryIds.length }} 项，保留上次观测
       <button :disabled="busy || !!status" @click="refresh(retryIds)">重试失败项</button>
     </p>
     <p
-      v-if="accounts.some((a) => a.row.retained || a.week.history?.partial || a.short.history?.partial)"
+      v-if="
+        accounts.some((a) => a.row.retained || a.week.history?.partial || a.short.history?.partial)
+      "
       class="warn"
     >
       部分数据为旧快照或历史不完整，详情可查。
@@ -242,15 +387,40 @@ function exportSummary() {
           <span>{{ c.state }} ↗</span><strong>{{ c.ids.length }}</strong>
         </button>
       </div>
+      <div v-if="soon.length || blocked.length" class="signals controls">
+        <button
+          v-if="soon.length"
+          @click="
+            show(
+              soon.map((a) => a.row.id),
+              '24 小时内周重置 · 余量至少一半',
+            )
+          "
+        >
+          {{ soon.length }} 个账号将在 24h 内重置，周余量仍 ≥ 50% ↗
+        </button>
+        <button
+          v-if="blocked.length"
+          @click="
+            show(
+              blocked.map((a) => a.row.id),
+              '5H 受限 · 周窗有余量',
+            )
+          "
+        >
+          {{ blocked.length }} 个账号周窗有余量，5H 已受限 ↗
+        </button>
+      </div>
       <small
-        >历史套餐 {{ inferred }} 个 · 套餐未知 {{ unclassified }} 个 · 仅判断已知额度。准入、并发与路由由
-        CPR 决定。</small
+        >历史套餐 {{ inferred }} 个 · 套餐未知 {{ unclassified }} 个 ·
+        仅判断已知额度。准入、并发与路由由 CPR 决定。</small
       >
       <div class="line">
         <h2>容量与需求</h2>
         <div class="controls">
           <select v-model="mode" aria-label="情景">
             <option value="normal">常态</option>
+            <option value="observed">按观测速率</option>
             <option value="busy">忙时模拟</option>
             <option value="custom">自定义</option></select
           ><select v-model="horizon" aria-label="预测范围">
@@ -260,6 +430,10 @@ function exportSummary() {
           </select>
         </div>
       </div>
+      <p v-if="mode === 'observed'">
+        按各账号近 24h 内至少 1
+        小时的有效观测速率外推周额度。未观测时段可能较空闲，结果可能高估消耗。
+      </p>
       <p class="empty" v-if="!groups.length">{{ status || '范围内暂无启用账号' }}</p>
       <Capacity
         v-for="g in groups"
@@ -310,53 +484,25 @@ function exportSummary() {
     </template>
     <Analysis
       v-else-if="tab === '分析'"
-      :accounts="accounts"
-      :plan="selected"
+      :accounts="filtered"
+      :narrowed="narrowed"
       :keys="keys"
-      :usage="usage"
+      :usage="scopedUsage"
       :error="error || usageError"
       @retry="error ? load() : loadUsage()"
       @show="show"
     />
-    <section v-else>
-      <h2>策略预演 · 只读</h2>
-      <p>
-        分析实例 {{ instance }}。专用组、旧策略归属和绑定 Key 未知。下列名单只用于本页假设，不改变 CPR
-        候选或续写归属。
-      </p>
-      <p>
-        保留未受限及观测未知成员。仅为已受限成员模拟从来源中按周重置先后补位。周余量 ≤ 5%
-        仅提醒。变更候选可能影响续写与缓存。
-      </p>
-      <div class="grid">
-        <div class="stat">
-          拟增加 <b>{{ preview.add.map((a) => a.row.name).join('、') || '无' }}</b>
-        </div>
-        <div class="stat">
-          拟移出 <b>{{ preview.remove.map((a) => a.row.name).join('、') || '无' }}</b>
-        </div>
-      </div>
-      <Paged
-        :items="active"
-        :key="key + '|' + selected"
-        label="策略账号"
-        :size="12"
-        v-slot="{ rows: membersPage }"
-      >
-        <div class="row" v-for="a in membersPage" :key="a.row.id">
-          <span
-            >{{ a.row.name }} · {{ reason(a) }}
-            {{ a.week.left !== null && a.week.left <= 5 ? '周余量低' : '' }}</span
-          >
-          <span
-            ><label><input type="checkbox" v-model="source" :value="a.row.id" /> 来源</label>
-            <label
-              ><input type="checkbox" v-model="members" :value="a.row.id" /> 假设当前成员</label
-            ></span
-          >
-        </div>
-      </Paged>
-    </section>
+    <Accounts
+      v-else
+      :items="shown"
+      :selected="picked"
+      :usage="usage"
+      :end="end"
+      :error="error || usageError"
+      @pick="pick"
+      @show="show"
+      @retry="error ? load() : loadUsage()"
+    />
     <footer><button @click="exportSummary">导出统计摘要</button></footer>
     <dialog ref="drawer" @close="close" aria-labelledby="drawer-title">
       <div class="line">
@@ -372,13 +518,36 @@ function exportSummary() {
       ></textarea>
       <p v-else-if="!detail.length">暂无可展示的贡献账号</p>
       <article v-for="a in detail.slice(0, limit)" :key="a.row.id">
-        <h3>{{ a.row.name }} · {{ reason(a) }}</h3>
+        <h3>{{ lookup.get(a.row.id)?.name }} · {{ reason(a) }}</h3>
         <small
-          >{{ planName(a.plan) }} ·
-          {{ a.at ? '额度历史 ' + time(a.at) + (a.current ? '' : ' · 历史记录') : '无套餐证据' }}
-          {{ a.planReason }}<br />CPR 快照 {{ time(a.row.quota?.observed) }}
+          >{{ a.classified ? planName(a.plan) : a.planReason }} ·
+          {{ a.row.profile?.plan ? '宿主资料 ' + planName(a.row.profile.plan) : '' }}
+          {{
+            a.at
+              ? '额度历史 ' +
+                planName(a.recorded) +
+                ' · ' +
+                time(a.at) +
+                (a.current ? '' : ' · 历史记录')
+              : '无套餐历史'
+          }}
+          <br />CPR 快照 {{ time(a.row.quota?.observed) }}
           {{ a.row.retained ? '读取失败，沿用旧值' : '' }}</small
         >
+        <small
+          >分组 {{ a.row.groups?.join('、') || '无' }} · 认证状态
+          {{ a.row.profile?.state || '未知' }}</small
+        >
+        <small v-if="usage"
+          >近 24h 请求来自
+          {{
+            lookup
+              .get(a.row.id)
+              ?.keys.map((id) => keys.find((k) => k.id === id)?.name || id.slice(-6))
+              .join('、') || '未见记录'
+          }}</small
+        >
+        <p v-if="observedRate(a.row.id)">{{ observedRate(a.row.id) }}，仅按观测区间外推。</p>
         <div v-for="k in windows" :key="k">
           <b>{{ label[k] }} · {{ a[k].reason || num(a[k].left!) + '% 剩余' }}</b> · 重置
           {{ time(a[k].reset) }}
@@ -390,11 +559,7 @@ function exportSummary() {
             >历史缺口 {{ a[k].history?.gaps }} · 回退 {{ a[k].history?.rollbacks }} · 24h 增量
             {{
               a[k].history?.increases.length
-                ? num(
-                    a[k]
-                      .history!.increases.filter((v) => v[3] === a.plan)
-                      .reduce((sum, v) => sum + v[1], 0),
-                  ) + ' 个百分点'
+                ? num(a[k].history!.increases.reduce((sum, v) => sum + v[1], 0)) + ' 个百分点'
                 : '未知'
             }}
             {{ a[k].history?.readIncomplete ? '· 读取不完整' : '' }}

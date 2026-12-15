@@ -46,11 +46,19 @@ impl Counts {
     }
 }
 
+#[derive(Default, Serialize)]
+struct Activity {
+    last: i64,
+    succeeded: u64,
+    hours: [u64; 24],
+}
+
 #[derive(Default)]
 struct Scan {
     ids: HashSet<String>,
     duplicates: u64,
     total: Counts,
+    activity: BTreeMap<String, Activity>,
     groups: BTreeMap<(String, String, String, String, u8), Counts>,
     hours: BTreeMap<i64, Counts>,
     anomalies: Vec<Value>,
@@ -71,6 +79,15 @@ impl Scan {
             .filter(|v| allowed.contains(*v))
             .cloned()
             .unwrap_or_default();
+        if r.request_counted && !account.is_empty() {
+            let a = self.activity.entry(account.clone()).or_default();
+            a.last = a.last.max(d.started_at_ms);
+            a.succeeded += u64::from(matches!(d.outcome, UsageOutcome::Succeeded));
+            let slot = (d.started_at_ms - (end - DAY)).div_euclid(HOUR);
+            if let Some(hour) = a.hours.get_mut(slot as usize) {
+                *hour += 1
+            }
+        }
         let size = match d.tokens.input_tokens.map(|v| v.0) {
             None => 0,
             Some(0..=9999) => 1,
@@ -186,7 +203,7 @@ pub async fn analyze(
     })).collect();
     Ok(
         json!({"end":end,"partial":partial,"nativeRequests":native,"total":scan.total,"unique":scan.ids.len(),
-        "duplicates":scan.duplicates,"groups":groups,"hours":scan.hours,"anomalies":scan.anomalies,"anomalyCount":scan.anomaly_count}),
+        "duplicates":scan.duplicates,"groups":groups,"activity":scan.activity,"hours":scan.hours,"anomalies":scan.anomalies,"anomalyCount":scan.anomaly_count}),
     )
 }
 
@@ -218,7 +235,7 @@ mod tests {
                 data: UsageRecordData {
                     client_key_ref: "k".into(),
                     provider: Some("openai".into()),
-                    account_ref: None,
+                    account_ref: Some(if id == "5" { "outside" } else { "visible" }.into()),
                     requested_model: None,
                     model: None,
                     protocol: String::new(),
@@ -237,8 +254,11 @@ mod tests {
                     },
                 },
             };
-            scan.add(row, &HashSet::new(), DAY);
+            scan.add(row, &HashSet::from(["visible".to_owned()]), DAY);
         }
+        assert_eq!(scan.activity.len(), 1);
+        let a = &scan.activity["visible"];
+        assert_eq!((a.last, a.succeeded, a.hours[0]), (1, 3, 3));
         let t = scan.total;
         assert_eq!(
             (

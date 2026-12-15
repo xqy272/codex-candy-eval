@@ -51,6 +51,7 @@ try {
     await page.setViewportSize({ width: 320, height: 800 })
     assert(await frame.locator('html').evaluate((e) => e.scrollWidth <= innerWidth + 1))
   } else {
+    const legacy = process.argv[2] === 'legacy'
     await page.goto(control.base + '/plugins/' + state.insightsId + '/codex-pool-insights')
     await frame.getByText('容量与需求', { exact: true }).waitFor()
     await frame.getByLabel('账号范围').selectOption(state.poolSourceId)
@@ -76,8 +77,17 @@ try {
     await frame.getByLabel('统计维度').selectOption('key')
     await page.waitForTimeout(350)
     await shot('analysis')
-    await frame.getByText('策略预演', { exact: true }).click()
-    await frame.getByRole('checkbox').first().check()
+    if (legacy) {
+      await frame.getByText('策略预演', { exact: true }).click()
+      await frame.getByRole('checkbox').first().check()
+    } else {
+      await frame.getByRole('button', { name: '账号', exact: true }).click()
+      await frame.locator('.profiles tbody tr').first().waitFor()
+      await frame.locator('.cells button').first().waitFor()
+      await frame.getByRole('checkbox').first().check()
+      await frame.locator('.compare').waitFor()
+      await shot('accounts')
+    }
     await frame.getByText('导出统计摘要').click()
     await frame.getByRole('dialog').getByText('关闭').click()
     await frame.getByText('总览', { exact: true }).click()
@@ -92,6 +102,16 @@ try {
     }
     await page.reload()
     await frame.getByRole('status').filter({ hasText: '8 / 8' }).waitFor()
+    if (!legacy) {
+      await frame.getByLabel('常用范围').selectOption({ label: 'Fixture' })
+      await frame
+        .getByText(/仅看已选/)
+        .first()
+        .waitFor()
+      await frame.getByRole('button', { name: '账号', exact: true }).click()
+      await frame.locator('.profiles tbody tr').first().waitFor()
+      assert.equal(await frame.locator('.profiles tbody tr').count(), 1)
+    }
   }
   await page.waitForTimeout(1200)
   assert.deepEqual(errors, [])

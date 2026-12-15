@@ -1,6 +1,16 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { forecast, hour, label, num, planName, summarize, time, windows, type Account } from './metrics'
+import {
+  forecast,
+  hour,
+  label,
+  num,
+  planName,
+  summarize,
+  time,
+  windows,
+  type Account,
+} from './metrics'
 const props = defineProps<{
   rows: Account[]
   plan: string
@@ -14,13 +24,17 @@ const reasons = computed(() => {
   for (const { planReason } of props.rows) counts.set(planReason, (counts.get(planReason) ?? 0) + 1)
   return [...counts].map(([reason, n]) => reason + ' ' + n + ' 个').join('、')
 })
-const historical = computed(() => props.rows.filter((a) => a.classified && !a.current))
+const historical = computed(() =>
+  props.rows.filter((a) => a.classified && a.origin === '额度历史' && !a.current),
+)
 const custom = ref(1)
 const stats = computed(() => windows.map((k) => ({ k, ...summarize(props.rows, k, props.end) })))
 const projection = computed(() =>
   forecast(props.rows, props.end, props.horizon, props.mode, custom.value),
 )
-const max = computed(() => Math.max(0.01, ...projection.value.points.flatMap((p) => [p.left, p.gap])))
+const max = computed(() =>
+  Math.max(0.01, ...projection.value.points.flatMap((p) => [p.left, p.gap])),
+)
 const risk = computed(() => projection.value.points.find((p) => p.gap > 0.00001))
 const next = computed(
   () => props.rows.filter((a) => a.recovery).sort((a, b) => a.recovery! - b.recovery!)[0],
@@ -71,7 +85,9 @@ const busy = computed(() => stats.value[0].bins.findIndex((b) => b.points === pe
                 : '不适用'
         }}</strong>
         <span v-if="s.average !== null" class="track"
-          ><i :style="{ width: (plan ? (100 * s.shares) / (s.applicable || 1) : s.average) + '%' }"></i
+          ><i
+            :style="{ width: (plan ? (100 * s.shares) / (s.applicable || 1) : s.average) + '%' }"
+          ></i
         ></span>
         <small
           >有效 {{ s.known }} / 适用 {{ s.applicable
@@ -146,7 +162,10 @@ const busy = computed(() => stats.value[0].bins.findIndex((b) => b.points === pe
                 )
               "
             >
-              <i v-if="bin.ids.size" :style="{ height: Math.max(2, (bin.points / peak) * 100) + '%' }" />
+              <i
+                v-if="bin.ids.size"
+                :style="{ height: Math.max(2, (bin.points / peak) * 100) + '%' }"
+              />
             </button>
           </div>
           <small

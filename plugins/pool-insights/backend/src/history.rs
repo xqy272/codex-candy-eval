@@ -21,6 +21,7 @@ pub struct History {
     plan_conflict: Option<i64>,
     gaps: usize,
     rollbacks: usize,
+    observed_7d: Option<f64>,
     pub latest: Option<Sample>,
     // End timestamp, observed increase, elapsed milliseconds and historical plan.
     increases: Vec<(i64, f64, i64, String)>,
@@ -77,7 +78,6 @@ fn summarize(mut samples: Vec<Sample>, end: i64, partial: bool) -> History {
             || !(1..end).contains(&t)
             || reset <= t
             || !(0.0..=100.0).contains(&s.used_percent)
-            || plan.is_empty()
         {
             out.gaps += 1;
             if let Some(c) = cycles.get_mut(&anchor) {
@@ -116,11 +116,14 @@ fn summarize(mut samples: Vec<Sample>, end: i64, partial: bool) -> History {
                 || c.last < end - 7 * DAY
             {
                 out.gaps += 1;
-            } else if t >= end - DAY && c.last >= end - DAY {
-                out.increases
-                    .push((t, s.used_percent - c.high, duration, plan.clone()));
-            } else if t >= end - DAY {
-                out.gaps += 1
+            } else {
+                let delta = s.used_percent - c.high;
+                *out.observed_7d.get_or_insert(0.) += delta;
+                if c.last >= end - DAY {
+                    out.increases.push((t, delta, duration, plan.clone()));
+                } else if t >= end - DAY {
+                    out.gaps += 1
+                }
             }
             if c.plan != plan {
                 c.issue = "套餐变化";
@@ -216,6 +219,23 @@ mod tests {
             used_percent: v.into(),
             plan_type: Some("plus".into()),
         }
+    }
+    #[test]
+    fn unknown_plan_still_has_observed_deltas() {
+        let mut points = vec![
+            point(-1800, 100, 10),
+            point(-1700, 100, 20),
+            point(-20, 100, 30),
+            point(-10, 100, 32),
+        ];
+        for item in &mut points {
+            item.plan_type = None
+        }
+        let h = summarize(points, END, false);
+        assert_eq!(h.observed_7d, Some(12.));
+        assert_eq!(h.increases.len(), 1);
+        assert_eq!(h.increases[0].1, 2.);
+        assert!(h.latest.is_none());
     }
     #[test]
     fn cycles_and_duplicates() {

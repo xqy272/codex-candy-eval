@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import { series, profiles } from '../portfolio'
 import { inspect, summarize, hour, forecast, type Row } from '../metrics'
 const t = Date.now()
 const fixture: Row[] = [
@@ -32,6 +33,7 @@ const fixture: Row[] = [
   return {
     id,
     name: '账号 ' + id,
+    groups: i <= 1 ? ['blue'] : [],
     enabled: i !== 8,
     quota: {
       observed: t,
@@ -138,6 +140,7 @@ async function mount(page: Page, n = 9, large = false) {
         }
       }
 
+      let views: any = { items: [], version: null }
       const calls: any[] = []
       ;(window as any).calls = calls
       ;(window as any).codexProxyPlugin = {
@@ -148,6 +151,10 @@ async function mount(page: Page, n = 9, large = false) {
             status: 200,
             body: new TextEncoder().encode(JSON.stringify(data)).buffer,
           })
+          if (input.path === 'api/views') {
+            if (body.items) views = { items: body.items, version: 1 }
+            return response(views)
+          }
           if (input.path === 'api/usage') {
             const total = {
               requests: 4,
@@ -164,6 +171,7 @@ async function mount(page: Page, n = 9, large = false) {
             const detail = { key: 'slow', model: 'mock', account: 'B', transport: 'ws' }
             return response({
               total,
+              activity: { B: { last: t - 500, succeeded: 3, hours: [...Array(23).fill(0), 4] } },
               unique: 5,
               duplicates: 1,
               nativeRequests: 4,
@@ -198,7 +206,12 @@ async function mount(page: Page, n = 9, large = false) {
             return response({ rows: rows.filter((r) => body.ids.includes(r.id)) })
           if (body.clientKeyId === 'slow') await new Promise((r) => setTimeout(r, 350))
           const selected = body.clientKeyId ? rows.filter((a) => 'ADEFH'.includes(a.id)) : rows
-          return response({ end: t, keys: [{ id: 'slow', name: '业务' }], rows: selected, next: null })
+          return response({
+            end: t,
+            keys: [{ id: 'slow', name: '业务' }],
+            rows: selected,
+            next: null,
+          })
         },
       }
     },
@@ -207,11 +220,13 @@ async function mount(page: Page, n = 9, large = false) {
   await page.goto('/')
   await expect(page.getByRole('status')).toContainText(n + ' / ' + n)
 }
-test('窄屏与焦点返回，预演和读取无消费，失败项单独重试', async ({ page }) => {
+test('窄屏与焦点返回，对比和读取无消费，失败项单独重试', async ({ page }) => {
   await mount(page)
   for (const width of [1440, 390, 320]) {
     await page.setViewportSize({ width, height: 800 })
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    ).toBeTruthy()
   }
   const limited = page.getByRole('button', { name: /^受限/ }).first()
   await limited.click()
@@ -225,14 +240,16 @@ test('窄屏与焦点返回，预演和读取无消费，失败项单独重试',
   await expect(page.getByRole('dialog')).toContainText('未纳入推演')
   await page.keyboard.press('Escape')
   await page.getByLabel('情景').selectOption('custom')
-  await page.getByText('策略预演').click()
+  await page.getByRole('button', { name: '账号', exact: true }).click()
   await page.getByRole('checkbox').first().check()
   await page.getByText('导出统计摘要').click()
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '重新读取', exact: true }).click()
   expect(
     await page.evaluate(() =>
-      (window as any).calls.every(([p]: string[]) => ['api/snapshot', 'api/history'].includes(p)),
+      (window as any).calls.every(([p]: string[]) =>
+        ['api/snapshot', 'api/views', 'api/usage', 'api/history'].includes(p),
+      ),
     ),
   ).toBe(true)
   await page.getByRole('button', { name: /查询额度/ }).click()
@@ -326,7 +343,9 @@ test('窗口和低命中明细独立翻页，筛选重置页码', async ({ page 
   await page.screenshot({ path: '../.runtime/analysis149.png', fullPage: true })
   for (const width of [1440, 820, 390, 320]) {
     await page.setViewportSize({ width, height: 800 })
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    ).toBeTruthy()
   }
   await page.getByLabel('异常输入规模').selectOption('100000')
   await expect(page.getByText('sample-model-0', { exact: true })).toBeVisible()
@@ -348,7 +367,12 @@ test('历史套餐不放宽额度时效、同刻冲突和 Pro 豁免', () => {
 })
 test('缺测账号不阻断预测，需求和余量限定到相同账号', () => {
   const a = structuredClone(fixture[0])
-  a.week!.increases = Array.from({ length: 3 }, (_, i) => [t - (9 - i * 4) * hour, 8, 4 * hour, 'plus'])
+  a.week!.increases = Array.from({ length: 3 }, (_, i) => [
+    t - (9 - i * 4) * hour,
+    8,
+    4 * hour,
+    'plus',
+  ])
   a.week!.partial = true
   a.week!.omittedEnds = 2
   const rows = [inspect(a, t), inspect(fixture[1], t)]
@@ -362,4 +386,119 @@ test('缺测账号不阻断预测，需求和余量限定到相同账号', () =>
   expect(forecast(rows, t, 24, 'custom', 1).included).toBe(2)
   a.week!.omittedIncreases = 1
   expect(forecast([inspect(a, t)], t, 24, 'normal', 1).points).toHaveLength(0)
+})
+
+test('宿主补齐套餐，冲突时保留原始值，过期额度只作参考', () => {
+  const row = structuredClone(fixture[0])
+  row.profile = { plan: 'plus', state: 'ready' }
+  row.week!.latest = null
+  row.short!.latest = null
+  expect(inspect(row, t)).toMatchObject({ classified: true, origin: '宿主资料', plan: 'plus' })
+  expect(inspect(row, t + hour).short).toMatchObject({ previous: 6, left: null })
+  row.week!.latest = { plan_type: 'pro_100', observed_at_ms: t }
+  expect(inspect(row, t)).toMatchObject({ classified: false, planReason: '套餐记录冲突' })
+})
+test('热力图保留零、缺测和重置，周用量按区间算', () => {
+  const row = structuredClone(fixture[0])
+  Object.assign(row.week!, {
+    increases: [
+      [t - hour - 1, 0, hour, 'plus'],
+      [t - hour, 2, 1, 'plus'],
+      [t - 10, 3, hour - 10, 'plus'],
+    ],
+    observed7d: 16,
+    ends: [[t - 3 * hour, 100, 20, 'plus', '']],
+  })
+  const a = inspect(row, t)
+  const cells = series(a, 'week', t)
+  expect(cells[21]).toEqual({ reset: true, value: null })
+  expect(cells[22].value).toBe(0)
+  expect(cells[23].value).toBe(5)
+  expect(profiles([a])[0]).toMatchObject({ requests: null, utilization: 80, delta: 5, seven: 16 })
+})
+test('组合范围、常用名单和缓存仅统计匹配账号', async ({ page }) => {
+  await mount(page)
+  await page.getByRole('button', { name: '账号', exact: true }).click()
+  await page.getByLabel('账号分组').selectOption('blue')
+  await expect(page.locator('.profiles tbody tr')).toHaveCount(2)
+  await expect(page.locator('.profiles tbody tr').first()).toContainText('75%')
+  await page.getByLabel('选择 账号 A').check()
+  await page.getByLabel('仅看已选').check()
+  await page.getByText('保存范围').click()
+  await page.getByLabel('范围名称').fill('蓝组一号')
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(page.getByText('已保存', { exact: true })).toBeVisible()
+  await page.getByText('清除筛选').click()
+  await page.getByLabel('常用范围').selectOption({ label: '蓝组一号' })
+  await expect(page.locator('.profiles tbody tr')).toHaveCount(1)
+  await page.getByRole('button', { name: '分析', exact: true }).click()
+  await expect(page.getByText(/明细请求 0/)).toBeVisible()
+  await page.getByText('清除筛选').click()
+  await page.getByLabel('请求活跃度').selectOption('active')
+  await expect(page.getByText(/明细请求 4/)).toBeVisible()
+  await page.getByRole('button', { name: /查询额度/ }).click()
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as any).calls.find(([p]: string[]) => p === 'api/refresh')[1].accountIds,
+      ),
+    )
+    .toEqual(['B'])
+})
+test('跨页对比和热力图在不同宽度可用', async ({ page }) => {
+  await mount(page, 25)
+  await page.getByRole('button', { name: '账号', exact: true }).click()
+  await page.getByLabel('选择 账号 B').check()
+  await page.getByRole('group', { name: '账号对比分页' }).getByText('下一页').click()
+  await page.locator('.profiles input').first().check()
+  await expect(page.locator('.compare')).toContainText('已选 · 2 个')
+  await page.locator('.cells button').nth(23).click()
+  await expect(page.getByRole('dialog')).toContainText('4 次')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: '周增量', exact: true }).click()
+  await expect(page.locator('.cells .blank').first()).toBeVisible()
+  await page.getByRole('button', { name: '请求量', exact: true }).click()
+  for (const width of [1440, 1024, 820, 390, 320]) {
+    await page.setViewportSize({ width, height: 920 })
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    ).toBeTruthy()
+    if (width === 1440 || width === 320)
+      await page.screenshot({ path: '../.runtime/profiles-' + width + '.png', fullPage: true })
+  }
+})
+
+test('短历史可按观测速率推演，读取不完整的账号不外推', () => {
+  const a = structuredClone(fixture[0])
+  a.week!.increases = [[t - 1, 10, hour, 'plus']]
+  const b = structuredClone(a)
+  b.id = 'other'
+  b.week!.readIncomplete = true
+  const result = forecast([inspect(a, t), inspect(b, t)], t, 5, 'observed', 1)
+  expect(result.included).toBe(1)
+  expect(result.points.at(-1)!.left).toBeCloseTo(0.24)
+  expect(result.dual).toBe(false)
+})
+test('前台定时同步不查上游，补查只选缺测项', async ({ page }) => {
+  await page.clock.install({ time: new Date(t) })
+  await mount(page)
+  await page.clock.fastForward(210000)
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as any).calls.filter(([p]: string[]) => p === 'api/snapshot').length,
+      ),
+    )
+    .toBeGreaterThan(1)
+  expect(
+    await page.evaluate(() => (window as any).calls.some(([p]: string[]) => p === 'api/refresh')),
+  ).toBe(false)
+  await page.getByRole('button', { name: /补查过期/ }).click()
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as any).calls.find(([p]: string[]) => p === 'api/refresh')[1].accountIds,
+      ),
+    )
+    .toEqual(['E'])
 })
