@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { ZButton, ZTag, ZCheckbox, ZSelect } from '@codex-proxy/ui'
+import { RefreshCw, ListFilter, RotateCcw, ChevronDown } from '@lucide/vue'
 import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
 import { trackDialogViewport } from '../src/dialogViewport'
 import { usePool } from './data'
@@ -313,106 +315,73 @@ function exportSummary() {
     <header class="line appbar">
       <h1>{{ tab === '总览' ? '容量概览' : tab === '分析' ? '窗口与缓存' : '账号画像' }}</h1>
       <nav>
-        <button
+        <ZButton
           v-for="v in ['总览', '账号', '分析']"
           :key="v"
-          :aria-pressed="v === tab"
+          :aria-pressed="v === tab" :type="v===tab?'primary':'default'" variant="text"
           @click="tab = v"
         >
           {{ v }}
-        </button>
+        </ZButton>
       </nav>
     </header>
     <div class="line controls toolbar">
       <div>
-        <select aria-label="账号范围" v-model="key" :disabled="busy" @change="changeKey">
-          <option value="">全部 OpenAI 账号</option>
-          <option v-for="v in keys" :key="v.id" :value="v.id">
-            {{ v.name }} · {{ v.id.slice(-6) }}
-          </option>
-        </select>
+        <ZSelect class="scope" aria-label="账号范围" v-model="key" :disabled="busy" @change="changeKey"
+          :filterable="keys.length > 6" :options="[{value:'',label:'全部 OpenAI 账号'}, ...keys.map(v=>({value:v.id,label:v.name+' · '+v.id.slice(-6)}))]" />
 
-        <button :aria-expanded="expanded" @click="expanded = !expanded">
-          筛选{{ narrowed ? ' · 已启用' : '' }} {{ expanded ? '⌃' : '⌄' }}
-        </button>
-        <label v-if="picked.length"
-          ><input type="checkbox" v-model="only" :disabled="busy" />仅看已选 ({{
-            picked.length
-          }})</label
-        >
-        <button class="plain" v-if="narrowed || picked.length" @click="reset" :disabled="busy">
-          清除筛选
-        </button>
+        <ZButton :aria-expanded="expanded" @click="expanded = !expanded">
+          <ListFilter :size="15"/>筛选{{ narrowed ? ' · 已启用' : '' }}<ChevronDown :size="14"/>
+        </ZButton>
+        <ZCheckbox v-if="picked.length" v-model="only" :disabled="busy"><template #label>仅看已选 ({{picked.length}})</template></ZCheckbox>
+        <ZButton variant="text" v-if="narrowed || picked.length" @click="reset" :disabled="busy">
+          <RotateCcw :size="15"/>清除筛选
+        </ZButton>
       </div>
       <div>
-        <button @click="load()" :disabled="busy">重新读取</button
-        ><button
+        <ZButton @click="load()" :disabled="busy"><RefreshCw :size="15"/>重新读取</ZButton
+        ><ZButton
           v-if="stale.length"
           :disabled="busy || !!status || !!error"
           @click="refresh(stale)"
         >
-          补查过期或缺测 ({{ stale.length }})</button
-        ><button
-          class="primary"
+          补查过期或缺测 ({{ stale.length }})</ZButton
+        ><ZButton
+          type="primary"
           @click="refresh(active.map((a) => a.row.id))"
           :disabled="busy || !!status || !active.length || !!error"
         >
           查询额度 ({{ active.length }})
-        </button>
+        </ZButton>
       </div>
     </div>
 
     <div v-show="expanded" class="controls more-filters">
-      <select
-        v-if="plans.length > 1 || selected !== '*'"
-        @change="pick([])"
-        v-model="selected"
-        aria-label="套餐"
-        :disabled="busy || !!status"
-      >
-        <option value="*">全部套餐</option>
-        <option v-if="selected !== '*' && !plans.includes(selected)" :value="selected">
-          {{ planName(selected) }} · 暂无
-        </option>
-        <option v-for="p in plans" :key="p" :value="p">{{ planName(p) }}</option>
-      </select>
-      <select
-        v-if="groupIds.length || group"
-        aria-label="账号分组"
-        v-model="group"
-        @change="pick([])"
-        :disabled="busy"
-      >
-        <option value="">全部分组</option>
-        <option value="-">未分组</option>
-        <option v-if="group && group !== '-' && !groupIds.includes(group)" :value="group">
-          分组已不可见
-        </option>
-        <option v-for="id in groupIds" :key="id" :value="id">{{ id }}</option>
-      </select>
-      <select aria-label="请求活跃度" v-model="activity" @change="pick([])" :disabled="busy">
-        <option value="all">全部活跃度</option>
-        <option value="active">24h 有请求</option>
-        <option value="idle">24h 无请求</option>
-      </select>
+      <ZSelect v-if="plans.length > 1 || selected !== '*'" class="filter"
+        @change="pick([])" v-model="selected" aria-label="套餐" :disabled="busy || !!status"
+        :options="[{value:'*',label:'全部套餐'}, ...[...new Set([...plans,selected])].filter(p=>p!=='*').map(p=>({value:p,label:planName(p)+(plans.includes(p)?'':' · 暂无')}))]" />
+      <ZSelect v-if="groupIds.length || group" class="filter" aria-label="账号分组"
+        v-model="group" @change="pick([])" :disabled="busy" :filterable="groupIds.length>6"
+        :options="[{value:'',label:'全部分组'},{value:'-',label:'未分组'}, ...[...new Set([...groupIds,group])].filter(id=>id && id!=='-').map(id=>({value:id,label:groupIds.includes(id)?id:'分组已不可见'}))]" />
+      <ZSelect class="filter" aria-label="请求活跃度" v-model="activity" @change="pick([])" :disabled="busy"
+        :options="[{value:'all',label:'全部活跃度'},{value:'active',label:'24h 有请求'},{value:'idle',label:'24h 无请求'}]" />
 
       <Views :current="currentView" :disabled="busy || !!status" @apply="apply" />
       <small v-if="key"
-        >Key 显式绑定 · {{ bindings?.join('、') || (bindings ? '无显式分组' : '未能读取') }} ·
-        访问范围以 CPR 校验为准</small
+        >Key 显式绑定 · {{ bindings?.join('、') || (bindings ? '无显式分组' : '未能读取') }}</small
       >
     </div>
     <div class="line context">
       <small role="status"
-        >{{ time(end) }} · {{ rows.filter((a) => a.week && a.short).length }} /
-        {{ rows.length }} 号读过历史 · {{ status || (key ? 'Key 共享额度' : '全部账号') }}</small
+        >{{ time(end) }} · 历史覆盖 {{ rows.filter((a) => a.week && a.short).length }} /
+        {{ rows.length }}</small
       >
       <small v-if="narrowed"
         >当前 {{ filtered.length }} 个 · {{ selected === '*' ? '全部套餐' : planName(selected) }}
         {{ group === '-' ? '未分组' : group }}
         {{ activity === 'active' ? '24h 有请求' : activity === 'idle' ? '24h 无请求' : '' }}</small
       >
-      <small class="sync-note">自动读取 CPR · 补查和查询会请求上游</small>
+      <ZTag v-if="status" size="small">{{status}}</ZTag>
     </div>
     <p v-if="only && shown.length < picked.length && !status">
       已选 {{ picked.length }} 个，当前匹配 {{ shown.length }} 个，仅分析仍在范围内的账号。
@@ -477,7 +446,7 @@ function exportSummary() {
         </div>
         <small v-if="inferred || unclassified"
           >历史套餐 {{ inferred }} 个 · 套餐未知 {{ unclassified }} 个 ·
-          仅判断已知额度。准入、并发与路由由 CPR 决定。</small
+          </small
         >
         <div class="line">
           <h2 class="visually-hidden">容量与需求</h2>
@@ -600,11 +569,11 @@ function exportSummary() {
       @show="show"
       @retry="error ? load() : loadUsage()"
     />
-    <footer><button @click="exportSummary">导出统计摘要</button></footer>
+    <footer><ZButton @click="exportSummary">导出统计摘要</ZButton></footer>
     <dialog ref="drawer" @close="close" aria-labelledby="drawer-title">
       <div class="line">
         <h2 id="drawer-title">{{ title }}</h2>
-        <button autofocus @click="drawer?.close()">关闭</button>
+        <ZButton autofocus @click="drawer?.close()">关闭</ZButton>
       </div>
       <textarea
         v-if="title === '导出统计摘要'"

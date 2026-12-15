@@ -42,9 +42,9 @@ impl Catalogs {
         headers: &[MiddlewareHeader],
         client_key_id: &str,
         cfg: &Arc<Config>,
-    ) -> Result<(), PluginFault> {
+    ) -> Result<bool, PluginFault> {
         if cfg.account_ids.is_empty() || !cfg.client_key_ids.contains(client_key_id) {
-            return Ok(());
+            return Ok(false);
         }
         let Some(id) = headers
             .iter()
@@ -52,12 +52,13 @@ impl Catalogs {
             .and_then(|h| std::str::from_utf8(&h.value).ok())
             .and_then(|s| s.parse::<u64>().ok())
         else {
-            return Ok(());
+            return Ok(false);
         };
         if let Some(slot) = self.0.lock().map_err(|_| denied())?.get_mut(&id) {
             *slot = Some(cfg.clone());
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     fn begin(

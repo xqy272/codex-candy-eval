@@ -63,13 +63,13 @@ dialog,
 .summary {
   border: 1px solid var(--edge);
   background: var(--panel);
-  border-radius: 14px;
+  border-radius: 8px;
   padding: 20px;
 }
 .line,
 .row,
 nav,
-.controls > div,
+.controls > div:not(.filter):not(.scope),
 .controls,
 label {
   display: flex;
@@ -81,9 +81,9 @@ label {
 .row {
   justify-content: space-between;
 }
-button,
+button:not(.inline-flex),
 select,
-input,
+input:not([class]),
 textarea {
   color: inherit;
   background: var(--panel);
@@ -106,7 +106,7 @@ button:disabled {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-button:hover:not(:disabled),
+button:not(.inline-flex):hover:not(:disabled),
 select:hover {
   border-color: var(--accent);
   background: var(--tint);
@@ -123,7 +123,7 @@ nav {
   gap: 2px;
   border: 1px solid var(--edge);
 }
-nav button,
+nav button:not(.inline-flex),
 .link,
 .summary button,
 .row,
@@ -131,7 +131,7 @@ nav button,
   border-color: transparent;
   background: transparent;
 }
-nav button[aria-pressed='true'],
+nav button:not(.inline-flex)[aria-pressed='true'],
 .link {
   color: var(--accent);
   font-weight: 600;
@@ -533,12 +533,7 @@ button.plain:hover:not(:disabled) {
   align-items: center;
   gap: 6px;
 }
-input[type='checkbox'] {
-  accent-color: var(--accent);
-  height: 16px;
-  width: 16px;
-  flex: none;
-}
+
 .profiles th:first-child {
   width: 19%;
 }
@@ -670,15 +665,17 @@ main {
 .more-filters > * {
   max-width: 100%;
 }
-.toolbar select {
-  max-width: min(100%, 315px);
+.toolbar .scope {
+  width: 275px;
+  max-width: 100%;
 }
 .more-filters {
   border-bottom: 1px solid var(--edge);
   padding-bottom: 12px;
 }
-.more-filters select {
-  max-width: min(100%, 260px);
+.filter {
+  width: 175px;
+  max-width: 100%;
 }
 .context small,
 .notes small {
@@ -952,12 +949,12 @@ main {
     gap: 6px;
   }
   .toolbar button,
-  .toolbar select,
+  .toolbar .scope,
   .appbar button {
     font-size: 13px;
   }
-  .toolbar select {
-    max-width: calc(100% - 78px);
+  .more-filters .filter {
+    width: 100%;
   }
   .summary button {
     padding: 4px 6px;
@@ -1046,8 +1043,8 @@ main {
   .toolbar > div {
     width: 100%;
   }
-  .toolbar select {
-    flex: 1;
+  .toolbar .scope {
+    flex: 1 1 100%;
     max-width: 100%;
   }
   .toolbar > div:last-child button {

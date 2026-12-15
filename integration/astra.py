@@ -14,17 +14,18 @@ from native_client import Client, ROOT, WORK
 
 c = Client()
 assert c.control.get("astra_fixture") and not c.api("/api/admin/accounts")["items"]
-for package in ["candy-eval-1.4.8", "pool-insights-1.4.13"]:
+for package in ["candy-eval-1.4.8", "pool-insights-1.4.18"]:
     c.install(ROOT / f"dist/cloudops.codex-{package}-x86_64-unknown-linux-gnu.tar.gz")
 archive = ROOT / "dist/cloudops.codex-astra-router-1.4.14-x86_64-unknown-linux-gnu.tar.gz"
 incomplete = "--incomplete" in sys.argv
 upgrade = "--upgrade" in sys.argv or incomplete
-current = ROOT / "dist/cloudops.codex-astra-router-1.4.17-x86_64-unknown-linux-gnu.tar.gz"
+current = ROOT / "dist/cloudops.codex-astra-router-1.4.18-x86_64-unknown-linux-gnu.tar.gz"
 from15 = "--from15" in sys.argv
 from16 = "--from16" in sys.argv
-prior = "1.4.15" if from15 else "1.4.16"
+from17 = "--from17" in sys.argv
+prior = "1.4.17" if from17 else "1.4.15" if from15 else "1.4.16"
 previous = ROOT / f"dist/cloudops.codex-astra-router-{prior}-x86_64-unknown-linux-gnu.tar.gz"
-installed, digest = c.install(previous if from15 or from16 else archive if upgrade else current)
+installed, digest = c.install(previous if from15 or from16 or from17 else archive if upgrade else current)
 c.page_id = "codex-astra-router"
 instances = "/api/admin/plugins/instances"
 item = next(i for i in c.api(instances) if i["artifactSha256"] == digest)
@@ -108,10 +109,10 @@ assert running["running"], running.get("loadError")
 assert sum(i["running"] for i in c.api(instances)) == 3
 def check_bindings():
     assert {b["stage"] for b in instance()["bindings"]} == {
-        "http", "request", "attempt", "scheduling", "routing"}
+        "http", "request", "attempt", "scheduling", "retry"}
 
 
-if not from15:
+if not (from15 or from16 or from17):
     check_bindings()
 if "--browser" in sys.argv:
     (WORK / "astra-instance").write_text(item["id"])
@@ -138,7 +139,10 @@ def request(model=None, key=owner, stream=False, catalog="/v1/models?client_vers
         with opener.open(req, timeout=30) as r:
             return r.status, r.read()
     except urllib.error.HTTPError as e:
-        return e.code, e.read()
+        body = e.read()
+        if e.code == 429 and b'community_rate_limited' in body:
+            assert int(e.headers.get('Retry-After', '0')) > 0, e.headers.get('Retry-After')
+        return e.code, body
 
 
 def ledger():
@@ -184,7 +188,7 @@ if from15:
 if from16:
     assert handshake(alias) == 101
     print("Confirmed 1.4.16 accepts alias upgrade", flush=True)
-if from15 or from16:
+if from15 or from16 or from17:
     _, target = c.install(current)
     c.api(instances + "/switch-version", {"id": item["id"], "target": {
         "artifactSha256": target, "expectedRevision": instance()["revision"]}})
@@ -283,3 +287,83 @@ assert request(alias)[0] == 200 and ledger()[-1] == ("B", real)
 assert snapshot()["config"] == configuration
 assert handshake(alias) == 426 and handshake(real + "-free") == 101
 print("PASS three running plugins, updated alias and label, guest denied")
+
+if "--limits" in sys.argv:
+    # Keep A available throughout. No failure may escape to it.
+    marker = WORK / "astra-error"
+    limits = dict(retries=1, rotations=1, queueSeconds=3, retryAfterSeconds=5,
+                  noQueueSwitch=True, shareGuardianLimit=True,
+                  sites=[dict(name="B", accounts=[account], cooldownSeconds=30, failureThreshold=2)])
+    def protect():
+        save(dict(configuration, limits=limits), snapshot()["version"])
+        assert snapshot()["config"]["limits"]["retries"] == limits["retries"]
+
+    protect()
+    before = ledger()
+    try:
+        marker.write_text("503")
+        status, body = request(alias)
+        activity = snapshot()["activity"]
+        print("503 result", status, activity, flush=True)
+        assert ledger() == before + [("B", real)] * 2
+        assert activity[0]["cooling"] and activity[0]["count"] == 2
+        status, body = request(alias)
+        assert status == 429 and b"community_rate_limited" in body, (status, body[:150])
+        assert request(alias, stream=True)[0] == 429
+        assert ledger() == before + [("B", real)] * 2
+        print("PASS 1 retry, 2 attempts, shared cooldown and local 429", flush=True)
+        limits.update(retries=0, sites=[dict(name="no-retry", accounts=[account], cooldownSeconds=30)])
+        protect()
+        before = ledger()
+        assert request(alias)[0] >= 400
+        assert ledger() == before + [("B", real)]
+        print("PASS zero retries", flush=True)
+        marker.write_text("429")
+        status, body = request(alias)
+        print("429 result", status, snapshot()["activity"], flush=True)
+        assert status == 429 and snapshot()["activity"][0]["cooling"]
+        assert ledger() == before + [("B", real)] * 2
+    finally:
+        marker.unlink(missing_ok=True)
+    assert request(real)[0] == 200 and ledger()[-1] == ("A", real)
+    # Add two healthy accounts sharing a single budget alongside the cooling site.
+    extra = []
+    for letter in "CD":
+        ids = c.api("/api/admin/accounts/import", {"provider": "openai", "data": {
+            "authentication_kind": "api_key", "name": "Fixture " + letter,
+            "base_url": "http://127.0.0.1:18381/v1", "api_key": "fixture-upstream-" + letter.lower(),
+            "transport": "http"}})["accountIds"]
+        assert len(ids) == 1
+        extra.extend(ids)
+    configuration["accountIds"] = [account, *extra]
+    limits["sites"].append(dict(name="shared", accounts=extra, perMinute=2))
+    protect()
+    before = ledger()
+    with ThreadPoolExecutor(8) as executor:
+        wave = list(executor.map(request, [alias]*16))
+    added = ledger()[len(before):]
+    print("Wave", [code for code, _ in wave], added, snapshot()["activity"], flush=True)
+    assert len(added) == 2 and all(a in "CD" and m == real for a, m in added)
+    assert sum(code == 200 for code, _ in wave) == 2
+    status, body = request(alias)
+    assert status == 429 and b"community_rate_limited" in body
+    assert request(alias, guest)[0] != 429 and ledger() == before + added
+    print("PASS 16 concurrent submissions, two shared starts, no crossover", flush=True)
+
+if "--no-http" in sys.argv:
+    current_instance = instance()
+    only_core = [b for b in current_instance["bindings"] if b["stage"] != "http"]
+    c.api(instances + "/update", {"id": item["id"], "instance": {
+        **{k: current_instance[k] for k in ("name", "artifactSha256", "configuration")},
+        "bindings": only_core, "enabled": True, "expectedRevision": current_instance["revision"]}})
+    assert {b["stage"] for b in instance()["bindings"]} == {"request", "scheduling", "attempt", "retry"}
+    for path in ("/v1/models", "/v1/models?client_version=0.178.0"):
+        status, body = request(catalog=path)
+        print("Native catalog", path, status, "alias", alias.encode() in body, "label", "自选公益线路".encode() in body)
+        assert status == 200 and alias.encode() in body and alias.encode() not in request(key=guest, catalog=path)[1]
+    assert handshake(alias) == 101
+    before = ledger()
+    assert request(alias, stream=True)[0] == 200 and request(real)[0] == 200
+    assert request(alias, guest)[0] >= 400
+    assert ledger() == before + [("B", real), ("A", real)]
+    print("PASS no HTTP binding, explicit SSE and normal isolation")

@@ -1,6 +1,6 @@
 # codex-candy-eval
 
-[下载 v1.4.17](https://github.com/xqy272/codex-candy-eval/releases/tag/v1.4.17)。三个独立插件均适用 Linux x86_64、glibc 2.28+，按需安装。CPR 3.65.0 可以直接从 GitHub 安装与更新。
+[下载 v1.4.18](https://github.com/xqy272/codex-candy-eval/releases/tag/v1.4.18)。三个独立插件均适用 Linux x86_64、glibc 2.28+，按需安装。CPR 3.65.0 可以直接从 GitHub 安装与更新。
 
 | 入口 | 安装包前缀 | 宿主范围 |
 | --- | --- | --- |
@@ -12,11 +12,13 @@
 
 在 CPR 3.65.0 的「插件管理」中，首次安装点安装图标，已上传过的插件打开详情 →「手动安装版本」。选择 **GitHub**，仓库填 `xqy272/codex-candy-eval`，标签留空。更换来源时点「保存来源并继续」。选对应前缀的 `.tar.gz`，核对发布者、版本和摘要后确认。已有实例在原实例上切换，保留配置。以后在各自详情里点「检查更新」。首次从上传来源改用 GitHub 或无法唯一匹配时需要手选包。
 
-**以包内版本为准**。Astra 公益分流更新至 1.4.17，账号池分析 1.4.13 和模型测试 1.4.8 保持原版。宿主无法访问 GitHub 时也可下载对应包和同名 `.sha256`，核对后上传。参见 [CPR 3.65.0 插件说明](https://github.com/zyycn/codex-proxy-rs/blob/v3.65.0/docs/plugins.md)。
+**以包内版本为准**。Astra 公益分流和账号池分析更新至 1.4.18，模型测试保留 1.4.8 原包。宿主无法访问 GitHub 时也可下载对应包和同名 `.sha256`，核对后上传。参见 [CPR 3.65.0 插件说明](https://github.com/zyycn/codex-proxy-rs/blob/v3.65.0/docs/plugins.md)。
 
 ## Astra 公益分流
 
-在 Codex 选择 `GPT-6.3 Astra · 公益` 时使用指定公益账号，选择原名时仍走自有池。公益请求失败不会改用自有账号。新建的公益账号先保持停用，传输选择 SSE。在 **插件 → 分流设置** 勾选公益账号和允许调用的客户端密钥，保存后再启用账号。1.4.17 识别 Codex 握手中的公益别名，引导客户端直接使用 HTTP/SSE，保留其他模型的 WebSocket 握手。请在原实例切换，保留已选账号和密钥。见[配置与停用步骤](plugins/astra-router/README.md)。
+在 Codex 选择 `GPT-6.3 Astra · 公益` 时使用指定公益账号，选择原名时仍走自有池。公益请求失败不会改用自有账号。新建的公益账号先保持停用，传输选择 SSE。在 **插件 → 分流设置** 勾选公益账号和允许调用的客户端密钥，保存后再启用账号。升级前先停用公益账号并等待在途请求结束，在原实例切换，核对绑定、账号和密钥后再启用。
+
+展开「站点保护」，将同站账号分在一起，可共享启动间隔、滚动一分钟上限和错误冷却。展开「公益请求重试与排队」可收紧 CPR 的预算，重试填 0 表示不重试。升级默认沿用 CPR 设置。见[配置与停用步骤](plugins/astra-router/README.md)。
 
 ## 模型测试升级
 
@@ -145,7 +147,7 @@ Linux 发行程序可使用 cargo-zigbuild 0.24.1 与 Zig 0.15.2 执行 `cargo +
 
 ## 来源与许可
 
-账号池与分流包仅携带本项目、Vue 和 gateway-plugin-sdk 的许可。检测器、题库和下列富文本及字体资源只用于 Candy。本项目 [MIT](LICENSE)。96 个固定来源文件及 SHA-256 见 [vendor/SOURCES.json](vendor/SOURCES.json)，许可文本见 licenses。
+账号池与分流包携带本项目、Vue、codex-proxy-ui 和 gateway-plugin-sdk 的许可。检测器、题库和下列富文本及字体资源只用于 Candy。本项目 [MIT](LICENSE)。96 个固定来源文件及 SHA-256 见 [vendor/SOURCES.json](vendor/SOURCES.json)，许可文本见 licenses。
 
 - gateway-plugin-sdk：CPR v3.53.1 的公开 SDK，Apache-2.0。展开 workspace 元数据并移除开发依赖。使用协议 7、management v2、maintenance v1，兼容性以真实宿主测试为准。
 - LM Fingerprint Detector Rust SDK 0.2.0，固定 6.2 序列检查修订 `33fb43f`，MIT，仅本地加载和评分。 [上游修订](https://github.com/Ikaleio/lm-detector/commit/33fb43f26670be0ed7817ab13e5c4c4731ccb76a)

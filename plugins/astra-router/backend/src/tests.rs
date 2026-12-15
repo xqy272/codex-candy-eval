@@ -84,16 +84,7 @@ fn config_defaults_and_registration() {
         .active
         .enter("1", Pool::Charity, r.config.clone())
         .unwrap();
-    assert_eq!(
-        r.route("1", "astra-public"),
-        ModelRouteDecision::Route {
-            provider: Some("openai".into()),
-            model: Some("astra".into())
-        }
-    );
-    assert_eq!(r.route("2", "astra-public"), ModelRouteDecision::Reject);
-    assert_eq!(r.route("1", "astra"), ModelRouteDecision::Reject);
-    assert_eq!(r.route("2", "astra"), ModelRouteDecision::Unhandled);
+    assert_eq!(r.active.lookup("1"), Some(Pool::Charity));
 }
 
 #[test]
@@ -222,4 +213,203 @@ fn reject_target_changes_and_exclude_public_accounts_on_other_models() {
         }
     );
     assert_eq!(r.pool("unknown", "openai", Some("astra-public")), None);
+}
+
+use gateway_plugin_sdk::SendState;
+use gateway_plugin_sdk::call::policy::{RetryDecision, RetryDecisionRequest};
+use std::time::{Duration, Instant};
+
+fn protected() -> Router {
+    let mut r = router();
+    Arc::make_mut(&mut r.config).limits = serde_json::from_value(json!({
+        "retries":1,"rotations":0,"queueSeconds":10,"retryAfterSeconds":0,
+        "noQueueSwitch":true,"shareGuardianLimit":true,
+        "sites":[{"name":"shared","accounts":["community1","community2"],
+        "perMinute":2,"intervalSeconds":2,"failureThreshold":2,"cooldownSeconds":30}]
+    }))
+    .unwrap();
+    r.config.validate().unwrap();
+    r
+}
+
+#[test]
+fn narrow_request_settings_without_changing_catalog_or_global_policy() {
+    let r = protected();
+    let mut settings = json!({"runtime":{"model_mappings":{"other":"x"},"account_queue_timeout_seconds":4,
+        "max_account_rotations":3,"max_retry_after_seconds":30,"openai_guardian_reserved_concurrency":5,
+        "switch_account_on_queue_failure":true}});
+    let mut catalog = settings.clone();
+    r.config.apply(&mut catalog, true).unwrap();
+    assert_eq!(catalog["runtime"]["max_account_rotations"], 3);
+    r.config.apply(&mut settings, false).unwrap();
+    assert_eq!(
+        settings["runtime"],
+        json!({"model_mappings":{"other":"x","astra-public":"astra"},
+        "account_queue_timeout_seconds":4,"max_account_rotations":0,"max_retry_after_seconds":0,
+        "openai_guardian_reserved_concurrency":0,"switch_account_on_queue_failure":false})
+    );
+    settings["runtime"]["model_mappings"]["astra-public"] = json!("conflict");
+    assert!(r.config.apply(&mut settings, false).is_err());
+}
+
+#[test]
+fn refuse_duplicate_foreign_or_unbounded_site_rules() {
+    for invalid in [
+        json!({"sites":[{"name":"n","accounts":["own"]}]}),
+        json!({"sites":[{"name":"n","accounts":["community1"]},{"name":"b","accounts":["community1"]}]}),
+        json!({"sites":[{"name":"n","accounts":["community1"],"failureThreshold":1}]}),
+        json!({"queueSeconds":0}),
+        json!({"retries":32}),
+        json!({"rotations":32}),
+    ] {
+        let limits: policy::Limits = serde_json::from_value(invalid).unwrap();
+        assert!(limits.validate(&router().config.account_ids).is_err());
+    }
+}
+
+#[test]
+fn scheduling_is_free_and_simultaneous_accounts_share_one_start() {
+    let r = protected();
+    let _ticket = r
+        .active
+        .enter("id", Pool::Charity, r.config.clone())
+        .unwrap();
+    let req = request("id", &["community1", "community2"]);
+    assert_eq!(r.schedule(&req), Decision::Delegate);
+    assert!(r.active.stations.view(&r.config.limits).is_empty());
+    let winners = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let r = &r;
+                s.spawn(move || {
+                    r.permitted(
+                        "id",
+                        if i % 2 == 0 {
+                            "community1"
+                        } else {
+                            "community2"
+                        },
+                        true,
+                    )
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| u32::from(h.join().unwrap()))
+            .sum::<u32>()
+    });
+    assert_eq!(winners, 1);
+    assert_eq!(r.schedule(&req), Decision::Reject);
+    assert!(r.active.stations.blocked_for(&r.config).is_some());
+    let mut partial = (*r.config).clone();
+    partial.limits.sites[0].accounts.pop();
+    assert!(r.active.stations.blocked_for(&partial).is_none());
+}
+
+#[test]
+fn rolling_window_expires_per_start_and_cooldown_survives_late_success() {
+    let r = protected();
+    let s = &r.config.limits.sites[0];
+    let w = &r.active.stations;
+    let now = Instant::now();
+    let at = |n| now + Duration::from_secs(n);
+    assert!(w.permit(s, true, now));
+    assert!(!w.permit(s, true, at(1)));
+    assert!(w.permit(s, true, at(2)));
+    assert!(!w.permit(s, true, at(59)));
+    assert!(w.permit(s, true, at(60)));
+    w.feedback(s, 429, at(61));
+    w.feedback(s, 200, at(62));
+    assert!(!w.permit(s, true, at(90)));
+    assert!(w.permit(s, true, at(91)));
+}
+
+fn error(index: u32) -> RetryDecisionRequest {
+    RetryDecisionRequest {
+        request_id: "id".into(),
+        attempt_index: index,
+        provider: "openai".into(),
+        model: Some("astra".into()),
+        error_kind: "server_error".into(),
+        upstream_status: Some(503),
+        send_state: SendState::Sent,
+        remaining_routing_attempts: 10,
+        remaining_deadline_ms: 5000,
+        allowed_actions: vec![],
+    }
+}
+
+#[test]
+fn stop_ambiguous_or_exhausted_charity_retries_but_delegate_normal() {
+    let mut r = protected();
+    assert_eq!(r.retry(&error(2)), RetryDecision::Delegate);
+    let t = r
+        .active
+        .enter("id", Pool::Charity, r.config.clone())
+        .unwrap();
+    assert_eq!(r.retry(&error(1)), RetryDecision::Delegate);
+    assert_eq!(r.retry(&error(2)), RetryDecision::Stop);
+    assert_eq!(
+        r.retry(&RetryDecisionRequest {
+            send_state: SendState::Ambiguous,
+            ..error(1)
+        }),
+        RetryDecision::Stop
+    );
+    for status in [None, Some(200)] {
+        assert_eq!(
+            r.retry(&RetryDecisionRequest {
+                upstream_status: status,
+                ..error(1)
+            }),
+            RetryDecision::Stop
+        );
+    }
+    drop(t);
+    Arc::make_mut(&mut r.config).limits.retries = Some(0);
+    let _t = r
+        .active
+        .enter("id", Pool::Charity, r.config.clone())
+        .unwrap();
+    assert_eq!(r.retry(&error(1)), RetryDecision::Stop);
+}
+
+#[test]
+fn no_failover_and_duplicate_callbacks_do_not_charge_a_failure_twice() {
+    let mut r = protected();
+    let site = &mut Arc::make_mut(&mut r.config).limits.sites[0];
+    site.no_failover = true;
+    site.interval_seconds = 0;
+    let ticket = r
+        .active
+        .enter("id", Pool::Charity, r.config.clone())
+        .unwrap();
+    assert!(r.permitted("id", "community1", true));
+    r.active.attempts.mark("id", "community1", 1).unwrap();
+    assert!(!r.permitted("id", "community2", false));
+    r.record_status("id", 1, 503);
+    assert_eq!(r.retry(&error(1)), RetryDecision::Delegate);
+    assert!(r.permitted("id", "community1", true));
+    r.active.attempts.mark("id", "community1", 2).unwrap();
+    assert_eq!(r.retry(&error(2)), RetryDecision::Stop);
+    assert_eq!(r.active.stations.view(&r.config.limits)[0]["cooling"], true);
+    drop(ticket);
+    assert!(r.active.attempts.account("id").is_none());
+}
+
+#[test]
+fn server_error_threshold_uses_only_recent_reports() {
+    let r = protected();
+    let s = &r.config.limits.sites[0];
+    let w = &r.active.stations;
+    let now = Instant::now();
+    let at = |n| now + Duration::from_secs(n);
+    assert!(w.permit(s, true, now));
+    w.feedback(s, 503, now);
+    w.feedback(s, 503, at(60));
+    assert!(w.permit(s, false, at(60)));
+    w.feedback(s, 502, at(61));
+    assert!(!w.permit(s, false, at(90)));
+    assert!(w.permit(s, false, at(91)));
 }

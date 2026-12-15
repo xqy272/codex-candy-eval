@@ -71,6 +71,7 @@ pub(super) fn legacy(v: &Value) -> Config {
             .collect()
     };
     let mut config = Config {
+        limits: Default::default(),
         alias: id("alias", "gpt-6.3-astra-free"),
         upstream_model: id("upstreamModel", "gpt-6.3-astra"),
         display_name: v["displayName"]
@@ -178,7 +179,7 @@ struct Snapshot {
 }
 pub struct Settings {
     initial: Config,
-    active: Arc<Active>,
+    pub(super) active: Arc<Active>,
     cache: AsyncMutex<Option<Snapshot>>,
 }
 
@@ -287,6 +288,13 @@ impl Settings {
         };
         let before = self.read(client).await?;
         if let Some(ref update) = update {
+            if serde_json::to_vec(&update.config)
+                .map_err(|_| denied())?
+                .len()
+                > 65536
+            {
+                return Err(bad("设置超过 64 KiB，请减少站点或账号。"));
+            }
             if update.version != before.version {
                 return Err(conflict());
             }
@@ -339,7 +347,7 @@ impl Settings {
         } else {
             before
         };
-        let value = json!({"config":&*snapshot.config,"version":snapshot.version,"accounts":accounts,"keys":keys});
+        let value = json!({"config":&*snapshot.config,"version":snapshot.version,"accounts":accounts,"keys":keys,"activity":self.active.stations.view(&snapshot.config.limits)});
         *slot = Some(snapshot);
         Ok(value)
     }

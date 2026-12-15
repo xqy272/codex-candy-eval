@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ZButton, ZInput, ZCheckbox, ZSelect } from '@codex-proxy/ui'
 import { computed, ref, watch } from 'vue'
 import { num, time, planName, hour } from './metrics'
 import { series, compare, type Profile, type Series } from './portfolio'
@@ -99,36 +100,31 @@ const pageKey = computed(() => [term.value, status.value, order.value, desc.valu
         账号对比 <small>{{ visible.length }} / {{ items.length }} 个账号</small>
       </h2>
       <div class="controls">
-        <input type="search" aria-label="查找账号" placeholder="名称或账号 ID" v-model="term" />
-        <select aria-label="账号状态" v-model="status">
-          <option value="">全部状态</option>
-          <option v-for="s in ['有余量', '可参考', '受限', '待确认', '停用']" :key="s">
-            {{ s }}
-          </option>
-        </select>
-        <select aria-label="排序依据" v-model="order">
-          <option v-for="(name, id) in fields" :key="id" :value="id">{{ name }}</option>
-        </select>
-        <button @click="desc = !desc">{{ desc ? '从高到低 ↓' : '从低到高 ↑' }}</button>
+        <ZInput type="search" aria-label="查找账号" placeholder="名称或账号 ID" v-model="term" clearable />
+        <ZSelect class="filter" aria-label="账号状态" v-model="status"
+          :options="['','有余量','可参考','受限','待确认','停用'].map(value=>({value,label:value || '全部状态'}))" />
+        <ZSelect class="filter" aria-label="排序依据" v-model="order"
+          :options="Object.entries(fields).map(([value,label])=>({value,label}))" />
+        <ZButton @click="desc = !desc">{{ desc ? '从高到低 ↓' : '从低到高 ↑' }}</ZButton>
       </div>
     </div>
-    <button v-if="error" @click="emit('retry')">{{ error }} · 重试</button>
+    <ZButton v-if="error" @click="emit('retry')">{{ error }} · 重试</ZButton>
     <p v-else-if="!usage">正在读取请求记录…</p>
     <p v-else-if="usage.partial" class="warn">仅统计已读请求，未读到记录的账号不判为空闲。</p>
     <div class="line">
       <div class="controls">
         <nav aria-label="热力图指标">
-          <button
+          <ZButton
             v-for="(name, id) in { requests: '请求量', week: '周增量', short: '5H 增量' }"
             :key="id"
-            :aria-pressed="chart === id"
+            :aria-pressed="chart === id" :type="chart===id?'primary':'default'" variant="text"
             @click="choose(id)"
           >
             {{ name }}
-          </button>
+          </ZButton>
         </nav>
-        <button @click="toggle(visible, true)" :disabled="!visible.length">全选筛选结果</button>
-        <button v-if="selected.size" @click="emit('pick', [])">清空选择</button>
+        <ZButton @click="toggle(visible, true)" :disabled="!visible.length">全选筛选结果</ZButton>
+        <ZButton v-if="selected.size" @click="emit('pick', [])">清空选择</ZButton>
       </div>
       <small v-if="selected.size">已选 {{ selected.size }} 个 · 可跨页勾选</small>
       <span v-else class="legend"
@@ -171,12 +167,8 @@ const pageKey = computed(() => [term.value, status.value, order.value, desc.valu
           <tr v-for="{ p, cells } in rows" :key="p.id" :class="{ picked: selected.has(p.id) }">
             <th scope="row">
               <div class="account-name">
-                <input
-                  type="checkbox"
-                  :aria-label="'选择 ' + p.name"
-                  :checked="selected.has(p.id)"
-                  @change="toggle([p], !selected.has(p.id))"
-                />
+                <ZCheckbox :aria-label="'选择 ' + p.name" :model-value="selected.has(p.id)"
+                  @update:model-value="toggle([p], $event)" />
                 <div>
                   <button class="plain" :title="p.name" @click="emit('show', [p.id], '账号详情')">
                     {{ p.name }} ↗

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ZButton, ZInput, ZSelect } from '@codex-proxy/ui'
 import { ref, onMounted } from 'vue'
 import { post } from './data'
 import type { View } from './portfolio'
@@ -44,31 +45,20 @@ onMounted(() => sync())
 </script>
 <template>
   <div class="controls">
-    <select
-      aria-label="常用范围"
-      :disabled="disabled || saving"
-      @change="
-        (e) => {
-          const el = e.target as HTMLSelectElement
-          if (el.value) emit('apply', data!.items[Number(el.value)])
-          el.value = ''
-        }
-      "
-    >
-      <option value="">常用范围</option>
-      <option v-for="(v, i) in data?.items" :key="v.name" :value="String(i)">{{ v.name }}</option>
-    </select>
-    <button :aria-expanded="opened" @click="opened = !opened">
+    <ZSelect class="filter" aria-label="常用范围" placeholder="常用范围" :model-value="undefined"
+      :disabled="disabled || saving" :options="(data?.items ?? []).map(v=>({value:v.name,label:v.name}))"
+      @update:model-value="name => { const v=data?.items.find(item=>item.name===name); if(v) emit('apply',v) }" />
+    <ZButton :aria-expanded="opened" @click="opened = !opened">
       {{ opened ? '收起' : '保存范围' }}
-    </button>
+    </ZButton>
   </div>
   <div v-if="opened" class="view-editor">
     <form class="controls" @submit.prevent="save">
-      <input v-model="name" maxlength="40" aria-label="范围名称" placeholder="范围名称" />
-      <button :disabled="disabled || !data || data.items.length >= 16 || saving || !name.trim()">
+      <ZInput v-model="name" maxlength="40" aria-label="范围名称" placeholder="范围名称" />
+      <ZButton native-type="submit" :disabled="disabled || !data || data.items.length >= 16 || saving || !name.trim()">
         保存
-      </button>
-      <button type="button" :disabled="saving" @click="sync()">重新载入</button
+      </ZButton>
+      <ZButton :disabled="saving" @click="sync()">重新载入</ZButton
       ><small>{{ message }}</small>
     </form>
     <small
@@ -79,7 +69,7 @@ onMounted(() => sync())
       }}。</small
     >
     <div class="controls">
-      <button
+      <ZButton
         v-for="v in data?.items"
         :key="v.name"
         :disabled="saving"
@@ -87,7 +77,7 @@ onMounted(() => sync())
         @click="sync(data!.items.filter((x) => x.name !== v.name))"
       >
         {{ v.name }} ×
-      </button>
+      </ZButton>
     </div>
   </div>
 </template>

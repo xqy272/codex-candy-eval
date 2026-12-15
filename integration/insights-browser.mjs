@@ -54,11 +54,19 @@ try {
     const legacy = process.argv[2] === 'legacy'
     await page.goto(control.base + '/plugins/' + state.insightsId + '/codex-pool-insights')
     await frame.getByText('容量与需求', { exact: true }).waitFor()
-    await frame.getByLabel('账号范围').selectOption(state.poolSourceId)
+    if (legacy) await frame.getByLabel('账号范围').selectOption(state.poolSourceId)
+    else {
+      await frame.getByRole('combobox', { name: '账号范围' }).click()
+      await frame.getByRole('option', { name: new RegExp(state.poolSourceId.slice(-6)+'$') }).click()
+    }
     await frame.getByRole('status').filter({ hasText: '3 / 3' }).waitFor()
     await frame.getByLabel('情景').selectOption('custom')
     if (!legacy) await frame.getByRole('button', { name: /^筛选/ }).click()
-    await frame.getByLabel('套餐').selectOption('plus')
+    if (legacy) await frame.getByLabel('套餐').selectOption('plus')
+    else {
+      await frame.getByRole('combobox', { name: '套餐' }).click()
+      await frame.getByRole('option', { name: /Plus/i }).click()
+    }
     await frame.getByRole('spinbutton').first().fill('2.4')
     await frame
       .getByText(/首个缺口时段|出现缺口/)
@@ -85,7 +93,7 @@ try {
       await frame.getByRole('button', { name: '账号', exact: true }).click()
       await frame.locator('.profiles tbody tr').first().waitFor()
       await frame.locator('.cells button').first().waitFor()
-      await frame.getByRole('checkbox').first().check()
+      await frame.getByRole('checkbox').first().press('Space')
       await frame.locator('.compare').waitFor()
       await shot('accounts')
     }
@@ -105,7 +113,8 @@ try {
     await frame.getByRole('status').filter({ hasText: '8 / 8' }).waitFor()
     if (!legacy) {
       await frame.getByRole('button', { name: /^筛选/ }).click()
-      await frame.getByLabel('常用范围').selectOption({ label: 'Fixture' })
+      await frame.getByRole('combobox', { name: '常用范围' }).click()
+      await frame.getByRole('option', { name: 'Fixture' }).click()
       await frame
         .getByText(/仅看已选/)
         .first()

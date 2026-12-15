@@ -149,6 +149,18 @@ class Mock(http.server.BaseHTTPRequestHandler):
         with self.lock:
             self.observation.update({'model':model,'body':body,'effort':(body.get('reasoning') or {}).get('effort')});self.calls.append(self.observation);index=len(self.calls)
             same_model_count=sum(c['model']==model for c in self.calls)
+        if args.astra_fixture and self.observation['account'] == 'B' and (WORK/'astra-error').exists():
+            status = int((WORK/'astra-error').read_text())
+            assert status in (429, 503)
+            code = 'rate_limit_exceeded' if status == 429 else 'server_error'
+            data = json.dumps({'error': {'message': 'local fixture', 'type': code, 'code': code}}).encode()
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', len(data))
+            self.send_header('Retry-After', '30' if status == 429 else '0')
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if args.astra_fixture and self.observation['account']=='B' and (WORK/'astra-reject').exists():
             data=json.dumps({'error':{'message':'fixture group exhausted','type':'billing_error'}}).encode()
             self.send_response(403);self.send_header('Content-Type','application/json');self.send_header('Content-Length',len(data));self.end_headers();self.wfile.write(data);return

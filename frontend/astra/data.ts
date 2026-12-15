@@ -1,12 +1,16 @@
 export type Item = {id: string; name: string; enabled: boolean}
+export type Site = {name:string;accounts:string[];intervalSeconds:number;perMinute:number;noFailover:boolean;cooldownSeconds:number;failureThreshold:number}
+export type Limits = {retries?:number|null;rotations?:number|null;queueSeconds?:number|null;retryAfterSeconds?:number|null;shareGuardianLimit?:boolean;noQueueSwitch?:boolean;sites:Site[]}
+export type Activity = {name:string;count:number;wait:number;cooling:boolean;status:number|null}
 export type Config = {
   alias: string
   displayName: string
   upstreamModel: string
   accountIds: string[]
   clientKeyIds: string[]
+  limits?: Limits
 }
-export type Snapshot = {version: number | null; config: Config; accounts: Item[]; keys: Item[]}
+export type Snapshot = {version: number | null; config: Config; accounts: Item[]; keys: Item[]; activity?: Activity[]}
 
 export async function post(path: 'snapshot' | 'save', data: unknown = {}): Promise<Snapshot> {
   const bridge = (window as unknown as {
@@ -35,5 +39,12 @@ export function issue(c: Config, s: Snapshot): string {
   if (c.clientKeyIds.some(id => !s.keys.some(k=>k.id===id && k.enabled))) return '请移除已停用或找不到的密钥，再选择可用密钥。'
   if (!c.clientKeyIds.length) return '请选择至少一把可用的客户端密钥。'
   if (Math.max(c.clientKeyIds.length,c.accountIds.length)>128) return '账号和密钥分别最多选择 128 项。'
+  const names = new Set<string>()
+  for(const site of c.limits?.sites??[]){
+    if (!site.name.trim() || names.has(site.name.trim())) return '请填写不重复的站点名称。'
+    names.add(site.name.trim())
+    if (!site.accounts.length || site.accounts.some(id=>!c.accountIds.includes(id))) return '请为每个站点分配已选的公益账号，或移除空站点。'
+    if(site.failureThreshold && !site.cooldownSeconds) return '设置失败阈值时需填写冷却秒数。'
+  }
   return ''
 }

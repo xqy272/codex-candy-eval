@@ -58,11 +58,16 @@ def check(archive: Path, sources=None):
         expected = {"LICENSE", "licenses/gateway-plugin-sdk.txt"}
         if manifest["version"] != "1.4.14":
             expected.update({"web/index.html", "web/app.js", "web/app.css", "licenses/vue.txt"})
+        if tuple(map(int, manifest["version"].split("."))) >= (1, 4, 18):
+            expected.add("licenses/codex-proxy-ui.txt")
         if set(manifest["resources"]) != expected:
             raise ValueError("分流包资源不匹配")
     elif manifest["name"] == "codex-pool-insights":
-        if set(manifest["resources"]) != {"web/index.html", "web/app.js", "web/app.css",
-                                           "LICENSE", "licenses/gateway-plugin-sdk.txt", "licenses/vue.txt"}:
+        expected = {"web/index.html", "web/app.js", "web/app.css",
+                    "LICENSE", "licenses/gateway-plugin-sdk.txt", "licenses/vue.txt"}
+        if tuple(map(int, manifest["version"].split("."))) >= (1, 4, 18):
+            expected.add("licenses/codex-proxy-ui.txt")
+        if set(manifest["resources"]) != expected:
             raise ValueError("分析包资源不匹配")
     elif manifest["name"] == "codex-candy-eval":
         source = json.loads(files["vendor/SOURCES.json"])

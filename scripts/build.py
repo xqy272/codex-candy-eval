@@ -23,8 +23,9 @@ def main():
     parser.add_argument("--plugin", choices=["candy", "pool", "astra"], default="candy")
     parser.add_argument("--zig", action="store_true", help="Linux GLIBC 2.28 发行构建")
     parser.add_argument("--package-only", action="store_true", help="使用已验证的前端和目标二进制")
+    parser.add_argument("--cli", help="官方 cpr-plugin CLI 的路径")
     args = parser.parse_args()
-    cli = shutil.which(os.environ.get("PLUGIN_CLI", "cpr-plugin"))
+    cli = shutil.which(args.cli or os.environ.get("PLUGIN_CLI", "cpr-plugin"))
     if not cli:
         parser.error("未找到官方 cpr-plugin CLI，请设置 PLUGIN_CLI；参见 README")
     npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")

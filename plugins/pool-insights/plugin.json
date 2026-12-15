@@ -3,7 +3,7 @@
   "name": "codex-pool-insights",
   "publisher": "cloudops",
   "displayName": "账号池分析",
-  "version": "1.4.13",
+  "version": "1.4.18",
   "description": "额度时间轴、账号对比与缓存分析",
   "license": "MIT",
   "engines": {
@@ -27,6 +27,7 @@
     "web/app.css": "text/css",
     "LICENSE": "text/plain",
     "licenses/gateway-plugin-sdk.txt": "text/plain",
+    "licenses/codex-proxy-ui.txt": "text/plain",
     "licenses/vue.txt": "text/plain"
   },
   "state": [
