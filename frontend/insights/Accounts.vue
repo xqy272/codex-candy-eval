@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { num, time, planName, hour } from './metrics'
 import { series, compare, type Profile, type Series } from './portfolio'
 import type { Usage } from './data'
@@ -85,7 +85,11 @@ function choose(id: Series) {
   focus.value = ''
 }
 const focus = ref('')
-const heat = ref<HTMLElement>()
+
+watch(
+  () => [props.end, props.items.length],
+  () => (focus.value = ''),
+)
 const pageKey = computed(() => [term.value, status.value, order.value, desc.value].join('/'))
 </script>
 <template>
@@ -111,11 +115,24 @@ const pageKey = computed(() => [term.value, status.value, order.value, desc.valu
     <p v-else-if="usage.partial" class="warn">仅统计已读请求，未读到记录的账号不判为空闲。</p>
     <div class="line">
       <div class="controls">
-        <button class="plain" @click="heat?.scrollIntoView()">查看热力图 ↓</button>
+        <nav aria-label="热力图指标">
+          <button
+            v-for="(name, id) in { requests: '请求量', week: '周增量', short: '5H 增量' }"
+            :key="id"
+            :aria-pressed="chart === id"
+            @click="choose(id)"
+          >
+            {{ name }}
+          </button>
+        </nav>
         <button @click="toggle(visible, true)" :disabled="!visible.length">全选筛选结果</button>
         <button v-if="selected.size" @click="emit('pick', [])">清空选择</button>
       </div>
-      <small>已选 {{ selected.size }} 个 · 可跨页勾选，在顶部切换到仅看已选</small>
+      <small v-if="selected.size">已选 {{ selected.size }} 个 · 可跨页勾选</small>
+      <span v-else class="legend"
+        >0 <i v-for="i in 5" :key="i" :style="{ opacity: i / 5 }"></i>{{ num(peak)
+        }}{{ unit }}</span
+      >
     </div>
     <div v-if="selected.size" class="grid compare">
       <div class="stat" v-for="(g, i) in both" :key="i">
@@ -126,24 +143,30 @@ const pageKey = computed(() => [term.value, status.value, order.value, desc.valu
         <small>平均周剩余 {{ pct(g.average) }} · {{ g.known }} 个启用账号有读数</small>
       </div>
     </div>
-    <Paged :items="visible" label="账号对比" :size="10" :key="pageKey" v-slot="{ rows }">
+    <small class="cell-info">{{
+      focus || '过去 24 小时 · 每格一小时 · 斜纹为缺测，橙线为重置'
+    }}</small>
+    <Paged :items="matrix" label="账号对比" :size="10" :key="pageKey" v-slot="{ rows }">
       <table class="profiles">
         <thead>
           <tr>
             <th>账号 / 套餐</th>
+            <th class="pattern">
+              <div class="ticks">
+                <span v-for="i in [0, 6, 12, 18]" :key="i">{{ stamp(i).slice(-5) }}</span>
+              </div>
+            </th>
             <th>5H 剩余</th>
             <th>周剩余</th>
             <th>周重置</th>
             <th>周增量<br />24h / 7 天</th>
-            <th>周利用率</th>
             <th>请求 / 占比</th>
             <th>成功率</th>
             <th>缓存命中</th>
-            <th>最近请求</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="p in rows" :key="p.id" :class="{ picked: selected.has(p.id) }">
+          <tr v-for="{ p, cells } in rows" :key="p.id" :class="{ picked: selected.has(p.id) }">
             <th scope="row">
               <div class="account-name">
                 <input
@@ -153,7 +176,7 @@ const pageKey = computed(() => [term.value, status.value, order.value, desc.valu
                   @change="toggle([p], !selected.has(p.id))"
                 />
                 <div>
-                  <button class="plain" @click="emit('show', [p.id], '账号详情')">
+                  <button class="plain" :title="p.name" @click="emit('show', [p.id], '账号详情')">
                     {{ p.name }} ↗
                   </button>
                   <small
@@ -163,6 +186,25 @@ const pageKey = computed(() => [term.value, status.value, order.value, desc.valu
                 </div>
               </div>
             </th>
+            <td class="pattern" data-label="过去 24 小时">
+              <div class="cells">
+                <button
+                  v-for="(c, i) in cells"
+                  :key="i"
+                  :class="{ blank: c.value === null, reset: c.reset }"
+                  :style="{
+                    '--level': (c.value ? 20 + 80 * Math.sqrt(c.value / (peak || 1)) : 0) + '%',
+                  }"
+                  :aria-label="descCell(p, i, c.value, c.reset)"
+                  :title="descCell(p, i, c.value, c.reset)"
+                  @mouseleave="focus = ''"
+                  @blur="focus = ''"
+                  @focus="focus = descCell(p, i, c.value, c.reset)"
+                  @mouseenter="focus = descCell(p, i, c.value, c.reset)"
+                  @click="emit('show', [p.id], descCell(p, i, c.value, c.reset))"
+                ></button>
+              </div>
+            </td>
             <td v-for="k in ['short', 'week'] as const" :key="k" :data-label="fields[k]">
               <template v-if="p[k] !== null"
                 ><b>{{ pct(p[k]) }}</b
@@ -173,79 +215,20 @@ const pageKey = computed(() => [term.value, status.value, order.value, desc.valu
             </td>
             <td data-label="周重置">{{ p.reset ? time(p.reset) : '—' }}</td>
             <td data-label="周增量 · 24h / 7天">{{ format(p.delta) }} / {{ format(p.seven) }}</td>
-            <td data-label="周利用率">
-              {{ p.utilization === null ? '—' : '≥ ' + pct(p.utilization)
-              }}<small v-if="p.cycles">{{ p.cycles }} 个周期</small>
-            </td>
             <td data-label="请求 / 占比">
               <b>{{ format(p.requests) }}</b
               ><small>{{ pct(p.share) }}</small>
             </td>
             <td data-label="成功率">{{ pct(p.success) }}</td>
             <td data-label="缓存命中">{{ pct(p.hit) }}</td>
-            <td data-label="最近请求">{{ p.last ? time(p.last) : '—' }}</td>
           </tr>
         </tbody>
       </table>
     </Paged>
     <small
       >请求按所选 Key 的近 24
-      小时记录统计，占比以筛选分组和套餐前为准。额度为账号共享。周增量用百分点表示，利用率取近 7
-      天结束周期的平均已用下界。— 表示缺少可用数据。</small
+      小时记录统计，占比以筛选分组和套餐前为准。额度为账号共享。周增量用百分点表示，点账号查看最近请求和周利用率。—
+      表示缺少可用数据。</small
     >
-  </section>
-  <section ref="heat">
-    <div class="line">
-      <h2>消耗热力图 <small>近 24 小时</small></h2>
-      <nav aria-label="热力图指标">
-        <button
-          v-for="(name, id) in { requests: '请求量', week: '周增量', short: '5H 增量' }"
-          :key="id"
-          :aria-pressed="chart === id"
-          @click="choose(id)"
-        >
-          {{ name }}
-        </button>
-      </nav>
-    </div>
-    <div class="line">
-      <small
-        >{{
-          chart === 'requests'
-            ? '按请求开始时间统计'
-            : '相邻观测的增量计入结束小时，橙线标记已结束窗口'
-        }}
-        · 斜纹缺测</small
-      >
-      <span class="legend"
-        >0 <i v-for="i in 5" :key="i" :style="{ opacity: i / 5 }"></i> {{ num(peak)
-        }}{{ unit }}</span
-      >
-    </div>
-    <Paged :items="matrix" label="消耗热力图" :size="12" :key="pageKey" v-slot="{ rows }">
-      <div class="heat">
-        <small>本地时间</small>
-        <div class="ticks">
-          <span v-for="i in [0, 6, 12, 18]" :key="i">{{ stamp(i).slice(-5) }}</span>
-        </div>
-      </div>
-      <div class="heat" v-for="{ p, cells } in rows" :key="p.id">
-        <button class="plain" @click="emit('show', [p.id], '账号详情')">{{ p.name }}</button>
-        <div class="cells">
-          <button
-            v-for="(c, i) in cells"
-            :key="i"
-            :class="{ blank: c.value === null, reset: c.reset }"
-            :style="{ '--level': (c.value ? 20 + 80 * Math.sqrt(c.value / (peak || 1)) : 0) + '%' }"
-            :aria-label="descCell(p, i, c.value, c.reset)"
-            :title="descCell(p, i, c.value, c.reset)"
-            @focus="focus = descCell(p, i, c.value, c.reset)"
-            @mouseenter="focus = descCell(p, i, c.value, c.reset)"
-            @click="emit('show', [p.id], descCell(p, i, c.value, c.reset))"
-          ></button>
-        </div>
-      </div>
-    </Paged>
-    <small>{{ focus || '点选色块查看账号与时段，颜色越深表示消耗越多。' }}</small>
   </section>
 </template>

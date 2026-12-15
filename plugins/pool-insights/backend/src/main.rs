@@ -53,6 +53,7 @@ struct Query {
     end: Option<i64>,
     after: Option<String>,
     ids: Option<Vec<String>>,
+    anomalies: Option<usage::Page>,
 }
 
 fn invalid() -> PluginFault {
@@ -83,7 +84,14 @@ async fn dispatch(
     let host = &call.host;
     let path = call.request.path.as_str();
     if call.request.method != "POST"
-        || call.payload.len() > if path == "api/views" { 131072 } else { 8192 }
+        || call.payload.len()
+            > if path == "api/views" {
+                131072
+            } else if path == "api/usage" {
+                1_048_576
+            } else {
+                8192
+            }
     {
         return Err(invalid());
     }
@@ -124,6 +132,7 @@ async fn dispatch(
                 q.client_key_id,
                 rows.into_iter().map(|a| a.account_id).collect(),
                 end,
+                q.anomalies,
             )
             .await;
         }
@@ -172,8 +181,9 @@ async fn dispatch(
             let history = path == "api/history";
             tasks.spawn(async move {
                 if history {
-                    let week = history::load(&host, &id, history::WEEK, end).await;
-                    let short = history::load(&host, &id, history::SHORT, end).await;
+                    let mut week = history::load(&host, &id, history::WEEK, end).await;
+                    let mut short = history::load(&host, &id, history::SHORT, end).await;
+                    history::aggregate(&mut week,&mut short,end);
                     return json!({"id":id,"week":week,"short":short});
                 }
                 let runtime=profile(&host,&id).await;

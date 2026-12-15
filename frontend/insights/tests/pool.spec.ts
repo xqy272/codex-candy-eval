@@ -103,16 +103,19 @@ test('短窗只补给一次，缺少配对降级', () => {
     4 * hour,
     'plus',
   ])
-  row.short = { ...row.week!, increases: row.week!.increases.map(([t, _, d, p]) => [t, 40, d, p]) }
+  row.short = {
+    ...row.week!,
+    increases: row.week!.increases.map(([t, _, d, p]) => [t, 40, d, p, 1, 1]),
+  }
   const f = forecast([inspect(row, t)], t, 24, 'normal', 1)
   expect(f.dual).toBe(true)
   expect(f.points.at(-1)!.gap).toBeGreaterThan(0)
   row.short.increases = []
   expect(forecast([inspect(row, t)], t, 24, 'normal', 1).dual).toBe(false)
 })
-async function mount(page: Page, n = 9, large = false) {
+async function mount(page: Page, n = 9, large = false, realistic = false) {
   await page.addInitScript(
-    ({ fixture, n, t, large }) => {
+    ({ fixture, n, t, large, realistic }) => {
       const rows = Array.from({ length: n }, (_, i) =>
         i < 9 ? fixture[i] : { ...fixture[0], id: String(i) },
       )
@@ -140,6 +143,39 @@ async function mount(page: Page, n = 9, large = false) {
         }
       }
 
+      if (realistic) {
+        for (let i = 0; i < n; i++) {
+          const a = structuredClone(fixture[0])
+          a.id = String(i)
+          a.name = 'sample-workspace-' + String(i + 1).padStart(2, '0') + '@example.invalid'
+          a.groups = []
+          a.quota!.windows[0].used_percent = 26 + i * 3
+          a.quota!.windows[0].reset_at_ms = t + (i < 2 ? 5 : 36 + i) * 3600000
+          a.quota!.windows[1].used_percent = i < 2 ? 100 : 10 + i * 4
+          a.quota!.windows[1].reset_at_ms = t + (i < 2 ? 2 : 3 + i / 5) * 3600000
+          a.week!.increases = [0, 1, 2, 3, 4, 5, 6, 16, 17, 18, 19, 20, 21, 22, 23].map((j) => [
+            t - (24 - j) * 3600000 + 1800000,
+            ((j * 3 + i) % 9) / 2,
+            1200000,
+            'plus',
+            i < 3 ? 51 : 24,
+            0,
+          ])
+          a.week!.observed7d = 59 + 4 * i
+          a.short = {
+            ...a.week!,
+            increases: a.week!.increases.map(([at, d, ms, k, count]) => [
+              at,
+              d * 4,
+              ms,
+              k,
+              count,
+              3,
+            ]),
+          }
+          rows[i] = a
+        }
+      }
       let views: any = { items: [], version: null }
       const calls: any[] = []
       ;(window as any).calls = calls
@@ -169,6 +205,57 @@ async function mount(page: Page, n = 9, large = false) {
               cached: 215000,
             }
             const detail = { key: 'slow', model: 'mock', account: 'B', transport: 'ws' }
+            if (body.anomalies) {
+              const { minimum, offset } = body.anomalies
+              const matches = Array.from({ length: 132 }, (_, i) => ({
+                ...detail,
+                model: 'sample-model-' + i,
+                time: t - i * 60000,
+                input: i === 0 || i === 117 ? 200000 : 20000,
+                cached: 0,
+                recovered: false,
+              })).filter((a) => a.input >= minimum)
+              return response({
+                end: t,
+                partial: false,
+                anomalies: matches.slice(offset, offset + 100),
+                anomalyCount: matches.length,
+              })
+            }
+            if (realistic) {
+              const groups = rows.map((row, i) => ({
+                ...detail,
+                account: row.id,
+                size: 3,
+                counts: {
+                  ...total,
+                  requests: 600 - i * 30,
+                  input: 100000,
+                  cached: 95000 + i * 200,
+                },
+              }))
+              const activity = Object.fromEntries(
+                rows.map((r, i) => [
+                  r.id,
+                  {
+                    last: t - 10000,
+                    succeeded: 599 - i * 30,
+                    hours: Array.from({ length: 24 }, (_, j) =>
+                      j >= 7 && j <= 15 ? 0 : 40 - 2 * i + ((j % 3) - 1) * 10,
+                    ),
+                  },
+                ]),
+              )
+              return response({
+                total: { ...total, requests: 4650 },
+                groups,
+                activity,
+                end: t,
+                anomalies: [],
+                anomalyCount: 0,
+                hours: {},
+              })
+            }
             return response({
               total,
               activity: { B: { last: t - 500, succeeded: 3, hours: [...Array(23).fill(0), 4] } },
@@ -215,7 +302,7 @@ async function mount(page: Page, n = 9, large = false) {
         },
       }
     },
-    { fixture, n, t, large },
+    { fixture, n, t, large, realistic },
   )
   await page.goto('/')
   await expect(page.getByRole('status')).toContainText(n + ' / ' + n)
@@ -347,9 +434,12 @@ test('窗口和低命中明细独立翻页，筛选重置页码', async ({ page 
       await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
     ).toBeTruthy()
   }
+  await page.getByText('下 100 条').click()
+  await expect(page.getByText('sample-model-100', { exact: true })).toBeVisible()
   await page.getByLabel('异常输入规模').selectOption('100000')
+  await expect(page.getByText('sample-model-117', { exact: true })).toBeVisible()
   await expect(page.getByText('sample-model-0', { exact: true })).toBeVisible()
-  await expect(page.getByText(/筛选后 1 条/)).toBeVisible()
+  await expect(page.getByText(/筛选后 2 条/)).toBeVisible()
 })
 
 test('历史套餐不放宽额度时效、同刻冲突和 Pro 豁免', () => {
@@ -419,6 +509,7 @@ test('热力图保留零、缺测和重置，周用量按区间算', () => {
 test('组合范围、常用名单和缓存仅统计匹配账号', async ({ page }) => {
   await mount(page)
   await page.getByRole('button', { name: '账号', exact: true }).click()
+  await page.getByRole('button', { name: /^筛选/ }).click()
   await page.getByLabel('账号分组').selectOption('blue')
   await expect(page.locator('.profiles tbody tr')).toHaveCount(2)
   await expect(page.locator('.profiles tbody tr').first()).toContainText('75%')
@@ -452,7 +543,8 @@ test('跨页对比和热力图在不同宽度可用', async ({ page }) => {
   await page.getByRole('group', { name: '账号对比分页' }).getByText('下一页').click()
   await page.locator('.profiles input').first().check()
   await expect(page.locator('.compare')).toContainText('已选 · 2 个')
-  await page.locator('.cells button').nth(23).click()
+  await page.getByRole('group', { name: '账号对比分页' }).getByText('上一页').click()
+  await page.locator('.profiles tr .cells button').nth(23).click()
   await expect(page.getByRole('dialog')).toContainText('4 次')
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '周增量', exact: true }).click()
@@ -501,4 +593,68 @@ test('前台定时同步不查上游，补查只选缺测项', async ({ page }) 
       ),
     )
     .toEqual(['E'])
+})
+
+test('高频池按完整聚合参与预测，时间轴与同一行的热力图可交互', async ({ page }) => {
+  await mount(page, 10, false, true)
+  await expect(page.locator('.outlook')).toContainText('10 / 10')
+  await expect(page.locator('.outlook')).toContainText('前 5h 双窗')
+  await expect(page.getByLabel('账号分组')).toHaveCount(0)
+  await expect(page.locator('.next-reset')).toContainText('2 个周重置')
+  await page.getByLabel('预测范围').selectOption('5')
+  await expect(page.locator('.next-reset')).toContainText('2 个5H重置')
+  await page.getByLabel('预测范围').selectOption('24')
+  await page.locator('.curve').focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(page.locator('.pin')).toBeVisible()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('dialog')).toContainText('周剩余')
+  await page.keyboard.press('Escape')
+  await page.getByLabel('情景').selectOption('rhythm')
+  await expect(page.locator('.curve')).toBeVisible()
+  await page.getByLabel('情景').selectOption('normal')
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 })
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    ).toBeTruthy()
+    await page.screenshot({ path: '../.runtime/pool12-' + width + '.png', fullPage: true })
+  }
+  await page.setViewportSize({ width: 1440, height: 950 })
+  await page.getByRole('button', { name: '账号', exact: true }).click()
+  await expect(page.locator('.profiles .cells')).toHaveCount(10)
+  expect(
+    await page
+      .locator('.profiles tbody tr')
+      .evaluateAll((rows) => new Set(rows.map((r) => r.clientHeight)).size),
+  ).toBe(1)
+  await page.screenshot({ path: '../.runtime/pool12-accounts.png', fullPage: true })
+})
+test('请求分布随时段变化，重置按真实时点生效，缺口不跨重置抵销', () => {
+  const a = structuredClone(fixture[0])
+  a.week!.increases = [[t - 2000, 24, 3600000, 'plus', 600, 0]]
+  a.quota!.windows[0].reset_at_ms = t + hour * 1.5
+  a.quota!.windows[0].used_percent = 99
+  const rows = [inspect(a, t)]
+  const result = forecast(rows, t, 24, 'normal', 1)
+  expect(result.included).toBe(1)
+  expect(result.points.find((p) => p.resets.length)?.time).toBe(t + hour * 1.5)
+  expect(result.points.at(-1)!.gap).toBeCloseTo(0.005)
+  const rhythmic = forecast(rows, t, 24, 'rhythm', 1, {
+    A: { hours: [0, 0, 5, ...Array(21).fill(0)] },
+  })
+  expect(rhythmic.points.at(-1)!.gap).toBe(0)
+  expect(rhythmic.points.at(-1)!.left).toBeCloseTo(0.76)
+  expect(forecast(rows, t, 24, 'rhythm', 1).points).toHaveLength(0)
+})
+
+test('状态明细能直接转到名单并恢复范围', async ({ page }) => {
+  await mount(page, 10, false, true)
+  await page.getByRole('button', { name: /^受限 ↗/ }).click()
+  await page.getByRole('button', { name: /对比这 2 个账号/ }).click()
+  await expect(page.locator('.profiles tbody tr')).toHaveCount(2)
+  await expect(page.getByLabel('仅看已选')).toBeChecked()
+  await page.getByLabel('仅看已选').uncheck()
+  await expect(page.locator('.profiles tbody tr')).toHaveCount(10)
+  await expect(page.locator('.compare')).toContainText('其余 · 8 个')
 })

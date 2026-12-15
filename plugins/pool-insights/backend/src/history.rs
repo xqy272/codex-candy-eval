@@ -24,7 +24,11 @@ pub struct History {
     observed_7d: Option<f64>,
     pub latest: Option<Sample>,
     // End timestamp, observed increase, elapsed milliseconds and historical plan.
+    #[serde(skip)]
     increases: Vec<(i64, f64, i64, String)>,
+    // Last observation, total delta, duration, plan, intervals and exact positive pairs.
+    #[serde(rename = "increases")]
+    hourly: Vec<(i64, f64, i64, String, usize, usize)>,
     // Reset timestamp, distance from last observation, upper bound, plan, exclusion reason.
     ends: Vec<(i64, i64, Option<f64>, String, &'static str)>,
 }
@@ -154,11 +158,41 @@ fn summarize(mut samples: Vec<Sample>, end: i64, partial: bool) -> History {
     // Limit transport size independently. Preserve recent evidence in each series.
     out.ends.sort_by_key(|row| row.0);
     out.omitted_ends = out.ends.len().saturating_sub(64);
-    out.omitted_increases = out.increases.len().saturating_sub(512);
+
     out.partial |= out.omitted_ends + out.omitted_increases > 0;
     out.ends.drain(..out.omitted_ends);
-    out.increases.drain(..out.omitted_increases);
+
     out
+}
+
+// Pair before folding. Two increases in the same hour may cover different intervals.
+pub fn aggregate(week: &mut History, short: &mut History, end: i64) {
+    let positive: BTreeSet<_> = week
+        .increases
+        .iter()
+        .filter(|r| r.1 > 0.)
+        .map(|r| (r.0, r.2, r.3.clone()))
+        .collect();
+    fold(short, end, &positive);
+    fold(week, end, &BTreeSet::new());
+}
+
+fn fold(history: &mut History, end: i64, positive: &BTreeSet<(i64, i64, String)>) {
+    let mut bins = BTreeMap::new();
+    for (at, delta, duration, plan) in history.increases.drain(..) {
+        let paired = delta > 0. && positive.contains(&(at, duration, plan.clone()));
+        let key = ((at - (end - DAY)) / HOUR, plan.clone());
+        let entry = bins.entry(key).or_insert((at, 0., 0, plan, 0, 0));
+        entry.0 = at;
+        entry.1 += delta;
+        entry.2 += duration;
+        entry.4 += 1;
+        entry.5 += usize::from(paired);
+    }
+    // Guard pathological plan churn independently of request volume.
+    history.omitted_increases = bins.len().saturating_sub(512);
+    history.partial |= history.omitted_increases > 0;
+    history.hourly = bins.into_values().skip(history.omitted_increases).collect();
 }
 
 pub async fn load(host: &HostClient, id: &str, key: &str, end: i64) -> History {
@@ -321,10 +355,34 @@ mod tests {
             .collect();
         samples.extend((1..=515).map(|i| point(-i - 1, -1, 65)));
         let h = summarize(samples, END, false);
-        assert_eq!((h.omitted_ends, h.omitted_increases), (2, 2));
+        assert_eq!((h.omitted_ends, h.omitted_increases), (2, 0));
         assert!(!h.read_incomplete);
         assert_eq!(h.ends.last().unwrap().2, Some(35.));
         assert_eq!(h.increases.last().unwrap().0, END - 120000);
+    }
+
+    #[test]
+    fn busy_accounts_keep_every_interval_and_only_exact_pairs() {
+        let samples: Vec<_> = (0..720)
+            .map(|i| point(-720 + i, 100, (i / 10) as u8))
+            .collect();
+        let mut week = summarize(samples.clone(), END, false);
+        let mut short = summarize(samples, END, false);
+        short.increases[9].2 -= 1;
+        aggregate(&mut week, &mut short, END);
+        assert_eq!(week.hourly.len(), 12);
+        assert_eq!(week.hourly.iter().map(|r| r.1).sum::<f64>(), 71.);
+        assert_eq!(week.hourly.iter().map(|r| r.2).sum::<i64>(), 719 * 60000);
+        assert_eq!(week.hourly.iter().map(|r| r.4).sum::<usize>(), 719);
+        assert_eq!(short.hourly.iter().map(|r| r.5).sum::<usize>(), 70);
+        assert!(!week.partial);
+        assert_eq!(
+            serde_json::to_value(&week).unwrap()["increases"]
+                .as_array()
+                .unwrap()
+                .len(),
+            12
+        );
     }
 
     #[test]

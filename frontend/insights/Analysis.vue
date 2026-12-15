@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import Paged from './Paged.vue'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { num, time, label, windows, planName, hour, type Account } from './metrics'
-import type { Usage, Counts } from './data'
+import { post, type Usage, type Counts } from './data'
 const props = defineProps<{
   accounts: Account[]
   usage?: Usage
   keys: { id: string; name: string }[]
   error: string
   narrowed: boolean
+  clientKey: string
 }>()
 const emit = defineEmits<{ show: [ids: string[], title: string]; retry: [] }>()
 const by = ref<'model' | 'key' | 'transport' | 'size' | 'plan'>('model')
@@ -115,33 +116,90 @@ const hours = computed(() =>
 )
 const peak = computed(() => Math.max(1, ...hours.value.map((v) => v ?? 0)))
 const size = ref(10000)
-const anomalies = computed(() => props.usage?.anomalies.filter((v) => v.input >= size.value) ?? [])
+const offset = ref(0)
+const list = ref<Pick<Usage, 'anomalies' | 'anomalyCount' | 'partial'>>()
+const pending = ref(false),
+  failed = ref(false)
+const selection = computed(() =>
+  JSON.stringify([
+    props.clientKey,
+    props.usage?.end,
+    size.value,
+    props.narrowed ? props.accounts.map((a) => a.row.id) : null,
+  ]),
+)
+const retry = ref(0)
+watch(selection, () => (offset.value = 0))
+watch(
+  [selection, offset, retry, () => props.usage?.anomalyCount],
+  async (_, __, invalidate) => {
+    let stale = false
+    invalidate(() => (stale = true))
+    list.value = undefined
+    failed.value = false
+    pending.value = false
+    const u = props.usage
+    if (!u) return
+    if (!offset.value && ((!props.narrowed && size.value === 10000) || u.anomalyCount <= 100)) {
+      const rows = u.anomalies.filter((a) => a.input >= size.value)
+      list.value = {
+        anomalies: rows,
+        anomalyCount: u.anomalyCount <= 100 ? rows.length : u.anomalyCount,
+        partial: u.partial,
+      }
+      return
+    }
+    pending.value = true
+    try {
+      const data = await post<Pick<Usage, 'anomalies' | 'anomalyCount' | 'partial'>>('usage', {
+        clientKeyId: props.clientKey || null,
+        end: u.end,
+        anomalies: {
+          minimum: size.value,
+          offset: offset.value,
+          ids: props.narrowed ? props.accounts.map((a) => a.row.id) : null,
+        },
+      })
+      if (!stale) list.value = data
+    } catch {
+      if (!stale) failed.value = true
+    } finally {
+      if (!stale) pending.value = false
+    }
+  },
+  { immediate: true },
+)
 </script>
 <template>
   <section>
     <h2>已结束窗口 <small>近 7 天</small></h2>
-    <p>
-      按可用周期等权平均。假设周期内用量不回退，最后观测后仍可能消耗。距重置越久，下界越保守。提前变化和异常周期单列。
-    </p>
-    <small v-if="historyStats.merged || historyStats.omitted || historyStats.incomplete">
-      当前账号范围 · 合并重置偏移 {{ historyStats.merged }} 次 · 省略较早周期
-      {{ historyStats.omitted }} 个 · 读取不完整 {{ historyStats.incomplete }} 个窗口
-    </small>
-    <p v-if="!cycles.length" class="empty">暂无周期证据</p>
+    <details>
+      <summary>周期统计口径与数据质量</summary>
+      <p>
+        按可用周期等权平均。假设周期内用量不回退，最后观测后仍可能消耗。距重置越久，下界越保守。提前变化和异常周期单列。
+      </p>
+      <small v-if="historyStats.merged || historyStats.omitted || historyStats.incomplete">
+        当前账号范围 · 合并重置偏移 {{ historyStats.merged }} 次 · 省略较早周期
+        {{ historyStats.omitted }} 个 · 读取不完整 {{ historyStats.incomplete }} 个窗口
+      </small>
+    </details>
+    <p v-if="!cycles.length">暂无周期证据</p>
     <details class="cycle" v-for="c in cycles" :key="c.name">
       <summary>
-        <b>{{ c.name }}</b
-        ><span
-          >平均已用 <b>{{ c.eligible ? '≥ ' + c.util : '无可用周期' }}</b></span
+        <b>{{ c.name }}</b>
+        <span :class="{ warn: c.eligible * 2 < c.items.length }"
+          >有效周期 <b>{{ c.eligible }} / {{ c.items.length }}</b></span
         >
-        <span
-          >可用周期 <b>{{ c.eligible }} / {{ c.items.length }}</b></span
+        <span v-if="c.eligible * 2 >= c.items.length"
+          >样本平均已用 <b>≥ {{ c.util }}</b></span
         >
-        <span
-          >异常 <b>{{ c.items.length - c.eligible }}</b></span
-        >
+        <b v-else class="warn">有效不足一半</b>
+        <span>异常 {{ c.items.length - c.eligible }}</span>
       </summary>
       <div class="cycle-breakdown">
+        <span v-if="c.eligible && c.eligible * 2 < c.items.length"
+          >仅 {{ c.eligible }} 个有效周期平均已用 ≥ {{ c.util }}，不代表整组</span
+        >
         <span v-for="[reason, n] in c.breakdown" :key="reason">{{ reason }} · {{ n }}</span>
         <small v-if="c.incomplete">其中 {{ c.incomplete }} 个周期仅读取到部分历史</small>
       </div>
@@ -264,39 +322,50 @@ const anomalies = computed(() => props.usage?.anomalies.filter((v) => v.input >=
   <section v-if="usage">
     <div class="line">
       <h2>
-        长输入低命中 <small>命中率 &lt; 50% · 筛选后 {{ anomalies.length }} 条</small>
+        长输入低命中 <small>命中率 &lt; 50% · 筛选后 {{ list?.anomalyCount ?? '—' }} 条</small>
       </h2>
       <select v-model="size" aria-label="异常输入规模">
         <option :value="10000">≥ 10k</option>
         <option :value="100000">≥ 100k</option>
       </select>
     </div>
-    <small
-      >筛选前共扫描到 {{ usage.anomalyCount }} 条 ≥ 10k 的低命中请求。<template
-        v-if="usage.anomalyCount > 100"
-        >仅在前 100 条中筛选。</template
-      >429 无法定位具体受限窗口。</small
-    >
-    <Paged :items="anomalies" :key="size" label="低命中请求" v-slot="{ rows }">
-      <div class="record headings">
-        <span>时间</span><span>业务 Key</span><span>实际模型</span><span>客户端传输</span
-        ><span>缓存 / 输入</span><span>命中率</span>
-      </div>
-      <button
-        class="record"
-        v-for="(v, i) in rows"
-        :key="i"
-        @click="emit('show', v.account ? [v.account] : [], '请求记录 · 无法关联换号')"
-      >
-        <span>{{ time(v.time) }}</span
-        ><span>{{ keyName(v.key) }}</span
-        ><b>{{ v.model }}</b
-        ><span>{{ v.transport }} {{ v.recovered ? '恢复标记' : '' }}</span>
-        <span>{{ num(v.cached) }} / {{ num(v.input) }}</span>
-        <b :class="{ warn: !v.cached }"
-          >{{ v.cached ? num((v.cached / v.input) * 100) + '%' : '零命中' }} ↗</b
+    <p v-if="pending">正在筛选全部低命中记录…</p>
+    <button v-else-if="failed" @click="retry++">明细读取失败 · 重试</button>
+    <template v-else-if="list">
+      <p v-if="list.partial" class="warn">仅展示已扫描的部分记录</p>
+      <div class="line" v-if="list.anomalyCount > 100 || offset">
+        <small
+          >当前批次 {{ offset + 1 }}–{{ offset + list.anomalies.length }} /
+          {{ list.anomalyCount }}</small
         >
-      </button>
-    </Paged>
+        <div class="controls">
+          <button :disabled="!offset" @click="offset -= 100">上 100 条</button>
+          <button :disabled="offset + 100 >= list.anomalyCount" @click="offset += 100">
+            下 100 条
+          </button>
+        </div>
+      </div>
+      <Paged :items="list.anomalies" :key="selection + offset" label="低命中请求" v-slot="{ rows }">
+        <div class="record headings">
+          <span>时间</span><span>业务 Key</span><span>实际模型</span><span>客户端传输</span
+          ><span>缓存 / 输入</span><span>命中率</span>
+        </div>
+        <button
+          class="record"
+          v-for="(v, i) in rows"
+          :key="i"
+          @click="emit('show', v.account ? [v.account] : [], '请求记录 · 无法关联换号')"
+        >
+          <span>{{ time(v.time) }}</span
+          ><span>{{ keyName(v.key) }}</span
+          ><b>{{ v.model }}</b
+          ><span>{{ v.transport }} {{ v.recovered ? '恢复标记' : '' }}</span>
+          <span>{{ num(v.cached) }} / {{ num(v.input) }}</span>
+          <b :class="{ warn: !v.cached }"
+            >{{ v.cached ? num((v.cached / v.input) * 100) + '%' : '零命中' }} ↗</b
+          >
+        </button>
+      </Paged></template
+    >
   </section>
 </template>

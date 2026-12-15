@@ -35,6 +35,7 @@ const {
   refresh,
   bindings,
 } = usePool()
+const expanded = ref(false)
 const tab = ref('总览'),
   mode = ref('normal'),
   horizon = ref(24),
@@ -172,6 +173,12 @@ async function show(list: string[], heading: string) {
   release = trackDialogViewport()
   drawer.value?.showModal()
 }
+function inspectSelection() {
+  pick(detail.value.map((a) => a.row.id))
+  only.value = true
+  drawer.value?.close()
+  tab.value = '账号'
+}
 function queryOne(id: string) {
   drawer.value?.close()
   void refresh([id])
@@ -193,8 +200,12 @@ function reason(a: Account) {
         .map((k) => label[k] + ' 受限')
         .join('、') || a.state
 }
-watch([tab, status, end, activity], () => {
-  if ((tab.value !== '总览' || activity.value !== 'all') && !status.value) void loadUsage()
+watch([tab, status, end, activity, mode], () => {
+  if (
+    (tab.value !== '总览' || activity.value !== 'all' || mode.value === 'rhythm') &&
+    !status.value
+  )
+    void loadUsage()
 })
 const unclassified = computed(() => active.value.filter((a) => !a.classified).length)
 const inferred = computed(
@@ -275,7 +286,7 @@ function exportSummary() {
 </script>
 <template>
   <main>
-    <header class="line">
+    <header class="line appbar">
       <h1>{{ tab === '总览' ? '容量概览' : tab === '分析' ? '窗口与缓存' : '账号画像' }}</h1>
       <nav>
         <button
@@ -288,7 +299,7 @@ function exportSummary() {
         </button>
       </nav>
     </header>
-    <div class="line controls">
+    <div class="line controls toolbar">
       <div>
         <select aria-label="账号范围" v-model="key" :disabled="busy" @change="changeKey">
           <option value="">全部 OpenAI 账号</option>
@@ -296,32 +307,10 @@ function exportSummary() {
             {{ v.name }} · {{ v.id.slice(-6) }}
           </option>
         </select>
-        <select
-          v-if="plans.length > 1 || selected !== '*'"
-          @change="pick([])"
-          v-model="selected"
-          aria-label="套餐"
-          :disabled="busy || !!status"
-        >
-          <option value="*">全部套餐</option>
-          <option v-if="selected !== '*' && !plans.includes(selected)" :value="selected">
-            {{ planName(selected) }} · 暂无
-          </option>
-          <option v-for="p in plans" :key="p" :value="p">{{ planName(p) }}</option>
-        </select>
-        <select aria-label="账号分组" v-model="group" @change="pick([])" :disabled="busy">
-          <option value="">全部分组</option>
-          <option value="-">未分组</option>
-          <option v-if="group && group !== '-' && !groupIds.includes(group)" :value="group">
-            分组已不可见
-          </option>
-          <option v-for="id in groupIds" :key="id" :value="id">{{ id }}</option>
-        </select>
-        <select aria-label="请求活跃度" v-model="activity" @change="pick([])" :disabled="busy">
-          <option value="all">全部活跃度</option>
-          <option value="active">24h 有请求</option>
-          <option value="idle">24h 无请求</option>
-        </select>
+
+        <button :aria-expanded="expanded" @click="expanded = !expanded">
+          筛选{{ narrowed ? ' · 已启用' : '' }} {{ expanded ? '⌃' : '⌄' }}
+        </button>
         <label v-if="picked.length"
           ><input type="checkbox" v-model="only" :disabled="busy" />仅看已选 ({{
             picked.length
@@ -331,7 +320,6 @@ function exportSummary() {
           清除筛选
         </button>
       </div>
-      <Views :current="currentView" :disabled="busy || !!status" @apply="apply" />
       <div>
         <button @click="load()" :disabled="busy">重新读取</button
         ><button
@@ -349,15 +337,59 @@ function exportSummary() {
         </button>
       </div>
     </div>
-    <small role="status"
-      >截止 {{ time(end) }} · {{ rows.filter((a) => a.week && a.short).length }} /
-      {{ rows.length }} 号读过历史 · {{ key ? '当前 Key 可接触的共享额度' : '全部账号' }} · 前台约 3
-      分钟更新宿主数据 · 补查和查询额度会请求上游 {{ status }}</small
-    >
-    <small v-if="key"
-      >Key 显式绑定 · {{ bindings?.join('、') || (bindings ? '无显式分组' : '未能读取') }} ·
-      访问范围以 CPR 校验为准</small
-    >
+
+    <div v-show="expanded" class="controls more-filters">
+      <select
+        v-if="plans.length > 1 || selected !== '*'"
+        @change="pick([])"
+        v-model="selected"
+        aria-label="套餐"
+        :disabled="busy || !!status"
+      >
+        <option value="*">全部套餐</option>
+        <option v-if="selected !== '*' && !plans.includes(selected)" :value="selected">
+          {{ planName(selected) }} · 暂无
+        </option>
+        <option v-for="p in plans" :key="p" :value="p">{{ planName(p) }}</option>
+      </select>
+      <select
+        v-if="groupIds.length || group"
+        aria-label="账号分组"
+        v-model="group"
+        @change="pick([])"
+        :disabled="busy"
+      >
+        <option value="">全部分组</option>
+        <option value="-">未分组</option>
+        <option v-if="group && group !== '-' && !groupIds.includes(group)" :value="group">
+          分组已不可见
+        </option>
+        <option v-for="id in groupIds" :key="id" :value="id">{{ id }}</option>
+      </select>
+      <select aria-label="请求活跃度" v-model="activity" @change="pick([])" :disabled="busy">
+        <option value="all">全部活跃度</option>
+        <option value="active">24h 有请求</option>
+        <option value="idle">24h 无请求</option>
+      </select>
+
+      <Views :current="currentView" :disabled="busy || !!status" @apply="apply" />
+      <small v-if="key"
+        >Key 显式绑定 · {{ bindings?.join('、') || (bindings ? '无显式分组' : '未能读取') }} ·
+        访问范围以 CPR 校验为准</small
+      >
+    </div>
+    <div class="line context">
+      <small role="status"
+        >{{ time(end) }} · {{ rows.filter((a) => a.week && a.short).length }} /
+        {{ rows.length }} 号读过历史 · {{ status || (key ? 'Key 共享额度' : '全部账号') }}</small
+      >
+      <small v-if="narrowed"
+        >当前 {{ filtered.length }} 个 · {{ selected === '*' ? '全部套餐' : planName(selected) }}
+        {{ group === '-' ? '未分组' : group }}
+        {{ activity === 'active' ? '24h 有请求' : activity === 'idle' ? '24h 无请求' : '' }}</small
+      >
+      <small class="sync-note">自动读取 CPR · 补查和查询会请求上游</small>
+    </div>
     <p v-if="only && shown.length < picked.length && !status">
       已选 {{ picked.length }} 个，当前匹配 {{ shown.length }} 个，仅分析仍在范围内的账号。
     </p>
@@ -382,11 +414,53 @@ function exportSummary() {
       部分数据为旧快照或历史不完整，详情可查。
     </p>
     <template v-if="tab === '总览'">
-      <div class="summary">
-        <button v-for="c in counts" :key="c.state" @click="show(c.ids, c.state)">
-          <span>{{ c.state }} ↗</span><strong>{{ c.ids.length }}</strong>
-        </button>
+      <div class="line summary-row">
+        <div class="summary">
+          <button v-for="c in counts" :key="c.state" @click="show(c.ids, c.state)">
+            <span>{{ c.state }} ↗</span><strong>{{ c.ids.length }}</strong>
+          </button>
+        </div>
+        <small v-if="inferred || unclassified"
+          >历史套餐 {{ inferred }} 个 · 套餐未知 {{ unclassified }} 个 ·
+          仅判断已知额度。准入、并发与路由由 CPR 决定。</small
+        >
+        <div class="line">
+          <h2 class="visually-hidden">容量与需求</h2>
+          <div class="controls">
+            <select v-model="mode" aria-label="情景">
+              <option value="normal">常态</option>
+              <option value="rhythm">按请求分布</option>
+              <option value="observed">按观测速率</option>
+              <option value="busy">忙时模拟</option>
+              <option value="custom">自定义</option></select
+            ><select v-model="horizon" aria-label="预测范围">
+              <option v-for="n in [5, 24, 168]" :key="n" :value="n">
+                {{ n === 168 ? '7 天' : n + ' 小时' }}
+              </option>
+            </select>
+          </div>
+        </div>
       </div>
+      <p v-if="mode === 'rhythm' && !usage">
+        {{ usageError || '正在读取过去一天的请求分布…'
+        }}<button v-if="usageError" @click="loadUsage">重试</button>
+      </p>
+      <p v-if="mode === 'observed'">
+        按各账号近 24h 内至少 1
+        小时的有效观测速率外推周额度。未观测时段可能较空闲，结果可能高估消耗。
+      </p>
+      <p class="empty" v-if="!groups.length">{{ status || '范围内暂无启用账号' }}</p>
+      <Capacity
+        v-for="g in groups"
+        :key="g.plan"
+        :plan="g.plan"
+        :rows="g.rows"
+        :usage="usage"
+        :end="end"
+        :mode="mode"
+        :horizon="horizon"
+        @show="show"
+      />
       <div v-if="soon.length || blocked.length" class="signals controls">
         <button
           v-if="soon.length"
@@ -411,40 +485,6 @@ function exportSummary() {
           {{ blocked.length }} 个账号周窗有余量，5H 已受限 ↗
         </button>
       </div>
-      <small
-        >历史套餐 {{ inferred }} 个 · 套餐未知 {{ unclassified }} 个 ·
-        仅判断已知额度。准入、并发与路由由 CPR 决定。</small
-      >
-      <div class="line">
-        <h2>容量与需求</h2>
-        <div class="controls">
-          <select v-model="mode" aria-label="情景">
-            <option value="normal">常态</option>
-            <option value="observed">按观测速率</option>
-            <option value="busy">忙时模拟</option>
-            <option value="custom">自定义</option></select
-          ><select v-model="horizon" aria-label="预测范围">
-            <option v-for="n in [5, 24, 168]" :key="n" :value="n">
-              {{ n === 168 ? '7 天' : n + ' 小时' }}
-            </option>
-          </select>
-        </div>
-      </div>
-      <p v-if="mode === 'observed'">
-        按各账号近 24h 内至少 1
-        小时的有效观测速率外推周额度。未观测时段可能较空闲，结果可能高估消耗。
-      </p>
-      <p class="empty" v-if="!groups.length">{{ status || '范围内暂无启用账号' }}</p>
-      <Capacity
-        v-for="g in groups"
-        :key="g.plan"
-        :plan="g.plan"
-        :rows="g.rows"
-        :end="end"
-        :mode="mode"
-        :horizon="horizon"
-        @show="show"
-      />
       <section>
         <div class="line">
           <h2>
@@ -486,6 +526,7 @@ function exportSummary() {
       v-else-if="tab === '分析'"
       :accounts="filtered"
       :narrowed="narrowed"
+      :client-key="key"
       :keys="keys"
       :usage="scopedUsage"
       :error="error || usageError"
@@ -495,6 +536,7 @@ function exportSummary() {
     <Accounts
       v-else
       :items="shown"
+      :key="key + selected + group + activity + only"
       :selected="picked"
       :usage="usage"
       :end="end"
@@ -517,6 +559,9 @@ function exportSummary() {
         @focus="($event.target as HTMLTextAreaElement).select()"
       ></textarea>
       <p v-else-if="!detail.length">暂无可展示的贡献账号</p>
+      <button v-if="detail.length" class="link" @click="inspectSelection">
+        {{ detail.length === 1 ? '在账号页查看' : '对比这 ' + detail.length + ' 个账号' }} →
+      </button>
       <article v-for="a in detail.slice(0, limit)" :key="a.row.id">
         <h3>{{ lookup.get(a.row.id)?.name }} · {{ reason(a) }}</h3>
         <small
@@ -538,6 +583,25 @@ function exportSummary() {
           >分组 {{ a.row.groups?.join('、') || '无' }} · 认证状态
           {{ a.row.profile?.state || '未知' }}</small
         >
+        <div v-if="usage && lookup.get(a.row.id)" class="profile-usage">
+          <div>
+            近 24h 请求 <b>{{ lookup.get(a.row.id)?.requests ?? '未知' }}</b>
+          </div>
+          <div>
+            最近请求 <b>{{ time(lookup.get(a.row.id)?.last) }}</b>
+          </div>
+          <div>
+            周增量 · 近 7 天 <b>{{ lookup.get(a.row.id)?.seven ?? '—' }} 个百分点</b>
+          </div>
+          <div>
+            周利用率 · {{ lookup.get(a.row.id)?.cycles }} 个有效周期
+            <b>{{
+              lookup.get(a.row.id)?.utilization != null
+                ? '≥ ' + num(lookup.get(a.row.id)!.utilization!) + '%'
+                : '—'
+            }}</b>
+          </div>
+        </div>
         <small v-if="usage"
           >近 24h 请求来自
           {{
@@ -567,7 +631,7 @@ function exportSummary() {
               · 合并重置偏移 {{ a[k].history?.mergedResets }} 次</template
             >
             <template v-if="a[k].history?.omittedIncreases">
-              · 省略较早增量 {{ a[k].history?.omittedIncreases }} 段</template
+              · 省略较早小时分组 {{ a[k].history?.omittedIncreases }} 段</template
             >
             <template v-if="a[k].history?.omittedEnds">
               · 省略较早周期 {{ a[k].history?.omittedEnds }} 个</template

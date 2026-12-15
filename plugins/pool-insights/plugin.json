@@ -3,8 +3,8 @@
   "name": "codex-pool-insights",
   "publisher": "cloudops",
   "displayName": "账号池分析",
-  "version": "1.4.11",
-  "description": "账号消耗热力图、分组对比、额度预测与缓存分析",
+  "version": "1.4.12",
+  "description": "额度时间轴、账号对比与缓存分析",
   "license": "MIT",
   "engines": {
     "codex-proxy-rs": "=3.65.0"

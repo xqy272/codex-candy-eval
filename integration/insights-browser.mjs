@@ -57,10 +57,11 @@ try {
     await frame.getByLabel('账号范围').selectOption(state.poolSourceId)
     await frame.getByRole('status').filter({ hasText: '3 / 3' }).waitFor()
     await frame.getByLabel('情景').selectOption('custom')
+    if (!legacy) await frame.getByRole('button', { name: /^筛选/ }).click()
     await frame.getByLabel('套餐').selectOption('plus')
     await frame.getByRole('spinbutton').first().fill('2.4')
     await frame
-      .getByText(/首个缺口时段/)
+      .getByText(/首个缺口时段|出现缺口/)
       .first()
       .waitFor()
     await page.waitForTimeout(550)
@@ -103,6 +104,7 @@ try {
     await page.reload()
     await frame.getByRole('status').filter({ hasText: '8 / 8' }).waitFor()
     if (!legacy) {
+      await frame.getByRole('button', { name: /^筛选/ }).click()
       await frame.getByLabel('常用范围').selectOption({ label: 'Fixture' })
       await frame
         .getByText(/仅看已选/)

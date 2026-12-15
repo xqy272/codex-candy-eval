@@ -31,7 +31,7 @@ export type History = {
   gaps: number
   rollbacks: number
   latest?: { plan_type: string; observed_at_ms: number } | null
-  increases: [number, number, number, string][]
+  increases: [number, number, number, string, number?, number?][]
   ends: [number, number, number | null, string, string][]
 }
 type Raw = {
@@ -202,6 +202,7 @@ export function summarize(rows: Account[], k: Period, end: number) {
   const shares = known.reduce((s, a) => s + a[k].left! / 100, 0)
   const frozen = known.reduce((s, a) => s + (a.state === '受限' ? a[k].left! / 100 : 0), 0)
   const bins = Array.from({ length: 24 }, () => ({ points: 0, ids: new Set<string>() }))
+  let sparse = 0
   let samples = 0,
     total = 0
   const covered = new Set<string>()
@@ -214,16 +215,17 @@ export function summarize(rows: Account[], k: Period, end: number) {
     }
     let count = 0,
       elapsed = 0
-    for (const [t, delta, duration, plan] of history.increases) {
+    for (const [t, delta, duration, plan, segments = 1] of history.increases) {
       if (plan !== a.plan || t - duration < end - 24 * hour || t >= end) continue
       const bin = bins[24 + Math.floor((t - end) / hour)]
       bin.points += delta
       bin.ids.add(a.row.id)
       total += delta
-      count++
+      count += segments
       elapsed += duration
     }
     if (count) samples++
+    if (count && elapsed < 12 * hour) sparse++
     const reason = !a.classified
       ? '套餐不明'
       : a[k].left === null
@@ -236,9 +238,7 @@ export function summarize(rows: Account[], k: Period, end: number) {
               ? '增量截断'
               : count < 3
                 ? '不足 3 段'
-                : elapsed < 12 * hour
-                  ? '覆盖不足 12 小时'
-                  : ''
+                : ''
     if (reason) exclusions.set(a.row.id, reason)
     else covered.add(a.row.id)
   }
@@ -246,6 +246,7 @@ export function summarize(rows: Account[], k: Period, end: number) {
   const unknown = enabled.filter((a) => a[k].applies == null).length
   const reliable = covered.size > 0 && covered.size === enabled.length
   return {
+    sparse,
     covered,
     exclusions,
     average: known.length ? (shares * 100) / known.length : null,
@@ -284,6 +285,7 @@ export function forecast(
   horizon: number,
   mode: string,
   custom: number,
+  requests?: Record<string, { hours: number[] }>,
 ) {
   const enabled = rows.filter((a) => a.row.enabled)
   const eligible = summarize(enabled, 'week', end)
@@ -323,20 +325,22 @@ export function forecast(
         ? w.busy
         : w.normal
   const short = mode === 'busy' ? s.busy : s.normal
-  const paired = cohort
-    .filter((a) => a.row.enabled && a.short.applies === true)
-    .every((a) => {
-      const set = new Set(
-        a.week.history?.increases
-          .filter((v) => v[1] > 0 && v[3] === a.plan)
-          .map((v) => v[0] + ':' + v[2]),
-      )
-      return (
-        (a.short.history?.increases.filter(
-          (v) => v[1] > 0 && v[3] === a.plan && set.has(v[0] + ':' + v[2]),
-        ).length ?? 0) >= 3
-      )
-    })
+  const paired = cohort.every(
+    (a) =>
+      (a.short.history?.increases ?? []).reduce(
+        (count, d) => count + (d[3] === a.plan ? (d[5] ?? 0) : 0),
+        0,
+      ) >= 3,
+  )
+  const hourlyRequests = Array<number>(24).fill(0)
+  if (requests)
+    for (const a of cohort) {
+      requests[a.row.id]?.hours.forEach((n, i) => {
+        hourlyRequests[i] += n
+      })
+    }
+  const requestCount = hourlyRequests.reduce((n, v) => n + v, 0)
+  const rhythmic = mode === 'rhythm'
   const dual = !!(
     !recent &&
     horizon <= 24 &&
@@ -357,40 +361,102 @@ export function forecast(
       wr: a.week.reset!,
       sr: a.short.reset!,
       id: a.row.id,
-      unknown: a.anonymous,
     }))
     .sort((a, b) => a.wr - b.wr)
-  const points = [] as { time: number; left: number; gap: number; ids: string[] }[]
-  if (!Number.isFinite(weekly) || !weekly || weekly < 0 || !pool.length || !rows[0]?.plan)
-    return { points, dual, ...coverage }
+  const points = [] as {
+    time: number
+    left: number
+    short: number
+    gap: number
+    ids: string[]
+    resets: string[]
+    shortResets: string[]
+    before: number
+    beforeShort: number
+    gapAt: number | null
+  }[]
+  const report = { points, dual, ...coverage, sparse: w.sparse, requestCount, weekly }
+  if (
+    !Number.isFinite(weekly) ||
+    !weekly ||
+    weekly < 0 ||
+    !pool.length ||
+    !rows[0]?.plan ||
+    (rhythmic && !requestCount)
+  )
+    return report
   let gap = 0
   const steps = horizon === 5 ? 20 : horizon === 24 ? 24 : 28
-  const dt = horizon / steps
-  for (let i = 0; i <= steps; i++) {
-    const t = end + hour * i * dt
-    let demand = i ? weekly * dt : 0
-    const ids = []
+  const step = (hour * horizon) / steps
+  // Keep exact reset times in a normal pool. In a large pool round late, never early.
+  const events = new Set(Array.from({ length: steps + 1 }, (_, i) => end + i * step))
+  if (rhythmic && horizon === 168) for (let h = 1; h < horizon; h++) events.add(end + h * hour)
+  for (const a of pool) {
+    for (const t of dual && a.sr <= end + 5 * hour ? [a.wr, a.sr] : [a.wr]) {
+      if (t > end && t <= end + horizon * hour)
+        events.add(pool.length > 256 ? end + (Math.ceil((t - end) / (step / 4)) * step) / 4 : t)
+    }
+  }
+  let prev = end
+  for (const t of [...events].sort((a, b) => a - b)) {
+    let demand = 0
+    for (let cursor = prev; cursor < t; ) {
+      const i = Math.floor((cursor - end) / hour)
+      const next = Math.min(t, end + (i + 1) * hour)
+      demand +=
+        ((weekly * (next - cursor)) / hour) *
+        (rhythmic ? (hourlyRequests[i % 24] * 24) / requestCount : 1)
+      cursor = next
+    }
+    const due = demand
+    const ids: string[] = [],
+      resets: string[] = [],
+      shortResets: string[] = []
+    let left = 0,
+      available = 0,
+      before = 0,
+      beforeShort = 0
     for (const a of pool) {
-      if (a.unknown) continue
-      if (!i && a.week) ids.push(a.id)
-      const take = Math.max(0, Math.min(demand, a.week, dual ? a.short / ratio : Infinity))
+      const take = Math.max(
+        0,
+        Math.min(demand, a.week, dual && prev < end + 5 * hour ? a.short / ratio : Infinity),
+      )
       a.week -= take
-      a.short -= take * ratio
+      if (dual && prev < end + 5 * hour) a.short -= take * ratio
       demand -= take
-      if (take > 0) ids.push(a.id)
-      if (a.wr <= t) {
+      if (take > 0 || (!due && a.week)) ids.push(a.id)
+      before += a.week
+      beforeShort += a.short
+      const wr = a.wr <= t,
+        sr = dual && a.sr <= t && t <= end + 5 * hour
+      if (wr) resets.push(a.id)
+      if (sr) shortResets.push(a.id)
+      if (wr) {
         a.week = 1
         a.wr = Infinity
-        ids.push(a.id)
       }
-      if (dual && a.sr <= t) {
+      if (sr) {
         a.short = 1
         a.sr = Infinity
-        ids.push(a.id)
       }
+      left += a.week
+      available += a.short
     }
+    const gapAt = demand > 1e-8 ? prev + (t - prev) * (1 - demand / due) : null
     gap += demand
-    points.push({ time: t, left: pool.reduce((n, a) => n + (a.unknown ? 0 : a.week), 0), gap, ids })
+    points.push({
+      time: t,
+      left,
+      short: available,
+      gap,
+      ids,
+      resets,
+      shortResets,
+      before,
+      beforeShort,
+      gapAt,
+    })
+    prev = t
   }
-  return { points, dual, ...coverage }
+  return report
 }

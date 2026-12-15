@@ -1,4 +1,4 @@
-"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.10."""
+"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.11."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 import hashlib
@@ -14,7 +14,7 @@ state = json.loads(state_path.read_text())
 plugin = "cloudops.codex-pool-insights"
 prefix = "/api/admin/plugins/"
 target = "x86_64-unknown-linux-gnu"
-old = ROOT / f"dist/{plugin}-1.4.10-{target}.tar.gz"
+old = ROOT / f"dist/{plugin}-1.4.11-{target}.tar.gz"
 version = json.loads((ROOT / "plugins/pool-insights/plugin.json").read_text())["version"]
 archive = ROOT / f"dist/{plugin}-{version}-{target}.tar.gz"
 payload = archive.read_bytes()
@@ -44,6 +44,15 @@ if not any(i["artifactSha256"] == hashlib.sha256(old.read_bytes()).hexdigest() f
     client.install(old)
 source = client.extension()["target"]
 assert source["artifactSha256"] == hashlib.sha256(old.read_bytes()).hexdigest()
+scope = {"clientKeyId": state["poolSourceId"]}
+code, snapshot = client.route("api/snapshot", scope)
+assert code == 200 and len(snapshot["rows"]) == 3
+code, initial = client.route("api/views", {})
+assert code == 200 and initial["items"] == []
+filters = {"items": [{"name": "Fixture", "key": scope["clientKeyId"], "plan": "*", "activity": "active",
+                       "group": snapshot["bindings"][0], "ids": [snapshot["rows"][0]["id"]]}], "version": None}
+code, result = client.route("api/views", filters)
+assert code == 200 and result["items"] == filters["items"]
 with HTTPServer(("127.0.0.1", 0), Fixture) as server:
     Thread(target=server.serve_forever, daemon=True).start()
     location = {"kind": "url", "url": f"http://127.0.0.1:{server.server_port}/pool.tar.gz"}
@@ -74,12 +83,14 @@ code, usage = client.route("api/usage", scope)
 assert code == 200 and len(usage["activity"]) == 3
 assert sum(sum(a["hours"]) for a in usage["activity"].values()) == 3
 assert all(a["succeeded"] == 1 for a in usage["activity"].values())
-code, initial = client.route("api/views", {})
-assert code == 200 and initial["items"] == []
-filters = {"items": [{"name": "Fixture", "key": scope["clientKeyId"], "plan": "*", "activity": "active",
-                       "group": snapshot["bindings"][0], "ids": [snapshot["rows"][0]["id"]]}], "version": None}
-code, result = client.route("api/views", filters)
-assert code == 200 and result["items"] == filters["items"]
+code, anomalies = client.route("api/usage", {**scope, "end": usage["end"],
+    "anomalies": {"minimum": 100000, "offset": 0, "ids": [r["id"] for r in snapshot["rows"]]}})
+assert code == 200 and anomalies["anomalyCount"] == len(anomalies["anomalies"]) == 1
+outside = state["accounts"][0]["account_id"]
+assert client.route("api/usage", {**scope, "anomalies": {"minimum": 10000, "offset": 0, "ids": [outside]}})[0] == 409
+code, history = client.route("api/history", {**scope, "end": snapshot["end"], "ids": [r["id"] for r in snapshot["rows"]]})
+assert code == 200 and all(len(v) == 6 for r in history["rows"] for v in r["week"]["increases"])
+assert any(r["week"]["increases"] for r in history["rows"])
 assert client.route("api/views", filters)[0] == 409
 assert client.route("api/views", {})[1] == result
 assert ledger() == before

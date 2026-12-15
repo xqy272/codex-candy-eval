@@ -53,6 +53,14 @@ struct Activity {
     hours: [u64; 24],
 }
 
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    minimum: u64,
+    offset: u64,
+    ids: Option<HashSet<String>>,
+}
+
 #[derive(Default)]
 struct Scan {
     ids: HashSet<String>,
@@ -61,6 +69,7 @@ struct Scan {
     activity: BTreeMap<String, Activity>,
     groups: BTreeMap<(String, String, String, String, u8), Counts>,
     hours: BTreeMap<i64, Counts>,
+    page: Page,
     anomalies: Vec<Value>,
     anomaly_count: u64,
 }
@@ -109,11 +118,16 @@ impl Scan {
         self.total.add(&r);
         if r.usage_counted
             && let (Some(i), Some(c)) = (d.tokens.input_tokens, d.tokens.cached_input_tokens)
-            && i.0 >= 10000
+            && i.0 >= self.page.minimum.max(10000)
+            && self
+                .page
+                .ids
+                .as_ref()
+                .is_none_or(|ids| ids.contains(&account))
             && u128::from(c.0) * 2 < u128::from(i.0)
         {
             self.anomaly_count += 1;
-            if self.anomalies.len() < 100 {
+            if self.anomaly_count > self.page.offset && self.anomalies.len() < 100 {
                 self.anomalies.push(json!({"time":d.started_at_ms,"key":d.client_key_ref,"model":model,"account":account,
                 "transport":d.client_transport,"input":i.0,"cached":c.0,"recovered":r.recovered}));
             }
@@ -149,7 +163,17 @@ pub async fn analyze(
     key: Option<String>,
     allowed: HashSet<String>,
     end: i64,
+    page: Option<Page>,
 ) -> Result<Value, PluginFault> {
+    if let Some(p) = &page
+        && (!matches!(p.minimum, 10000 | 100000)
+            || p.offset >= 200000
+            || p.ids
+                .as_ref()
+                .is_some_and(|ids| ids.contains("") || !ids.is_subset(&allowed)))
+    {
+        return Err(crate::invalid());
+    }
     let filter = UsageReadFilter {
         routing_group_ref: None,
         records: UsageRecordFilter {
@@ -161,14 +185,22 @@ pub async fn analyze(
             client_key_ref: key.clone(),
         },
     };
-    let native = statistics(host, filter.clone()).await.ok().flatten();
+    let details = page.is_some();
+    let native = if details {
+        None
+    } else {
+        statistics(host, filter.clone()).await.ok().flatten()
+    };
     let mut reader = host
         .scan_usage_records(ScanUsageRecords {
             filter,
             batch_size: Some(512),
         })
         .await?;
-    let mut scan = Scan::default();
+    let mut scan = Scan {
+        page: page.unwrap_or_default(),
+        ..Default::default()
+    };
     let mut partial = false;
     'scan: loop {
         match reader.next_batch().await {
@@ -198,6 +230,11 @@ pub async fn analyze(
         }
     }
     reader.close().await?;
+    if details {
+        return Ok(
+            json!({"anomalies":scan.anomalies,"anomalyCount":scan.anomaly_count,"partial":partial,"end":end}),
+        );
+    }
     let groups:Vec<_>=scan.groups.into_iter().map(|((key,model,transport,account,size),counts)|json!({
         "key":key,"model":model,"transport":transport,"account":account,"size":size,"counts":counts
     })).collect();
@@ -254,6 +291,31 @@ mod tests {
                     },
                 },
             };
+            if id == "2" {
+                let mut paged = Scan {
+                    page: Page {
+                        minimum: 100000,
+                        offset: 100,
+                        ids: Some(HashSet::from(["visible".into()])),
+                    },
+                    ..Default::default()
+                };
+                let allowed = HashSet::from(["visible".into(), "other".into()]);
+                for i in 0..103 {
+                    let mut sample = row.clone();
+                    sample.id = i.to_string();
+                    if i == 0 {
+                        sample.data.account_ref = Some("other".into());
+                    }
+                    if i == 1 {
+                        sample.data.tokens.input_tokens = Some(UsageCount(20000));
+                        sample.data.tokens.cached_input_tokens = Some(UsageCount(0));
+                    }
+                    paged.add(sample, &allowed, DAY);
+                }
+                assert_eq!(paged.anomaly_count, 101);
+                assert_eq!(paged.anomalies.len(), 1);
+            }
             scan.add(row, &HashSet::from(["visible".to_owned()]), DAY);
         }
         assert_eq!(scan.activity.len(), 1);
