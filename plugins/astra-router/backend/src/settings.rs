@@ -252,15 +252,17 @@ impl Settings {
             }),
         }
     }
+    pub async fn current(&self, client: &HostClient) -> Result<Arc<Config>, PluginFault> {
+        let mut slot = self.cache.lock().await;
+        if slot.is_none() {
+            *slot = Some(self.read(client).await?);
+        }
+        Ok(slot.as_ref().ok_or_else(denied)?.config.clone())
+    }
     pub async fn router(&self, client: &HostClient, id: &str) -> Result<Router, PluginFault> {
-        let config = if let Some(frozen) = self.active.frozen(id) {
-            frozen
-        } else {
-            let mut slot = self.cache.lock().await;
-            if slot.is_none() {
-                *slot = Some(self.read(client).await?);
-            }
-            slot.as_ref().ok_or_else(denied)?.config.clone()
+        let config = match self.active.frozen(id) {
+            Some(frozen) => frozen,
+            None => self.current(client).await?,
         };
         Ok(Router {
             config,

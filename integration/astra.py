@@ -1,9 +1,13 @@
 """Only for run_host.py --astra-fixture. No production URL or existing secrets."""
 from concurrent.futures import ThreadPoolExecutor
+import http.client
 import json
+import os
+import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from native_client import Client, ROOT, WORK
@@ -15,10 +19,12 @@ for package in ["candy-eval-1.4.8", "pool-insights-1.4.13"]:
 archive = ROOT / "dist/cloudops.codex-astra-router-1.4.14-x86_64-unknown-linux-gnu.tar.gz"
 incomplete = "--incomplete" in sys.argv
 upgrade = "--upgrade" in sys.argv or incomplete
-current = ROOT / "dist/cloudops.codex-astra-router-1.4.16-x86_64-unknown-linux-gnu.tar.gz"
+current = ROOT / "dist/cloudops.codex-astra-router-1.4.17-x86_64-unknown-linux-gnu.tar.gz"
 from15 = "--from15" in sys.argv
-previous = ROOT / "dist/cloudops.codex-astra-router-1.4.15-x86_64-unknown-linux-gnu.tar.gz"
-installed, digest = c.install(previous if from15 else archive if upgrade else current)
+from16 = "--from16" in sys.argv
+prior = "1.4.15" if from15 else "1.4.16"
+previous = ROOT / f"dist/cloudops.codex-astra-router-{prior}-x86_64-unknown-linux-gnu.tar.gz"
+installed, digest = c.install(previous if from15 or from16 else archive if upgrade else current)
 c.page_id = "codex-astra-router"
 instances = "/api/admin/plugins/instances"
 item = next(i for i in c.api(instances) if i["artifactSha256"] == digest)
@@ -141,6 +147,26 @@ def ledger():
             json.loads((WORK / "upstream-observations.json").read_text())["timeline"]]
 
 
+def handshake(model, key=owner):
+    headers = {"Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13",
+               "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+               "Authorization": "Bearer " + key["plaintextKey"]}
+    if model is not None:
+        headers["X-Codex-Turn-Metadata"] = json.dumps({"request_kind": "sampling", "model": model})
+    conn = http.client.HTTPConnection(urllib.parse.urlsplit(c.base).netloc, timeout=8)
+    try:
+        conn.request("GET", "/v1/responses", headers=headers)
+        with conn.getresponse() as resp:
+            if resp.status == 426:
+                assert not resp.getheader("Sec-WebSocket-Accept") and not resp.getheader("Upgrade")
+                assert json.load(resp)["error"]["code"] == "websocket_unavailable"
+            elif resp.status == 101:
+                assert resp.getheader("Sec-WebSocket-Accept") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+            return resp.status
+    finally:
+        conn.close()
+
+
 if from15:
     for _ in range(25):
         status, body = request()
@@ -155,12 +181,22 @@ if from15:
         time.sleep(.4)
     assert status == 200 and alias.encode() in body, (status, body[:200])
     print("Confirmed old directory failure on identical upstream", flush=True)
+if from16:
+    assert handshake(alias) == 101
+    print("Confirmed 1.4.16 accepts alias upgrade", flush=True)
+if from15 or from16:
     _, target = c.install(current)
     c.api(instances + "/switch-version", {"id": item["id"], "target": {
         "artifactSha256": target, "expectedRevision": instance()["revision"]}})
     check_bindings()
     assert snapshot()["config"] == configuration and snapshot()["version"] == stored["version"]
-    print("PASS 1.4.15 upgrade, bindings, configuration and private state version", flush=True)
+    print("PASS", prior, "upgrade, bindings, configuration and private state version", flush=True)
+
+assert handshake(alias) == 426
+assert handshake(real) == handshake(None) == 101
+assert handshake(alias, {"plaintextKey": "invalid-fixture-key"}) == 401
+assert not ledger()
+print("PASS alias 426, ordinary and missing model 101, invalid key 401, zero upstream calls", flush=True)
 
 for _ in range(25):
     status, body = request()
@@ -216,8 +252,18 @@ try:
 finally:
     marker.unlink(missing_ok=True)
 assert request(real)[0] == 200
-assert ledger() == rows + [("B", real), ("A", real)]
+rows += [("B", real), ("A", real)]
+assert ledger() == rows
 print("PASS mixed concurrency, disabled pool, upstream 403, no crossover, normal still works")
+if "--codex-turn" in sys.argv:
+    assert size, "Use --catalog-padding 50000 or larger for this test"
+    subprocess.run([os.environ.get("FIXTURE_PYTHON", sys.executable), "-X", "utf8",
+                    "integration/astra-codex.py", os.environ["FIXTURE_CODEX"], "--fixture-turn",
+                    "--padding", str(size)], input=owner["plaintextKey"]+"\n", text=True,
+                   cwd=ROOT, check=True, timeout=55)
+    rows.append(("B", real))
+    assert ledger() == rows
+    print("PASS exactly one Codex generation on B", flush=True)
 alias = "astra-community"
 configuration.update(alias=alias, displayName="自选公益线路")
 updated = save(configuration, stored["version"])
@@ -232,7 +278,8 @@ status, body = request()
 assert status == 200 and b"gpt-6.3-astra-free" not in body
 assert any(m["slug"] == alias and m["display_name"] == "自选公益线路" for m in json.loads(body)["models"])
 assert request(alias, guest)[0] >= 400
-assert ledger() == rows + [("B", real), ("A", real)]
+assert ledger() == rows
 assert request(alias)[0] == 200 and ledger()[-1] == ("B", real)
 assert snapshot()["config"] == configuration
+assert handshake(alias) == 426 and handshake(real + "-free") == 101
 print("PASS three running plugins, updated alias and label, guest denied")

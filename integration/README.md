@@ -1,6 +1,6 @@
-# 1.4.16 Astra 公益分流
+# 1.4.17 Astra 公益分流
 
-准备 v1.4.16 三个发行包及摘要，另备 1.4.15 和 1.4.14 的分流安装包到 dist。每种场景启动一次全新的隔离宿主。以下命令从仓库根目录运行，工具路径按本机调整。
+准备 v1.4.17 三个发行包及摘要，另备 1.4.16、1.4.15 和 1.4.14 的分流安装包到 dist。每种场景启动一次全新的隔离宿主。以下命令从仓库根目录运行，工具路径按本机调整。
 
 ```bash
 python3 integration/run_host.py --astra-fixture \
@@ -17,9 +17,15 @@ python3 integration/run_host.py --astra-fixture \
 - `python3 integration/astra.py --upgrade` 从已设置的 1.4.14 升级，先验证原配置再重复分流检查。
 - `python3 integration/astra.py --browser` 后运行 `node integration/astra-browser.mjs`。通过真实 CPR 管理页保存、重载并核对窄屏显示和空账本。
 
+### 公益别名握手与 Codex 回退
+
+在启用 `--catalog-padding 50000` 的宿主上执行 `python3 integration/astra.py --from16`，核对相同公益别名的握手从 101 变为 426，原模型和缺少提示的握手仍为 101，无效凭据为 401。握手期间模拟上游账本应为空。更改别名并重启后只有新别名触发 426。
+
+给上述命令追加 `--codex-turn` 可用本地 Codex 发起一次模拟生成。先将环境变量 `FIXTURE_CODEX` 设为 Codex 可执行文件的绝对路径。跨环境时将 `FIXTURE_PYTHON` 设为启动该程序的 Python 路径，确保两个环境共享仓库且 127.0.0.1:18380 指向同一个隔离宿主。脚本只将临时宿主生成的客户端密钥通过标准输入交给子进程。子进程使用独立 CODEX_HOME，开启 WebSocket，核对模型目录、最终回答和零错误通知。主进程断言模拟公益账号只增加一笔，原账号不变。
+
 ### 大目录回归
 
-给上面的 `run_host.py` 添加 `--catalog-padding 160000`，让每个模拟模型包含 160,000 字节的合成说明。执行 `python3 integration/astra.py --from15`，检查同一宿主、同一组账号和 Key 下，旧版普通目录成功而 Codex 目录出现 502，切换到 1.4.16 后两种目录均恢复，并验证授权隔离、原始字段和分流。仅轮询目录就绪。可改用 55000 测试加入别名后刚超过窗口的情况。使用 320000 与不带 `--from15` 的新安装路径检查更大目录。
+给上面的 `run_host.py` 添加 `--catalog-padding 160000`，让每个模拟模型包含 160,000 字节的合成说明。执行 `python3 integration/astra.py --from15`，检查同一宿主、同一组账号和 Key 下，旧版普通目录成功而 Codex 目录出现 502，切换到 1.4.17 后两种目录均恢复，并验证授权隔离、原始字段和分流。仅轮询目录就绪。可改用 55000 测试加入别名后刚超过窗口的情况。使用 320000 与不带 `--from15` 的新安装路径检查更大目录。
 
 对上一步落在忽略目录内的合成响应，运行 `python -X utf8 integration/astra-codex.py /path/to/codex --padding 160000`。该脚本启动临时回环目录，使用独立 CODEX_HOME 启动本地 app-server，仅调用初始化与可见的 model/list，断言原模型、别名及中文名。它不会使用真实服务的凭据或发送推理请求。
 

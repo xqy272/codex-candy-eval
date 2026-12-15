@@ -13,6 +13,7 @@ use gateway_plugin_sdk::{
 use serde::{Deserialize, Serialize};
 mod catalog;
 mod settings;
+mod transport;
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
@@ -272,9 +273,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let catalogs = catalogs.clone();
             async move {
                 match call {
-                    MiddlewareCall::Http(http) => {
-                        catalogs.http(*http).await.map(MiddlewareResult::Http)
-                    }
+                    MiddlewareCall::Http(http) => transport::http(*http, &catalogs, &settings)
+                        .await
+                        .map(MiddlewareResult::Http),
                     MiddlewareCall::Request(request) => {
                         let h = &request.request.head;
                         let router = settings.router(&request.host, &h.request_id).await?;
