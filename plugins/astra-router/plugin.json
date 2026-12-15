@@ -3,36 +3,73 @@
   "name": "codex-astra-router",
   "publisher": "cloudops",
   "displayName": "Astra 公益分流",
-  "version": "1.4.14",
-  "description": "按模型别名隔离公益与自有账号，仅允许指定客户端 Key ID 使用公益池。",
+  "version": "1.4.15",
+  "description": "打开「分流设置」，勾选公益账号和可用密钥，设置 Codex 中的模型名称。",
   "license": "MIT",
-  "engines": { "codex-proxy-rs": "=3.65.0" },
+  "engines": {
+    "codex-proxy-rs": "=3.65.0"
+  },
   "main": "bin/plugin",
   "runtime": "trustedProcess",
   "contributes": {
-    "model_catalog": { "version": 2 },
-    "scheduler": { "version": 4 },
+    "scheduler": {
+      "version": 4
+    },
     "middleware": {
       "version": 6,
-      "stages": ["request", "attempt"],
-      "inputFormats": ["openai"],
-      "outputFormats": ["openai"]
+      "stages": [
+        "request",
+        "attempt"
+      ],
+      "inputFormats": [
+        "openai"
+      ],
+      "outputFormats": [
+        "openai"
+      ]
+    },
+    "model_router": {
+      "version": 2
+    },
+    "management": {
+      "version": 2
     }
   },
   "configurationSchema": {
     "type": "object",
-    "additionalProperties": false,
-    "required": ["alias", "displayName", "upstreamModel", "accountIds", "clientKeyIds"],
-    "properties": {
-      "alias": { "type": "string", "title": "公益模型 ID", "default": "gpt-6.3-astra-free", "minLength": 1, "maxLength": 128 },
-      "displayName": { "type": "string", "title": "Codex 显示名称", "default": "GPT-6.3 Astra · 公益", "minLength": 1, "maxLength": 80 },
-      "upstreamModel": { "type": "string", "title": "上游模型 ID", "default": "gpt-6.3-astra", "minLength": 1, "maxLength": 128 },
-      "accountIds": { "type": "array", "title": "公益账号 ID（非密钥）", "minItems": 1, "maxItems": 128, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
-      "clientKeyIds": { "type": "array", "title": "允许使用公益模型的 Client Key ID（非密钥）", "minItems": 1, "maxItems": 128, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
-    }
+    "properties": {},
+    "patternProperties": {
+      "^(alias|upstreamModel|displayName)$": {
+        "type": "string"
+      },
+      "^(accountIds|clientKeyIds)$": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "additionalProperties": false
   },
   "resources": {
     "LICENSE": "text/plain",
-    "licenses/gateway-plugin-sdk.txt": "text/plain"
-  }
+    "licenses/gateway-plugin-sdk.txt": "text/plain",
+    "web/index.html": "text/html",
+    "web/app.js": "text/javascript",
+    "web/app.css": "text/css",
+    "licenses/vue.txt": "text/plain"
+  },
+  "state": [
+    {
+      "namespace": "routing",
+      "schemaVersion": 1,
+      "schema": {
+        "type": "object"
+      },
+      "maximumRecords": 1,
+      "maximumBytes": 65536,
+      "maximumValueBytes": 65536,
+      "migratesFrom": []
+    }
+  ]
 }

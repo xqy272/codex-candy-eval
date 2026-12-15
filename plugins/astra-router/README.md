@@ -1,4 +1,4 @@
-# Astra 公益分流 1.4.14
+# Astra 公益分流 1.4.15
 
 适用 CPR **3.65.0**，Linux x86_64，glibc 2.28+。使用 CPR 原生 OpenAI Responses 账号和现有网关地址。无需 CPA、独立 HTTP 服务或自定义客户端身份。
 
@@ -8,32 +8,22 @@
 | GPT-6.3 Astra · 公益 | `gpt-6.3-astra-free` | 公益池，上游收到 `gpt-6.3-astra` |
 | 其他模型 | 原 ID | 排除配置内所有公益账号 |
 
-## 安装与配置
+## 升级 1.4.14
 
-1. 在 CPR 账号管理添加一个**初始停用**的 OpenAI API Key 账号。选择 Responses、HTTP 和实际的上游地址（含 `/v1`）。密钥只填在 CPR 的账号凭据中。将账号的模型白名单设成上游真实 ID `gpt-6.3-astra`，单独分组。遵循上游允许的使用范围。
-2. 给自用 Client Key 授权原账号组和公益组。不要给原组屏蔽原名 Astra。未绑定分组的 Key 在 CPR 默认可访问所有账号，建议检查其他 Key 的范围。记录新增账号的 ID 和自用 Client Key 的 ID。如果页面未显示，登录管理端，在开发者工具的网络面板查看账号列表 `GET /api/admin/accounts` 和密钥列表 `GET /api/admin/client-keys` 返回的对应行 `id`。只复制 ID。
-3. 进入 **插件管理 → 安装 → GitHub**，仓库填 `xqy272/codex-candy-eval`，选择 [分流安装包](https://github.com/xqy272/codex-candy-eval/releases/download/v1.4.14/cloudops.codex-astra-router-1.4.14-x86_64-unknown-linux-gnu.tar.gz)。也可以核对[摘要](https://github.com/xqy272/codex-candy-eval/releases/download/v1.4.14/cloudops.codex-astra-router-1.4.14-x86_64-unknown-linux-gnu.tar.gz.sha256)后上传。只需安装这一款。
-4. 打开 **Astra 公益分流 → 设置**，按下表填写。ID 数组可填写多个，插件会把同一池内的可用账号交给 CPR 调度。下方示例中的两个 ID 需要替换。
-5. 保持默认 `request`、`attempt`、`scheduling` 三项绑定，范围全部留空，失败策略均为 `reject`。不要把绑定限定在公益别名或个别 Key 上。先确认没有更早命中的调度器或冲突别名、全局映射。只运行一个分流实例。
-6. 保存并确认实例正在运行，再启用公益账号、刷新模型目录。让 Codex 从原 CPR 的 `/v1/models` 读取目录。若本机固定使用静态模型清单，需要同步更新清单。新开对话选择公益模型，避免把之前的私密对话或代码发往第三方。
+在 **插件管理 → Astra 公益分流** 点「检查更新」，选择 1.4.15 并在原实例切换。手动安装可使用[安装包](https://github.com/xqy272/codex-candy-eval/releases/download/v1.4.15/cloudops.codex-astra-router-1.4.15-x86_64-unknown-linux-gnu.tar.gz)和[校验文件](https://github.com/xqy272/codex-candy-eval/releases/download/v1.4.15/cloudops.codex-astra-router-1.4.15-x86_64-unknown-linux-gnu.tar.gz.sha256)。无需先保存旧版 JSON。未完成首次配置的实例在切换后点「启用」。
 
-| 字段 | 用途 |
-| --- | --- |
-| `alias` | 独立的客户端 ID，建议只使用英文字母、数字、点、短横线和下划线。须避开已存在的模型及别名。 |
-| `displayName` | Codex 模型列表中的显示名，可直接改为 `6.3 Astra-公益`。只显示 ID 的客户端会看到 `alias`。 |
-| `upstreamModel` | 公益站实际支持的模型 ID |
-| `accountIds` | 专用于该公益模型的 CPR 内部账号 ID 列表 |
-| `clientKeyIds` | 获准调用该别名的 CPR 内部 Client Key ID 列表，仍受宿主账号授权约束 |
+从左侧 **插件 → 分流设置** 打开页面，也可点击插件详情里的同名入口。升级后核对原有选择。发现「原选择已失效」时，取消勾选失效项，再从当前列表重选。旧版误填的密钥不要继续使用，请在对应服务撤销后换新。
 
-```json
-{
-  "alias": "gpt-6.3-astra-free",
-  "displayName": "GPT-6.3 Astra · 公益",
-  "upstreamModel": "gpt-6.3-astra",
-  "accountIds": ["REPLACE_ACCOUNT_ID"],
-  "clientKeyIds": ["REPLACE_CLIENT_KEY_ID"]
-}
-```
+![隔离 CPR 3.65.0 中保存后的分流设置，数据为模拟账号](../../docs/astra-1.4.15.png)
+
+## 首次配置
+
+1. 在 CPR 的账号管理添加一个**初始停用**的 OpenAI API Key 账号，选择 Responses 和 HTTP。密钥只填在 CPR 的账号凭据中。上游地址填写实际服务地址，包含 `/v1`。建议把账号独立分组，模型白名单仅填真实的上游 ID `gpt-6.3-astra`。遵循上游允许的使用范围。
+2. 在 CPR 的「API 密钥」中确认自用客户端密钥可访问原账号组和公益组。未绑定分组的密钥默认能访问全部账号，建议检查其他密钥的范围。
+3. 在插件管理从 GitHub 仓库 `xqy272/codex-candy-eval` 选择 `cloudops.codex-astra-router` 前缀的安装包。只需安装分流插件。打开「分流设置」。
+4. 左侧搜索并勾选公益站对应的账号，右侧勾选你自己在 Codex 使用的客户端密钥。可以多选，每侧最多 128 项。支持按名称查找，末尾短编号可区分同名项。页面不需要输入密钥或内部 ID。
+5. 「模型显示名称」可改成 `6.3 Astra-公益`。通常保留「高级设置」默认值。修改公益别名时请避开已有模型和全局映射。上游模型 ID 需要在该密钥可见的目录内。
+6. 点「保存分流设置」。保存会重新核对目录、密钥启用状态和账号授权。若提示权限不足，请检查分组和账号的模型白名单。回到账号管理启用公益账号，刷新 Codex 的模型列表。使用静态目录的客户端需同步更新清单。新开对话测试，避免把之前的私密内容发往其他上游。
 
 ## 验收和停用
 
@@ -43,8 +33,10 @@
 
 ## 工作方式与限制
 
-插件通过公开 SDK 注册模型别名。CPR 在调度前已解析上游 ID，插件以宿主请求 ID 关联请求入口与调度，在 `next` 调用结束或取消时清理。调度仅排除候选，发送前再次检查账号。目标模型缺少请求关联时拒绝执行，因此绕过请求中间件的内部调用也可能被拒绝。插件只调整目录中已有条目的显示名和可见性，保留原模型能力。没有读取账号密钥的调用或插件私有数据库。
+1.4.15 通过 CPR 管理桥读取 OpenAI API Key 账号和客户端密钥的非敏感列表。初次启用沿用旧版配置；在页面保存后使用当前实例的私有状态，更新时检查记录版本。更改立即用于新请求。停用后重新启用保留设置。回退到 1.4.14 会使用旧配置，回退前请先停用公益账号。
 
-本版使用仓库固定的 gateway-plugin-sdk。宿主将中间件请求交给本地插件进程，分流逻辑只读取必要的模型与身份字段，不记录请求正文或头。全局绑定会参与其他请求的调度与中间件处理。仅验证了 CPR 3.65.0 及本地模拟的 Responses HTTP、SSE 和模型目录。WebSocket、其他调度插件组合、生产网关及实际第三方服务未验证。
+保留默认的 `request`、`routing`、`scheduling` 和 `attempt` 绑定及拒绝失败策略。只运行一个实例，避免其他调度器或同名映射抢先处理。插件基于用户可见的上游模型生成普通和 Codex 模型列表中的别名，通过模型路由指定目标，再按请求 ID 筛选账号并在发送前复查。不会向其他插件的内部静态目录注册动态别名。绕过请求中间件的内部调用可能被拒绝。
 
-[构建和发布](../../README.md) · [验收证据](../../docs/verification.md) · [CPR 官方工作台调度示例](https://github.com/zyycn/codex-proxy-plugins/blob/main/examples/workbench/backend/src/request/scheduler.rs)
+仅在 CPR 3.65.0 的本地模拟上游验证过模型列表、Responses HTTP 与 SSE。没有验证 WebSocket、其他调度插件组合、生产网关或第三方上游。
+
+[构建和发布](../../README.md) · [验收记录](../../docs/verification.md)

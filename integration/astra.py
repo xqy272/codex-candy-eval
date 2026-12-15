@@ -1,6 +1,7 @@
 """Only for run_host.py --astra-fixture. No production URL or existing secrets."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -12,10 +13,14 @@ assert c.control.get("astra_fixture") and not c.api("/api/admin/accounts")["item
 for package in ["candy-eval-1.4.8", "pool-insights-1.4.13"]:
     c.install(ROOT / f"dist/cloudops.codex-{package}-x86_64-unknown-linux-gnu.tar.gz")
 archive = ROOT / "dist/cloudops.codex-astra-router-1.4.14-x86_64-unknown-linux-gnu.tar.gz"
-installed, digest = c.install(archive)
+incomplete = "--incomplete" in sys.argv
+upgrade = "--upgrade" in sys.argv or incomplete
+current = ROOT / "dist/cloudops.codex-astra-router-1.4.15-x86_64-unknown-linux-gnu.tar.gz"
+installed, digest = c.install(archive if upgrade else current)
+c.page_id = "codex-astra-router"
 instances = "/api/admin/plugins/instances"
 item = next(i for i in c.api(instances) if i["artifactSha256"] == digest)
-assert not item["running"]
+assert item["running"] != upgrade
 print("Installed. Binding stages:", [b["stage"] for b in item["bindings"]], flush=True)
 real = "gpt-6.3-astra"
 alias = real + "-free"
@@ -37,7 +42,9 @@ def toggle(enabled):
           "modelAccess": {"mode": "allowlist", "models": [real]}})
 
 
-toggle(True)
+toggle(upgrade)
+
+
 def client(name):
     return c.api("/api/admin/client-keys/create", {"name": name, "groupIds": [],
                  "maxConcurrency": 8, "requestsPerMinute": 0})
@@ -46,12 +53,60 @@ def client(name):
 owner, guest = client("owner"), client("guest")
 configuration = {"alias": alias, "displayName": label, "upstreamModel": real,
                  "accountIds": [account], "clientKeyIds": [owner["id"]]}
-c.api(instances + "/update", {"id": item["id"], "instance": {
-    **{k: item[k] for k in ("name", "artifactSha256", "bindings")},
-    "configuration": configuration, "enabled": True, "expectedRevision": item["revision"]}})
-running = next(i for i in c.api(instances) if i["id"] == item["id"])
+def instance():
+    return next(i for i in c.api(instances) if i["id"] == item["id"])
+
+
+def snapshot():
+    code, data = c.route("api/snapshot", {})
+    assert code == 200, (code, data.get("error"))
+    return data
+
+
+def save(config, version=None, expected=200):
+    code, data = c.route("api/save", {"config": config, "version": version})
+    assert code == expected, (code, data.get("error"))
+    return data
+
+
+if upgrade:
+    if not incomplete:
+        c.api(instances + "/update", {"id": item["id"], "instance": {
+            **{k: item[k] for k in ("name", "artifactSha256", "bindings")},
+            "configuration": configuration, "enabled": True, "expectedRevision": item["revision"]}})
+    _, target = c.install(current)
+    c.api(instances + "/switch-version", {"id": item["id"], "target": {
+        "artifactSha256": target, "expectedRevision": instance()["revision"]}})
+    if incomplete:
+        after = instance()
+        if not after["enabled"]:
+            c.api(instances + "/update", {"id": item["id"], "instance": {
+                **{k: after[k] for k in ("name", "artifactSha256", "bindings", "configuration")},
+                "enabled": True, "expectedRevision": after["revision"]}})
+        print("PASS unconfigured 1.4.14 can enable after switch", flush=True)
+    else:
+        assert snapshot()["config"] == configuration
+        print("PASS upgrade with prior selection", flush=True)
+if not upgrade or incomplete:
+    first = snapshot()
+    assert len(first["accounts"]) == len(first["keys"]) == 2, (len(first["accounts"]), len(first["keys"]))
+    assert first["config"]["accountIds"] == first["config"]["clientKeyIds"] == []
+    assert first["version"] is None and owner["plaintextKey"] not in json.dumps(first)
+    save({**configuration, "accountIds": ["not-an-account"]}, expected=400)
+    save({**configuration, "clientKeyIds": []}, expected=400)
+    print("PASS fresh installation and invalid selections", flush=True)
+running=instance()
 assert running["running"], running.get("loadError")
 assert sum(i["running"] for i in c.api(instances)) == 3
+assert {b["stage"] for b in running["bindings"]} == {"request", "attempt", "scheduling", "routing"}
+if "--browser" in sys.argv:
+    (WORK / "astra-instance").write_text(item["id"])
+    print("Ready for browser", flush=True)
+    sys.exit(0)
+stored = save(configuration)
+save(configuration, expected=409)
+assert stored["version"] == snapshot()["version"]
+toggle(True)
 
 
 def request(model=None, key=owner, stream=False, catalog="/v1/models?client_version=0.171.0"):
@@ -83,7 +138,12 @@ for _ in range(25):
 assert status == 200 and alias.encode() in body, (status, body[:180])
 models = {m["slug"]: m for m in json.loads(body)["models"]}
 assert models[alias]["display_name"] == label and models[real]["display_name"] != label
-assert alias.encode() in request(catalog="/v1/models")[1]
+for _ in range(25):
+    status, body = request(catalog="/v1/models")
+    if status == 200 and real.encode() in body:
+        break
+    time.sleep(.4)
+assert status == 200 and alias.encode() in body, (status,body[:240],real.encode() in body)
 for path in ["/v1/models", "/v1/models?client_version=0.171.0"]:
     status, body = request(key=guest, catalog=path)
     assert status == 200 and alias.encode() not in body
@@ -117,12 +177,19 @@ assert ledger() == rows + [("B", real), ("A", real)]
 print("PASS mixed concurrency, disabled pool, upstream 403, no crossover, normal still works")
 alias = "astra-community"
 configuration.update(alias=alias, displayName="自选公益线路")
-c.api(instances + "/update", {"id": running["id"], "instance": {
-    **{k: running[k] for k in ("name", "artifactSha256", "bindings")},
-    "configuration": configuration, "enabled": True, "expectedRevision": running["revision"]}})
+updated = save(configuration, stored["version"])
+save({**configuration, "accountIds": [next(a["id"] for a in accounts if a["id"] != account)]},
+     updated["version"], expected=400)
+c.api(instances+"/disable", {"id": item["id"]})
+disabled=instance()
+c.api(instances + "/update", {"id": item["id"], "instance": {
+    **{k: disabled[k] for k in ("name", "artifactSha256", "bindings", "configuration")},
+    "enabled": True, "expectedRevision": disabled["revision"]}})
 status, body = request()
 assert status == 200 and b"gpt-6.3-astra-free" not in body
 assert any(m["slug"] == alias and m["display_name"] == "自选公益线路" for m in json.loads(body)["models"])
 assert request(alias, guest)[0] >= 400
 assert ledger() == rows + [("B", real), ("A", real)]
+assert request(alias)[0] == 200 and ledger()[-1] == ("B", real)
+assert snapshot()["config"] == configuration
 print("PASS three running plugins, updated alias and label, guest denied")

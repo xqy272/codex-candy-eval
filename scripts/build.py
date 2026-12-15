@@ -28,19 +28,17 @@ def main():
     if not cli:
         parser.error("未找到官方 cpr-plugin CLI，请设置 PLUGIN_CLI；参见 README")
     npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
-    if not npm and args.plugin != "astra" and not args.package_only:
+    if not npm and not args.package_only:
         parser.error("需要 Node.js 24+ 和 npm")
     verify()
-    pool = args.plugin == "pool"
     project = ROOT / {"pool": "plugins/pool-insights", "astra": "plugins/astra-router", "candy": "."}[args.plugin]
-    ui = ROOT / ("frontend/insights/dist" if pool else "frontend/dist")
+    ui = ROOT / "frontend" / {"pool": "insights", "astra": "astra", "candy": "."}[args.plugin] / "dist"
     manifest = json.loads((project / "plugin.json").read_text(encoding="utf-8"))
     backend = project / "backend"
     binary = backend / "target" / args.target / "release" / manifest["name"].replace("codex-", "cpr-", 1)
     if not args.package_only:
-        if args.plugin != "astra":
-            run([npm, "ci", "--no-audit", "--no-fund"], ROOT / "frontend")
-            run([npm, "run", "build:pool" if pool else "build"], ROOT / "frontend")
+        run([npm, "ci", "--no-audit", "--no-fund"], ROOT / "frontend")
+        run([npm, "run", "build" if args.plugin == "candy" else f"build:{args.plugin}"], ROOT / "frontend")
         run(["cargo", "+1.99.1", "zigbuild" if args.zig else "build", "--release", "--locked",
              "--target", args.target + (".2.28" if args.zig else ""), "--target-dir", backend / "target",
              "--manifest-path", backend / "Cargo.toml"])

@@ -1,6 +1,6 @@
-# 1.4.14 Astra 公益分流
+# 1.4.15 Astra 公益分流
 
-准备 v1.4.14 三个发行包及摘要到 dist，启动一次全新的隔离宿主。以下命令从仓库根目录运行，工具路径按本机调整。
+准备 v1.4.15 三个发行包及摘要，另备 1.4.14 的分流安装包到 dist。每种场景启动一次全新的隔离宿主。以下命令从仓库根目录运行，工具路径按本机调整。
 
 ```bash
 python3 integration/run_host.py --astra-fixture \
@@ -10,7 +10,12 @@ python3 integration/run_host.py --astra-fixture \
   --library-dir .runtime/integration-deps/tools/usr/lib/x86_64-linux-gnu
 ```
 
-看到 ready 后在另一终端运行 `python3 integration/astra.py`。仅用于本机空白测试环境。夹具创建两个模拟 API Key 账号和两把临时客户端 Key，测试目录、授权、并发、流式转发、模拟拒绝及配置更新。结束后执行 `touch .runtime/integration/stop`，等待宿主确认清理。
+看到 ready 后在另一终端选择下面一项。夹具仅用于本机空白测试环境，创建两个模拟 API Key 账号和两把临时客户端 Key。每轮结束后执行 `touch .runtime/integration/stop`，等待宿主确认清理。
+
+- `python3 integration/astra.py` 验证新安装、无效输入、保存、过期版本拒绝、模型目录、权限、并发、流式转发、模拟拒绝和重启恢复。
+- `python3 integration/astra.py --incomplete` 从未填完配置的 1.4.14 升级后启用，重复分流检查。
+- `python3 integration/astra.py --upgrade` 从已设置的 1.4.14 升级，先验证原配置再重复分流检查。
+- `python3 integration/astra.py --browser` 后运行 `node integration/astra-browser.mjs`。通过真实 CPR 管理页保存、重载并核对窄屏显示和空账本。
 
 # 1.4.13 账号池原实例远程升级
 

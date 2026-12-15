@@ -55,7 +55,10 @@ def check(archive: Path, sources=None):
                                 any(files[k] != path.read_bytes() for k, path in sources.items())):
         raise ValueError("包内文件与构建产物不一致")
     if manifest["name"] == "codex-astra-router":
-        if set(manifest["resources"]) != {"LICENSE", "licenses/gateway-plugin-sdk.txt"}:
+        expected = {"LICENSE", "licenses/gateway-plugin-sdk.txt"}
+        if manifest["version"] != "1.4.14":
+            expected.update({"web/index.html", "web/app.js", "web/app.css", "licenses/vue.txt"})
+        if set(manifest["resources"]) != expected:
             raise ValueError("分流包资源不匹配")
     elif manifest["name"] == "codex-pool-insights":
         if set(manifest["resources"]) != {"web/index.html", "web/app.js", "web/app.css",

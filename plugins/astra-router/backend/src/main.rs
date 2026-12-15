@@ -1,13 +1,14 @@
 use gateway_plugin_sdk::{
     ErrorCode, Manifest, PluginFault,
     call::{
-        catalog::{ModelAlias, ModelCatalogRegistrationV2},
         middleware::MiddlewareMount,
+        policy::ModelRouteDecision,
         policy::{AccountScheduleDecision as Decision, AccountScheduleRequest},
     },
     client::{PluginBuilder, PluginSession, RequestCall, SessionConfig, TypedReply, methods},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+mod settings;
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
@@ -19,7 +20,7 @@ const MANIFEST: &[u8] = include_bytes!("../../plugin.json");
 #[cfg(test)]
 mod tests;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize, Clone, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Config {
     alias: String,
@@ -59,38 +60,25 @@ impl Config {
         Ok(())
     }
 
-    fn catalog(&self) -> ModelCatalogRegistrationV2 {
-        ModelCatalogRegistrationV2 {
-            aliases: vec![ModelAlias {
-                id: self.alias.clone(),
-                model: self.upstream_model.clone(),
-                provider: "openai".into(),
-            }],
-            models: vec![],
-        }
-    }
-
-    // Only annotate a host-visible alias. Never manufacture an entitlement or model capabilities.
+    // Derive the alias from a visible upstream entry, preserving its capability metadata.
     fn label(&self, bytes: &mut Vec<u8>, allowed: bool) -> Result<(), PluginFault> {
         let invalid = || PluginFault::new(ErrorCode::InvalidInput, "模型目录格式不正确");
         let mut doc: Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
         let mut changed = false;
         for (list, id) in [("models", "slug"), ("data", "id")] {
             if let Some(items) = doc.get_mut(list).and_then(Value::as_array_mut) {
-                items.retain_mut(|item| {
-                    if item[id] != self.alias {
-                        return true;
-                    }
-                    if !allowed {
-                        changed = true;
-                        return false;
-                    }
+                if !allowed || items.iter().any(|x| x[id] == self.alias) {
+                    continue;
+                }
+                if let Some(mut item) = items.iter().find(|x| x[id] == self.upstream_model).cloned()
+                {
+                    item[id] = Value::String(self.alias.clone());
                     if list == "models" {
                         item["display_name"] = Value::String(self.display_name.clone());
-                        changed = true;
                     }
-                    true
-                });
+                    items.push(item);
+                    changed = true;
+                }
             }
         }
         if changed {
@@ -109,7 +97,7 @@ enum Pool {
 // CPR 3.65 passes the resolved model to schedule/attempt. Keep the original choice
 // only while the request's next() is live. No headers, bodies or credentials are kept.
 #[derive(Default)]
-struct Active(Mutex<HashMap<String, Pool>>);
+struct Active(Mutex<HashMap<String, (Pool, Arc<Config>)>>);
 struct Ticket<'a> {
     active: &'a Active,
     id: String,
@@ -125,14 +113,14 @@ fn denied() -> PluginFault {
     PluginFault::new(ErrorCode::Rejected, "公益模型请求与账号范围不匹配")
 }
 impl Active {
-    fn enter(&self, id: &str, pool: Pool) -> Result<Ticket<'_>, PluginFault> {
+    fn enter(&self, id: &str, pool: Pool, config: Arc<Config>) -> Result<Ticket<'_>, PluginFault> {
         let mut active = self.0.lock().map_err(|_| denied())?;
         if id.is_empty() {
             return Err(denied());
         }
         match active.entry(id.to_owned()) {
             Entry::Vacant(slot) => {
-                slot.insert(pool);
+                slot.insert((pool, config));
                 Ok(Ticket {
                     active: self,
                     id: id.into(),
@@ -142,19 +130,40 @@ impl Active {
         }
     }
     fn lookup(&self, id: &str) -> Option<Pool> {
-        self.0.lock().ok()?.get(id).copied()
+        self.0.lock().ok()?.get(id).map(|v| v.0)
+    }
+    fn frozen(&self, id: &str) -> Option<Arc<Config>> {
+        self.0.lock().ok()?.get(id).map(|v| v.1.clone())
     }
 }
 
 struct Router {
     config: Arc<Config>,
-    active: Active,
+    active: Arc<Active>,
 }
 
 impl Router {
+    fn route(&self, id: &str, model: &str) -> ModelRouteDecision {
+        if self.active.lookup(id) == Some(Pool::Charity) {
+            if model != self.config.alias {
+                return ModelRouteDecision::Reject;
+            }
+            ModelRouteDecision::Route {
+                provider: Some("openai".into()),
+                model: Some(self.config.upstream_model.clone()),
+            }
+        } else if model == self.config.alias {
+            ModelRouteDecision::Reject
+        } else {
+            ModelRouteDecision::Unhandled
+        }
+    }
     fn pool(&self, id: &str, provider: &str, model: Option<&str>) -> Option<Pool> {
         let requested = self.active.lookup(id);
         if provider == "openai" && model == Some(&self.config.upstream_model) {
+            if self.config.account_ids.is_empty() {
+                return Some(Pool::Normal);
+            }
             return requested;
         }
         if requested == Some(Pool::Charity) || model == Some(&self.config.alias) {
@@ -193,6 +202,9 @@ impl Router {
         let RequestCall { request, next, .. } = call;
         let h = &request.head;
         let allowed = self.config.client_key_ids.contains(&h.client_key_id);
+        if self.config.account_ids.is_empty() && h.model.as_deref() != Some(&self.config.alias) {
+            return next.run(request).await;
+        }
         let _ticket = match h.mount {
             MiddlewareMount::Request if h.endpoint == "/v1/models" && h.operation == "query" => {
                 let mut response = next.run(request).await?;
@@ -216,7 +228,10 @@ impl Router {
                 } else {
                     Pool::Normal
                 };
-                Some(self.active.enter(&h.request_id, pool)?)
+                Some(
+                    self.active
+                        .enter(&h.request_id, pool, self.config.clone())?,
+                )
             }
             MiddlewareMount::Attempt => {
                 let pool = self
@@ -251,23 +266,40 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if h.plugin_id != manifest.plugin_id()? || h.contributes != manifest.contributes {
         return Err("插件握手不匹配".into());
     }
-    let config: Config =
-        serde_json::from_value(h.configuration.clone()).map_err(|_| "分流配置无效")?;
-    config.validate()?;
-    let router = Arc::new(Router {
-        config: Arc::new(config),
-        active: Active::default(),
-    });
-    let scheduler = router.clone();
+    let settings = Arc::new(settings::Settings::new(&h.configuration));
+    let admin = settings.clone();
+    let scheduler = settings.clone();
+    let routes = settings.clone();
     let plugin = PluginBuilder::from_json(MANIFEST)?
-        .model_catalog(router.config.catalog())?
+        .management(settings::registration(), move |call| {
+            let admin = admin.clone();
+            async move { admin.manage(call).await }
+        })?
         .middleware(move |call: RequestCall| {
-            let router = router.clone();
-            async move { router.handle(call).await }
+            let settings = settings.clone();
+            async move {
+                let router = settings
+                    .router(&call.host, &call.request.head.request_id)
+                    .await?;
+                router.handle(call).await
+            }
+        })?
+        .on(methods::ROUTE_MODEL, move |call| {
+            let settings = routes.clone();
+            async move {
+                let req = call.request;
+                let router = settings.router(&call.host, &req.request_id).await?;
+                Ok(TypedReply::new(router.route(&req.request_id, &req.model)))
+            }
         })?
         .on(methods::SCHEDULE_ACCOUNT, move |call| {
-            let result = scheduler.schedule(&call.request);
-            async move { Ok(TypedReply::new(result)) }
+            let settings = scheduler.clone();
+            async move {
+                let router = settings
+                    .router(&call.host, &call.request.request_id)
+                    .await?;
+                Ok(TypedReply::new(router.schedule(&call.request)))
+            }
         })?
         .build()?;
     session.run(plugin).await?;

@@ -7,6 +7,8 @@
     "dev": "vite --host 127.0.0.1",
     "build": "vue-tsc --noEmit && vite build",
     "build:pool": "vue-tsc -p insights --noEmit && vite build insights",
+    "build:astra": "vue-tsc -p astra --noEmit && vite build astra",
+    "test:astra": "playwright test -c astra/playwright.config.ts",
     "test:pool": "playwright test -c insights/playwright.config.ts",
     "test:ui": "playwright test"
   },
