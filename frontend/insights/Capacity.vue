@@ -22,6 +22,11 @@ const historical = computed(() =>
 )
 const custom = ref(1)
 const stats = computed(() => windows.map((k) => ({ k, ...summarize(props.rows, k, props.end) })))
+const past = computed(() =>
+  windows.map((k) =>
+    props.rows.filter((a) => a[k].previous !== null && !a[k].reference).map((a) => a[k]),
+  ),
+)
 const projection = computed(() =>
   forecast(
     props.rows,
@@ -102,7 +107,7 @@ const next = computed(
     </div>
     <div class="grid balances">
       <button
-        v-for="s in stats"
+        v-for="(s, index) in stats"
         :key="s.k"
         class="stat"
         @click="
@@ -119,9 +124,13 @@ const next = computed(
             ? num(s.average) + '%'
             : s.known
               ? num(s.shares) + ' 份'
-              : s.applicable || s.unknown
-                ? '未知'
-                : '不适用'
+              : s.references && plan
+                ? '参考 ' + num(s.referenceShares) + ' 份'
+                : past[index].length === 1 && s.applicable === 1
+                  ? '上次 ' + num(past[index][0].previous!) + '%'
+                  : s.applicable || s.unknown
+                    ? '未知'
+                    : '不适用'
         }}</strong>
         <span v-if="s.average !== null" class="track"
           ><i
@@ -131,6 +140,22 @@ const next = computed(
         <small
           >有效 {{ s.known }} / 适用 {{ s.applicable
           }}<template v-if="s.unknown"> · 适用性未知 {{ s.unknown }}</template></small
+        >
+        <small v-if="s.references" class="reference-amount"
+          >{{ s.references }} 个账号未见新请求{{
+            plan && s.known ? ' · 参考余量 ' + num(s.referenceShares) + ' 份' : ''
+          }}，未计入实测 ·
+          {{
+            s.references === 1 ? rows.find((a) => a[s.k].reference)?.[s.k].age : '点此查看时间'
+          }}</small
+        >
+        <small v-if="past[index].length" class="reference-amount"
+          >{{
+            past[index].length === 1
+              ? '上次剩余 ' + num(past[index][0].previous!) + '% · ' + past[index][0].age
+              : past[index].length + ' 个旧读数，点此查看时间'
+          }}
+          · 未计入实测</small
         >
         <small v-if="plan"
           ><template v-if="s.frozen">受限账号余量 {{ num(s.frozen) }} 份 · </template>24h 增量

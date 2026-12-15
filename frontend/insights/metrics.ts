@@ -51,6 +51,15 @@ export type Row = {
   short?: History
   week?: History
   retained?: boolean
+  idle?: boolean | null
+  checkedAt?: number
+}
+
+export function ageText(ms: number) {
+  if (ms < 60000) return '刚刚'
+  if (ms < 2 * hour) return Math.floor(ms / 60000) + ' 分钟前'
+  if (ms < 24 * hour) return Math.floor(ms / hour) + ' 小时前'
+  return Math.floor(ms / (24 * hour)) + ' 天前'
 }
 
 function read(row: Row, k: Period, now: number, plan: string, current: boolean) {
@@ -95,6 +104,20 @@ function read(row: Row, k: Period, now: number, plan: string, current: boolean) 
     reason === '观测过期' && reset && reset > now && used != null && used >= 0 && used <= 100
       ? 100 - used
       : null
+  const reference =
+    k === 'short' &&
+    previous !== null &&
+    previous > 0 &&
+    !w?.limit_reached &&
+    !q?.limited &&
+    row.idle === true &&
+    !!row.checkedAt &&
+    !!at &&
+    at <= row.checkedAt &&
+    row.checkedAt <= now &&
+    now - row.checkedAt <= 4 * 60000 &&
+    now - at <= 2 * hour
+  const age = at && at <= now ? ageText(now - at) : ''
   const left = !reason && used != null ? 100 - used : null
   const limited = !!(
     w &&
@@ -104,7 +127,19 @@ function read(row: Row, k: Period, now: number, plan: string, current: boolean) 
     (!reset || reset > now) &&
     (w.limit_reached || used === 100)
   )
-  return { left, previous, applies, limited, reset, raw: matches, key, reason, history: row[k] }
+  return {
+    left,
+    previous,
+    applies,
+    limited,
+    reset,
+    raw: matches,
+    key,
+    reason: reference ? '闲置参考' : reason,
+    reference,
+    age,
+    history: row[k],
+  }
 }
 export function inspect(row: Row, now: number) {
   const evidence = windows
@@ -172,7 +207,9 @@ export function inspect(row: Row, now: number) {
         ? '受限'
         : required.every((w) => w.left != null && w.left > 0)
           ? '有余量'
-          : '待确认'
+          : short.reference && week.left !== null && week.left > 0
+            ? '可参考'
+            : '待确认'
   const recovery =
     state === '受限' &&
     blockers.length &&
@@ -199,6 +236,8 @@ export type Account = ReturnType<typeof inspect>
 export function summarize(rows: Account[], k: Period, end: number) {
   const enabled = rows.filter((a) => a.row.enabled)
   const known = enabled.filter((a) => a[k].left != null)
+  const references = enabled.filter((a) => a[k].reference)
+  const referenceShares = references.reduce((s, a) => s + a[k].previous! / 100, 0)
   const shares = known.reduce((s, a) => s + a[k].left! / 100, 0)
   const frozen = known.reduce((s, a) => s + (a.state === '受限' ? a[k].left! / 100 : 0), 0)
   const bins = Array.from({ length: 24 }, () => ({ points: 0, ids: new Set<string>() }))
@@ -251,6 +290,8 @@ export function summarize(rows: Account[], k: Period, end: number) {
     exclusions,
     average: known.length ? (shares * 100) / known.length : null,
     shares,
+    references: references.length,
+    referenceShares,
     frozen,
     known: known.length,
     applicable,

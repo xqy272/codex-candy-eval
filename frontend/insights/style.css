@@ -1071,3 +1071,26 @@ main {
     display: block;
   }
 }
+
+.receipt {
+  display: grid;
+  gap: 5px;
+  padding: 10px 14px;
+  border-radius: 9px;
+  background: var(--tint);
+  font-size: 13px;
+}
+.receipt .controls {
+  gap: 8px 16px;
+}
+.receipt .dismiss {
+  margin-left: auto;
+  font-weight: 400;
+}
+.summary button:nth-child(5) strong {
+  color: var(--muted);
+}
+.balances .reference-amount {
+  grid-column: 1/-1;
+  color: var(--accent);
+}

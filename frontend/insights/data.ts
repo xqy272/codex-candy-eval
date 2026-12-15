@@ -1,5 +1,6 @@
 import { ref, shallowRef, onMounted, onUnmounted } from 'vue'
 import type { Row, History } from './metrics'
+import { reconcile, type Attempt, type Result, type RefreshResponse } from './refresh'
 export type Counts = {
   requests: number
   counted: number
@@ -81,6 +82,8 @@ export function usePool() {
     error = ref(''),
     busy = ref(false),
     failed = ref<string[]>([]),
+    lastResults = shallowRef(new Map<string, Result>()),
+    report = shallowRef(new Map<string, Result>()),
     usage = shallowRef<Usage>(),
     usageError = ref('')
   let revision = 0,
@@ -113,6 +116,8 @@ export function usePool() {
     if (reset) {
       rows.value = []
       failed.value = []
+      report.value = new Map()
+      lastResults.value = new Map()
       bindings.value = null
       end.value = 0
     }
@@ -134,10 +139,7 @@ export function usePool() {
         if (!after) bindings.value = page.bindings ?? null
         for (const row of page.rows) {
           const prior = old.get(row.id)
-          if (
-            (!row.quota || (failed.value.includes(row.id) && !row.quota.observed)) &&
-            prior?.quota
-          ) {
+          if ((!row.quota || (!row.quota.observed && prior?.quota?.observed)) && prior?.quota) {
             row.quota = prior.quota
             row.retained = true
           }
@@ -150,6 +152,12 @@ export function usePool() {
       } while (after)
       end.value = at
       const results = [...next.values()]
+      failed.value = failed.value.filter(
+        (id) =>
+          next.has(id) &&
+          (!lastResults.value.has(id) ||
+            lastResults.value.get(id)?.observed === next.get(id)?.quota?.observed),
+      )
       rows.value = results.slice()
       for (let i = 0; i < results.length; i += 8) {
         if (document.hidden) {
@@ -177,6 +185,8 @@ export function usePool() {
         bindings.value = null
         end.value = 0
         failed.value = []
+        report.value = new Map()
+        lastResults.value = new Map()
         error.value = '账号范围已变化，请重新读取。'
       } else {
         rows.value = rows.value.map((r) => ({ ...r, retained: true }))
@@ -187,28 +197,53 @@ export function usePool() {
     }
   }
   async function refresh(ids: string[]) {
-    if (busy.value || !ids.length) return
+    if (busy.value || status.value || !ids.length) return
     busy.value = true
-    failed.value = failed.value.filter((id) => !ids.includes(id))
+    const wanted = new Set(ids)
+    failed.value = failed.value.filter((id) => !wanted.has(id))
     revision++
     const clientKeyId = key.value || null
+    const prior = new Map(rows.value.map((r) => [r.id, r.quota]))
+    const attempts = new Map<string, Attempt>()
+    const latest = new Map(lastResults.value)
+    wanted.forEach((id) => latest.delete(id))
+    lastResults.value = latest
+    report.value = new Map()
     try {
       for (let i = 0; i < ids.length; i += 12) {
         const batch = ids.slice(i, i + 12)
         status.value = '查询额度 ' + i + ' / ' + ids.length
+        let reply: RefreshResponse | undefined
         try {
-          const { results } = await post<{ results: Record<string, string> }>('refresh', {
-            clientKeyId,
-            accountIds: batch,
-          })
-          failed.value.push(...batch.filter((id) => results[id] !== 'updated'))
+          reply = await post<RefreshResponse>('refresh', { clientKeyId, accountIds: batch })
         } catch {
-          failed.value.push(...batch)
+          // No automatic replay. The request may have reached the host.
+        }
+        const at = Date.now()
+        for (const id of batch) {
+          const status = reply?.results?.[id] ?? 'failed'
+          attempts.set(id, {
+            status,
+            receipt: reply?.receipts?.[id],
+            previous: prior.get(id) ?? null,
+            at,
+          })
+          if (['failed', 'invalid', 'unsupported'].includes(status)) failed.value.push(id)
         }
       }
+      await load()
+      const snapshots = new Map(rows.value.map((row) => [row.id, row]))
+      const output = new Map<string, Result>()
+      for (const [id, attempt] of attempts) {
+        const row = snapshots.get(id)
+        if (!row) continue
+        const result = reconcile(attempt, deferred ? undefined : row)
+        output.set(id, result)
+      }
+      lastResults.value = new Map([...lastResults.value, ...output])
+      report.value = output
     } finally {
       busy.value = false
-      await load()
     }
   }
   let lastRead = 0
@@ -246,6 +281,8 @@ export function usePool() {
     error,
     busy,
     failed,
+    lastResults,
+    report,
     usage,
     usageError,
     load,

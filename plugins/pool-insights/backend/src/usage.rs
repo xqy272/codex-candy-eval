@@ -158,6 +158,58 @@ async fn statistics(
     }))
 }
 
+// Quota is shared by all keys. Only return whether the scoped account has been idle.
+// Include earlier starts to catch requests whose completion crossed the observation.
+pub async fn idle_since(host: &HostClient, id: &str, at: i64, end: i64) -> Option<bool> {
+    let filter = UsageReadFilter {
+        routing_group_ref: None,
+        records: UsageRecordFilter {
+            start_ms: at - HOUR,
+            end_ms: end,
+            provider: Some("openai".into()),
+            model: None,
+            account_ref: Some(id.to_owned()),
+            client_key_ref: None,
+        },
+    };
+    let mut reader = host
+        .scan_usage_records(ScanUsageRecords {
+            filter,
+            batch_size: Some(128),
+        })
+        .await
+        .ok()?;
+    let mut idle = None;
+    'scan: for _ in 0..32 {
+        match reader.next_batch().await {
+            Ok(None) => {
+                idle = Some(true);
+                break;
+            }
+            Ok(Some(batch)) => {
+                for item in batch.items {
+                    let UsageReadItem::Record(r) = item else {
+                        break 'scan;
+                    };
+                    let d = &r.data;
+                    if d.account_ref.as_deref() != Some(id)
+                        || d.provider.as_deref() != Some("openai")
+                    {
+                        break 'scan;
+                    }
+                    if d.started_at_ms >= at || d.completed_at_ms.is_none_or(|t| t >= at) {
+                        idle = Some(false);
+                        break 'scan;
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    reader.close().await.ok()?;
+    idle
+}
+
 pub async fn analyze(
     host: &HostClient,
     key: Option<String>,

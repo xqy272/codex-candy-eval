@@ -1,6 +1,6 @@
-# 1.4.12 账号池原实例远程升级
+# 1.4.13 账号池原实例远程升级
 
-在全新的隔离 CPR 3.65.0 中使用下方 run_host.py 加 `--pool-quota-fixture --cache-fixture`。准备 Candy 1.4.8、账号池 1.4.11 和当前发行归档。升级前保存常用范围，切换后核对状态、历史聚合、低命中筛选与越界拒绝。使用一次性回环地址测试更换来源、预检、安装与原实例切换。只在测试夹具内写入模拟账号、Key 和常用范围，完成后按下文清理。
+在全新的隔离 CPR 3.65.0 中使用下方 run_host.py 加 `--pool-quota-fixture --cache-fixture`。准备 Candy 1.4.8、账号池 1.4.12 和当前发行归档。升级前保存常用范围，切换后核对状态、历史聚合、低命中筛选与越界拒绝。对单个模拟账号连续刷新两次，每次从全池回读并核对时间戳，验证只增加两次模拟额度读取。使用一次性回环地址测试更换来源、预检、安装与原实例切换。只在测试夹具内写入模拟账号、Key 和常用范围，完成后按下文清理。
 
 ```bash
 python3 integration/native_client.py --baseline dist/cloudops.codex-candy-eval-1.4.8-x86_64-unknown-linux-gnu.tar.gz

@@ -2,6 +2,7 @@
 import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
 import { trackDialogViewport } from '../src/dialogViewport'
 import { usePool } from './data'
+import { deferredCheck, needsCheck, type Outcome } from './refresh'
 import {
   summarize,
   inspect,
@@ -28,6 +29,8 @@ const {
   error,
   busy,
   failed,
+  report,
+  lastResults,
   usage,
   usageError,
   load,
@@ -124,10 +127,12 @@ const groups = computed(() => {
     .map(([plan, rows]) => ({ plan, rows }))
 })
 const counts = computed(() =>
-  ['有余量', '受限', '待确认', '停用'].map((state) => ({
-    state,
-    ids: filtered.value.filter((a) => a.state === state).map((a) => a.row.id),
-  })),
+  ['有余量', '受限', '待确认', '停用', '可参考']
+    .map((state) => ({
+      state,
+      ids: filtered.value.filter((a) => a.state === state).map((a) => a.row.id),
+    }))
+    .filter((c) => c.state !== '可参考' || c.ids.length),
 )
 const scheduleFilter = ref('全部')
 const schedule = computed(() => {
@@ -214,25 +219,44 @@ const inferred = computed(
 const retryIds = computed(() =>
   failed.value.filter((id) => active.value.some((a) => a.row.id === id)),
 )
+const reportLabels: Outcome[] = ['更新成功', '额度未变', '无新观测', '查询失败', '待核对']
+const results = computed(() =>
+  reportLabels
+    .map((label) => ({
+      label,
+      ids: accounts.value
+        .filter((a) => report.value.get(a.row.id)?.outcome === label)
+        .map((a) => a.row.id),
+    }))
+    .filter((v) => v.ids.length),
+)
+const pendingChecks = computed(() => active.value.filter(needsCheck))
+const paused = computed(
+  () =>
+    new Set(
+      pendingChecks.value
+        .filter((a) =>
+          deferredCheck(a, lastResults.value.get(a.row.id), Math.max(now.value, Date.now())),
+        )
+        .map((a) => a.row.id),
+    ),
+)
 const stale = computed(() =>
-  active.value
-    .filter(
-      (a) =>
-        windows.some((k) =>
-          [
-            '未知',
-            '重置未知',
-            '观测过期',
-            '未观测',
-            '重置待确认',
-            '读取失败',
-            '读取失败 · 旧值',
-            '读数未知',
-          ].includes(a[k].reason),
-        ) || !a.row.quota?.observed,
-    )
+  pendingChecks.value
+    .filter((a) => !paused.value.has(a.row.id) && !failed.value.includes(a.row.id))
     .map((a) => a.row.id),
 )
+const latestQuery = computed(() => Math.max(0, ...[...report.value.values()].map((r) => r.at)))
+const noUpdate = computed(() => results.value.find((r) => r.label === '无新观测')?.ids ?? [])
+const stamp = (at: number | null) =>
+  at
+    ? new Date(at).toLocaleTimeString('zh-CN', {
+        hour12: false,
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+    : '无'
 const soon = computed(() =>
   active.value.filter(
     (a) => a.week.left !== null && a.week.left >= 50 && a.week.reset! <= now.value + 24 * hour,
@@ -401,10 +425,41 @@ function exportSummary() {
       请求记录不完整，无法判定无请求账号。
     </p>
     <p v-if="error" class="warn">{{ error }}</p>
-    <p v-if="retryIds.length" class="warn">
-      查询失败 {{ retryIds.length }} 项，保留上次观测
-      <button :disabled="busy || !!status" @click="refresh(retryIds)">重试失败项</button>
-    </p>
+    <div
+      class="receipt"
+      v-if="!busy && (results.length || paused.size || retryIds.length)"
+      aria-live="polite"
+    >
+      <div class="controls">
+        <b v-if="results.length">上次查询 · {{ stamp(latestQuery) }}</b>
+        <button
+          class="plain"
+          v-for="r in results"
+          :key="r.label"
+          @click="show(r.ids, '上次查询 · ' + r.label)"
+        >
+          {{ r.label }} {{ r.ids.length }} ↗
+        </button>
+        <button v-if="retryIds.length" :disabled="busy || !!status" @click="refresh(retryIds)">
+          重试失败项 ({{ retryIds.length }})
+        </button>
+        <button v-if="results.length" class="plain dismiss" @click="report = new Map()">
+          收起结果
+        </button>
+      </div>
+      <small v-if="results.some((r) => r.label === '额度未变')">额度未变的账号已取得新快照。</small>
+      <small v-if="noUpdate.length === 1"
+        >{{ report.get(noUpdate[0])?.reason }} · 当时快照
+        {{ stamp(report.get(noUpdate[0])!.before) }} →
+        {{ stamp(report.get(noUpdate[0])!.observed) }}</small
+      >
+      <small v-else-if="noUpdate.length"
+        >部分查询未取得新的有效读数，点「无新观测」查看时间和原因。</small
+      >
+      <small v-if="paused.size"
+        >有 {{ paused.size }} 个账号暂不重复提示补查，最长 10 分钟。可点账号单独查询。</small
+      >
+    </div>
     <p
       v-if="
         accounts.some((a) => a.row.retained || a.week.history?.partial || a.short.history?.partial)
@@ -564,6 +619,17 @@ function exportSummary() {
       </button>
       <article v-for="a in detail.slice(0, limit)" :key="a.row.id">
         <h3>{{ lookup.get(a.row.id)?.name }} · {{ reason(a) }}</h3>
+        <div v-if="lastResults.has(a.row.id)" class="receipt">
+          <b
+            >{{ stamp(lastResults.get(a.row.id)!.at) }} ·
+            {{ lastResults.get(a.row.id)!.outcome }}</b
+          >
+          <span>{{ lastResults.get(a.row.id)!.reason }}</span>
+          <small
+            >当时快照 {{ stamp(lastResults.get(a.row.id)!.before) }} →
+            {{ stamp(lastResults.get(a.row.id)!.observed) }}</small
+          >
+        </div>
         <small
           >{{ a.classified ? planName(a.plan) : a.planReason }} ·
           {{ a.row.profile?.plan ? '宿主资料 ' + planName(a.row.profile.plan) : '' }}
@@ -576,7 +642,7 @@ function exportSummary() {
                 (a.current ? '' : ' · 历史记录')
               : '无套餐历史'
           }}
-          <br />CPR 快照 {{ time(a.row.quota?.observed) }}
+          <br />CPR 快照 {{ time(a.row.quota?.observed) }} {{ a.short.age }}
           {{ a.row.retained ? '读取失败，沿用旧值' : '' }}</small
         >
         <small
@@ -613,8 +679,29 @@ function exportSummary() {
         >
         <p v-if="observedRate(a.row.id)">{{ observedRate(a.row.id) }}，仅按观测区间外推。</p>
         <div v-for="k in windows" :key="k">
-          <b>{{ label[k] }} · {{ a[k].reason || num(a[k].left!) + '% 剩余' }}</b> · 重置
+          <b
+            >{{ label[k] }} ·
+            {{
+              a[k].previous !== null
+                ? (a[k].reference ? '参考' : '上次') +
+                  '剩余 ' +
+                  num(a[k].previous!) +
+                  '% · ' +
+                  a[k].age
+                : a[k].reason || num(a[k].left!) + '% 剩余'
+            }}</b
+          >
+          · 重置
           {{ time(a[k].reset) }}
+          <small v-if="a[k].reference"
+            >CPR 在快照后未记录该账号的新请求。最多参考 2
+            小时，重置即失效，未计入实测和双窗预测。</small
+          >
+          <small v-else-if="a[k].previous !== null" class="warn"
+            >观测过期{{
+              k === 'short' && a.row.idle === false ? '，快照后有请求或未完成记录' : ''
+            }}，旧读数仅供回看。</small
+          >
           <small v-for="(w, i) in a[k].raw" :key="i"
             >{{ w.key }} · {{ w.window_seconds }} 秒 · 已用 {{ w.used_percent ?? '未知' }}%
             {{ w.limit_reached ? '受限' : '' }} · {{ time(w.reset_at_ms) }}</small

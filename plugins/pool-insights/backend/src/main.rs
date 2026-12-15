@@ -99,12 +99,10 @@ async fn dispatch(
         return views::handle(host, &call.payload).await;
     }
     if path == "api/refresh" {
-        return accounts::refresh(
-            lock,
-            host,
-            serde_json::from_slice(&call.payload).map_err(|_| invalid())?,
-        )
-        .await;
+        let mut request: accounts::RefreshRequest =
+            serde_json::from_slice(&call.payload).map_err(|_| invalid())?;
+        request.verify = true;
+        return accounts::refresh(lock, host, request).await;
     }
     let q: Query = serde_json::from_slice(&call.payload).map_err(|_| invalid())?;
     let mut keys = client_keys(host).await?;
@@ -196,7 +194,15 @@ async fn dispatch(
                             .collect();
                         json!({"observed":d.observed_at_ms,"limited":d.limit_reached,"windows":windows})
                     });
-                json!({"id":id,"name":name,"enabled":enabled,"groups":groups,"profile":runtime,"quota":details})
+                let observed=details.as_ref().and_then(|d|d["observed"].as_i64());
+                let idle=if enabled && let Some(at)=observed
+                    && (end-2*history::HOUR..=end-26*60_000).contains(&at)
+                    && details.as_ref().is_some_and(|d| d["windows"].as_array().is_some_and(|ws|
+                        ws.iter().any(|w|w["key"]==history::SHORT && w["reset_at_ms"].as_i64().is_some_and(|r|r>end))))
+                {
+                    usage::idle_since(&host,&id,at,end).await
+                } else {None};
+                json!({"id":id,"name":name,"enabled":enabled,"groups":groups,"profile":runtime,"quota":details,"idle":idle,"checkedAt":end})
             });
         }
         while let Some(value) = tasks.join_next().await {

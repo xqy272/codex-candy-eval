@@ -1,4 +1,4 @@
-"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.11."""
+"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.12."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 import hashlib
@@ -14,7 +14,7 @@ state = json.loads(state_path.read_text())
 plugin = "cloudops.codex-pool-insights"
 prefix = "/api/admin/plugins/"
 target = "x86_64-unknown-linux-gnu"
-old = ROOT / f"dist/{plugin}-1.4.11-{target}.tar.gz"
+old = ROOT / f"dist/{plugin}-1.4.12-{target}.tar.gz"
 version = json.loads((ROOT / "plugins/pool-insights/plugin.json").read_text())["version"]
 archive = ROOT / f"dist/{plugin}-{version}-{target}.tar.gz"
 payload = archive.read_bytes()
@@ -95,3 +95,21 @@ assert client.route("api/views", filters)[0] == 409
 assert client.route("api/views", {})[1] == result
 assert ledger() == before
 print("PASS activity, saved views, write conflict, no extra upstream traffic")
+
+
+# Read-only scope validation does not reach the upstream fixture.
+assert client.route("api/refresh", {**scope, "accountIds": [outside]})[0] == 409
+row = next(r for r in snapshot["rows"] if r["id"] == state["poolAccounts"]["G"])
+account = row["id"]
+for _ in range(2):
+    timestamp = row["quota"]["observed"]
+    code, refreshed = client.route("api/refresh", {**scope, "accountIds": [account]})
+    assert code == 200 and refreshed["results"][account] == "updated", (code,refreshed.get("results",{}).get(account))
+    receipt = refreshed["receipts"][account]
+    assert receipt["before"] == timestamp and receipt["observed"] > timestamp
+    code, latest = client.route("api/snapshot", {})
+    assert code == 200
+    row = next(r for r in latest["rows"] if r["id"] == account)
+    assert row["quota"]["observed"] == receipt["observed"]
+assert ledger() == (before[0], before[1]+2)
+print("PASS two explicit refreshes advanced the shared snapshot with exactly two quota reads")

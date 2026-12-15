@@ -102,7 +102,9 @@ const pageKey = computed(() => [term.value, status.value, order.value, desc.valu
         <input type="search" aria-label="查找账号" placeholder="名称或账号 ID" v-model="term" />
         <select aria-label="账号状态" v-model="status">
           <option value="">全部状态</option>
-          <option v-for="s in ['有余量', '受限', '待确认', '停用']" :key="s">{{ s }}</option>
+          <option v-for="s in ['有余量', '可参考', '受限', '待确认', '停用']" :key="s">
+            {{ s }}
+          </option>
         </select>
         <select aria-label="排序依据" v-model="order">
           <option v-for="(name, id) in fields" :key="id" :value="id">{{ name }}</option>
@@ -210,7 +212,10 @@ const pageKey = computed(() => [term.value, status.value, order.value, desc.valu
                 ><b>{{ pct(p[k]) }}</b
                 ><span class="track"><i :style="{ width: p[k] + '%' }"></i></span
               ></template>
-              <small v-else-if="p.a[k].previous !== null">上次 {{ pct(p.a[k].previous) }}</small>
+              <template v-else-if="p.a[k].previous !== null"
+                ><b>{{ p.a[k].reference ? '参考' : '上次' }} {{ pct(p.a[k].previous) }}</b
+                ><small>{{ p.a[k].age }}</small></template
+              >
               <small v-else>{{ p.a[k].reason }}</small>
             </td>
             <td data-label="周重置">{{ p.reset ? time(p.reset) : '—' }}</td>

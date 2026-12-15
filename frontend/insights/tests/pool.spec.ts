@@ -1,3 +1,4 @@
+import { reconcile, deferredCheck, needsCheck } from '../refresh'
 import { test, expect, type Page } from '@playwright/test'
 import { series, profiles } from '../portfolio'
 import { inspect, summarize, hour, forecast, type Row } from '../metrics'
@@ -657,4 +658,154 @@ test('状态明细能直接转到名单并恢复范围', async ({ page }) => {
   await page.getByLabel('仅看已选').uncheck()
   await expect(page.locator('.profiles tbody tr')).toHaveCount(10)
   await expect(page.locator('.compare')).toContainText('其余 · 8 个')
+})
+
+test('旧快照有明确闲置证据时仅作参考，跨重置、使用、读取不全或超过两小时即失效', () => {
+  const row = structuredClone(fixture[0])
+  const now = t + 45 * 60000
+  row.checkedAt = now
+  row.idle = true
+  const a = inspect(row, now)
+  expect(a.short).toMatchObject({ left: null, previous: 6, reason: '闲置参考', age: '45 分钟前' })
+  expect(a.state).toBe('可参考')
+  expect(needsCheck(a)).toBe(false)
+  expect(summarize([a], 'short', now)).toMatchObject({
+    shares: 0,
+    known: 0,
+    references: 1,
+    referenceShares: 0.06,
+  })
+  for (const idle of [false, null, undefined]) {
+    expect(needsCheck(inspect({ ...row, idle }, now))).toBe(true)
+  }
+  expect(inspect(row, now + 5 * 60000).short.reference).toBe(false)
+  expect(inspect({ ...row, checkedAt: t + 2 * hour }, t + 2 * hour + 1).short.reference).toBe(false)
+  row.quota!.limited = true
+  expect(inspect(row, now).short.reference).toBe(false)
+  row.quota!.limited = false
+  row.quota!.windows[1].reset_at_ms = now
+  expect(inspect(row, now).short).toMatchObject({
+    reference: false,
+    previous: null,
+    reason: '重置待确认',
+  })
+})
+
+test('查询回执与回读快照同时前进才算成功，跨重置不能继续静默', () => {
+  const row = structuredClone(fixture[0])
+  const attempt = {
+    status: 'updated',
+    previous: structuredClone(row.quota),
+    receipt: { before: t, observed: t + 100 },
+    at: t + 150,
+  }
+  expect(reconcile(attempt, row).outcome).toBe('无新观测')
+  row.quota!.observed = t + 50
+  expect(reconcile(attempt, row).outcome).toBe('待核对')
+  row.quota!.observed = t + 100
+  expect(reconcile(attempt, row).outcome).toBe('额度未变')
+  row.quota!.windows[1].used_percent = 80
+  expect(reconcile(attempt, row).outcome).toBe('更新成功')
+  expect(reconcile(attempt, { ...row, retained: true }).outcome).toBe('待核对')
+  expect(reconcile({ ...attempt, status: 'failed' }, row).outcome).toBe('查询失败')
+  const noData = reconcile({ ...attempt, status: 'unchanged' }, row)
+  expect(deferredCheck(inspect(row, t + 500), noData, t + 500)).toBe(true)
+  row.quota!.windows[1].reset_at_ms = t + 400
+  expect(deferredCheck(inspect(row, t + 500), noData, t + 500)).toBe(false)
+  expect(reconcile(attempt, row).outcome).toBe('更新成功')
+  row.quota!.windows.pop()
+  expect(reconcile(attempt, row).outcome).toBe('无新观测')
+})
+
+test('连续两次查询同一旧快照，刷新只读不催第三次，新快照数值相同可确认', async ({ page }) => {
+  await page.clock.install({ time: new Date(t) })
+  await mount(page, 1)
+  await page.evaluate(
+    ({ row, t }) => {
+      const w = window as any
+      const prior = w.codexProxyPlugin.request
+      const old = t - 45 * 60000
+      row.quota!.observed = old
+      row.idle = false
+      row.checkedAt = t
+      let calls = 0
+      w.codexProxyPlugin.request = async (input: any) => {
+        const answer = await prior(input)
+        if (input.path === 'api/refresh') {
+          calls++
+          if (calls === 3) row.quota!.observed = t
+          answer.body = new TextEncoder().encode(
+            JSON.stringify({
+              results: { A: calls === 1 ? 'unchanged' : 'updated' },
+              receipts: { A: { before: old, observed: calls === 1 ? old : t } },
+            }),
+          ).buffer
+        }
+        if (input.path === 'api/snapshot' || input.path === 'api/history') {
+          const result = JSON.parse(new TextDecoder().decode(answer.body))
+          result.rows = [row]
+          answer.body = new TextEncoder().encode(JSON.stringify(result)).buffer
+        }
+        return answer
+      }
+    },
+    { row: fixture[0], t },
+  )
+  await page.getByText('重新读取', { exact: true }).click()
+  const fill = page.getByRole('button', { name: /补查过期/ })
+  await fill.click()
+  await expect(page.getByText(/无新观测 1/)).toBeVisible()
+  await expect(fill).toHaveCount(0)
+  await page.getByRole('button', { name: /查询额度/ }).click()
+  await page.getByText(/无新观测 1/).click()
+  await expect(page.getByRole('dialog')).toContainText('快照时间没有前进')
+  await expect(page.getByRole('dialog')).toContainText('上次剩余 6%')
+  await page.keyboard.press('Escape')
+  await page.getByText('重新读取', { exact: true }).click()
+  await expect(fill).toHaveCount(0)
+  await page.screenshot({ path: '../.runtime/pool13-receipt.png', fullPage: true })
+  await page.clock.fastForward(11 * 60000)
+  await expect(fill).toBeVisible()
+  await fill.click()
+  await expect(page.getByText(/额度未变 1/)).toBeVisible()
+  await expect(page.getByText('额度未变的账号已取得新快照。', { exact: true })).toBeVisible()
+  await expect(fill).toHaveCount(0)
+  expect(
+    await page.evaluate(
+      () => (window as any).calls.filter(([p]: string[]) => p === 'api/refresh').length,
+    ),
+  ).toBe(3)
+})
+
+test('未见新请求的老快照在总览、详情与账号表格可见，无需立即补查', async ({ page }) => {
+  await mount(page, 1)
+  await page.evaluate(
+    ({ row, t }) => {
+      const w = window as any
+      const prior = w.codexProxyPlugin.request
+      row.quota!.observed = t - 45 * 60000
+      row.idle = true
+      row.checkedAt = t
+      w.codexProxyPlugin.request = async (input: any) => {
+        const answer = await prior(input)
+        if (input.path === 'api/snapshot' || input.path === 'api/history') {
+          const result = JSON.parse(new TextDecoder().decode(answer.body))
+          result.rows = [row]
+          answer.body = new TextEncoder().encode(JSON.stringify(result)).buffer
+        }
+        return answer
+      }
+    },
+    { row: fixture[0], t },
+  )
+  await page.getByText('重新读取', { exact: true }).click()
+  await expect(page.locator('.balances')).toContainText('参考 0.06 份')
+  await expect(page.locator('.balances')).toContainText('45 分钟前')
+  await expect(page.getByRole('button', { name: /补查过期/ })).toHaveCount(0)
+  await page.getByRole('button', { name: /可参考 ↗/ }).click()
+  await expect(page.getByRole('dialog')).toContainText('参考剩余 6%')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: '账号', exact: true }).click()
+  await expect(page.locator('.profiles')).toContainText('参考 6%')
+  await expect(page.locator('.profiles')).toContainText('45 分钟前')
 })

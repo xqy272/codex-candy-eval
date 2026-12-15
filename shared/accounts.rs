@@ -24,6 +24,9 @@ fn invalid() -> PluginFault {
 pub(crate) struct RefreshRequest {
     client_key_id: Option<String>,
     account_ids: Vec<String>,
+    // Only Pool Insights needs the receipt. Preserve the legacy Candy response.
+    #[serde(skip)]
+    pub(crate) verify: bool,
 }
 
 pub(super) fn now_ms() -> i64 {
@@ -183,6 +186,8 @@ pub(crate) async fn refresh(
         ));
     }
     let mut results = BTreeMap::new();
+    let mut receipts = BTreeMap::new();
+    let verify = request.verify;
     // This is the explicit upstream operation. Keep it distinct from reading the page.
     let mut pending = JoinSet::new();
     let mut fill = |pending: &mut JoinSet<_>| {
@@ -190,18 +195,37 @@ pub(crate) async fn refresh(
             let id = account.to_owned();
             let host = host.clone();
             pending.spawn(async move {
+                let before = if verify {
+                    host.quota_facts(QuotaFactsQuery {
+                        account_id: id.clone(),
+                    })
+                    .await
+                    .ok()
+                    .filter(|v| v.account_id == id && v.schema_version == 1)
+                } else {
+                    None
+                };
+                let started = now_ms();
                 let result = host
                     .refresh_account_quota(QuotaFactsQuery {
                         account_id: id.clone(),
                     })
                     .await;
+                let at = result
+                    .as_ref()
+                    .ok()
+                    .filter(|v| v.account_id == id && v.schema_version == 1)
+                    .and_then(|v| v.observed_at_ms);
+                let was = before.as_ref().and_then(|v| v.observed_at_ms);
                 let status = match result {
+                    Ok(v) if v.account_id != id || v.schema_version != 1 => "failed",
+                    Ok(_) if verify => observation_status(was, at, started, now_ms()),
                     Ok(value) if value.observed_at_ms.is_some() => "updated",
                     Ok(_) => "unobserved",
                     Err(err) if err.code == ErrorCode::Unsupported => "unsupported",
                     Err(_) => "failed",
                 };
-                (id, status)
+                (id, status, was, at)
             });
         }
     };
@@ -209,9 +233,45 @@ pub(crate) async fn refresh(
         fill(&mut pending);
     }
     while let Some(result) = pending.join_next().await {
-        let (id, status) = result.map_err(|_| invalid())?;
+        let (id, status, was, at) = result.map_err(|_| invalid())?;
+        if verify {
+            receipts.insert(id.clone(), json!({"before":was,"observed":at}));
+        }
         results.insert(id, status);
         fill(&mut pending);
     }
-    Ok(json!({"results":results}))
+    if verify {
+        Ok(json!({"results":results,"receipts":receipts}))
+    } else {
+        Ok(json!({"results":results}))
+    }
+}
+
+// A non-null timestamp alone can still refer to a previously cached observation.
+fn observation_status(
+    before: Option<i64>,
+    after: Option<i64>,
+    started: i64,
+    finished: i64,
+) -> &'static str {
+    match after {
+        None => "unobserved",
+        Some(t) if t <= 0 || t > finished => "invalid",
+        Some(t) if t < started || before.is_some_and(|old| t <= old) => "unchanged",
+        Some(_) => "updated",
+    }
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+    #[test]
+    fn require_a_new_observation_for_this_call() {
+        assert_eq!(observation_status(Some(5), Some(5), 10, 15), "unchanged");
+        assert_eq!(observation_status(Some(12), Some(11), 10, 15), "unchanged");
+        assert_eq!(observation_status(None, Some(7), 10, 15), "unchanged");
+        assert_eq!(observation_status(None, None, 10, 15), "unobserved");
+        assert_eq!(observation_status(Some(5), Some(16), 10, 15), "invalid");
+        assert_eq!(observation_status(Some(5), Some(10), 10, 15), "updated");
+    }
 }
