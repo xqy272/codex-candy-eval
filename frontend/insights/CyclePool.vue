@@ -1,0 +1,301 @@
+<script setup lang="ts">
+import { computed, ref, watch, shallowReactive } from 'vue'
+import { ZCard, ZButton, ZDialog, ZTable, ZTag, ZSelect, ZInput, ZEmpty } from '@codex-proxy/ui'
+import { trackDialogViewport } from '../src/dialogViewport'
+import { post } from './data'
+import { type Account, num, planName } from './metrics'
+import { lifeStats, type LifeReport } from './lifespan'
+import { amount } from './economics'
+import { useCompactTable } from './layout'
+import Lifespan from './Lifespan.vue'
+import Paged from './Paged.vue'
+import InfoDialog from './InfoDialog.vue'
+const props = defineProps<{
+  accounts: Account[]
+  end: number
+  loading: boolean
+  error: string
+  partial: boolean
+}>()
+const compact = useCompactTable()
+const members = computed(() =>
+  props.accounts.filter(
+    (a) =>
+      a.row.profile?.auth === 'oauth' &&
+      !['', 'free', 'unknown'].includes(a.row.profile.plan?.trim().toLowerCase() || ''),
+  ),
+)
+const scope = computed(() => JSON.stringify(members.value.map((a) => a.row.id).sort()))
+const reports = shallowReactive(new Map<string, LifeReport>())
+const failed = shallowReactive(new Set<string>())
+const retry = ref(0),
+  selected = ref(''),
+  saving = ref(false)
+const offset = -new Date().getTimezoneOffset()
+const pending = computed(() => members.value.length - reports.size - failed.size)
+watch(
+  [scope, () => props.end, () => props.loading, () => props.error, retry],
+  (_, previous, cleanup) => {
+    let stopped = false
+    cleanup(() => {
+      stopped = true
+    })
+    if (previous?.[4] === retry.value || !previous?.length) {
+      reports.clear()
+      selected.value = ''
+    }
+    failed.clear()
+    if (props.loading || props.error) return
+    const ids = members.value.map((a) => a.row.id).filter((id) => !reports.has(id))
+    let index = 0
+    async function read() {
+      while (!stopped && index < ids.length) {
+        const id = ids[index++]
+        try {
+          const r = await post<LifeReport>('lifespan', { id, offset })
+          if (stopped) return
+          if (r.id !== id || !Array.isArray(r.cycles)) throw Error()
+          reports.set(id, r)
+        } catch {
+          if (!stopped) failed.add(id)
+        }
+      }
+    }
+    for (let i = 0; i < Math.min(3, ids.length); i++) void read()
+  },
+  { immediate: true },
+)
+const lines = computed(() =>
+  members.value.flatMap((a) => {
+    const r = reports.get(a.row.id)
+    if (!r) return []
+    const stats = lifeStats(r)
+    const limited = r.partial || r.truncated || r.quotaPartial
+    return [{ id: r.id, name: a.row.name, plan: a.plan, enabled: a.row.enabled, r, stats, limited }]
+  }),
+)
+const current = computed(() => lines.value.find((a) => a.id === selected.value))
+watch(selected, (id, _, cleanup) => {
+  if (id) cleanup(trackDialogViewport())
+})
+const term = ref(''),
+  sort = ref('活跃天数')
+const rows = computed(() => {
+  const q = term.value.toLowerCase().trim()
+  const metric = (a: (typeof lines.value)[number]) =>
+    sort.value === '观测跨度'
+      ? (a.stats.observed ?? -1)
+      : sort.value === '周额度'
+        ? (a.stats.shares ?? -1)
+        : sort.value === '成功请求'
+          ? a.r.success
+          : a.r.active
+  return lines.value
+    .filter((a) => (a.name + ' ' + a.id).toLowerCase().includes(q))
+    .sort((a, b) => metric(b) - metric(a) || a.name.localeCompare(b.name))
+})
+const pool = computed(() => {
+  let active = 0,
+    success = 0,
+    usage = 0,
+    known = 0,
+    usd = 0,
+    manual = 0,
+    work = 0,
+    costed = 0,
+    limited = 0
+  const plans = new Map<string, number>()
+  for (const { r, stats, limited: incomplete } of lines.value) {
+    active += r.active
+    success += r.success
+    usage += r.usage
+    known += r.known
+    usd += r.usd
+    if (r.purchase) manual++
+    if (incomplete) limited++
+    if (stats.work !== null) {
+      work += stats.work
+      costed++
+    }
+    for (const c of r.cycles)
+      if (c.plan && c.plan !== 'unknown')
+        plans.set(c.plan, (plans.get(c.plan) || 0) + c.points / 100)
+  }
+  return {
+    active,
+    success,
+    usage,
+    known,
+    usd,
+    manual,
+    work,
+    costed,
+    limited,
+    plans: [...plans].sort(([a], [b]) => a.localeCompare(b)),
+  }
+})
+const days = (n: number | null) => (n === null ? '—' : n + ' 天')
+const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
+</script>
+<template>
+  <p v-if="error" class="warn">{{ error }}</p>
+  <p v-else-if="loading">正在读取账号池…</p>
+  <ZEmpty v-else-if="!members.length" title="当前范围没有付费订阅账号" />
+  <template v-else>
+    <ZCard title="账号池周期">
+      <template #actions
+        ><InfoDialog title="周期如何计算">
+          <p>
+            未登记的账号自动读取近 45 天内 CPR
+            保留的记录。首次到末次成功的跨度包含空闲日，每个有成功请求的日期计一个活跃日。历史越短，可见跨度越短。
+          </p>
+          <p>
+            登记后按开始日至最后有效日或今天统计，最多读取 366
+            天。停用、闲置和提前重置不会自动判定失效、挽留或使用了重置卡。
+          </p>
+          <p>
+            同套餐内每消耗 100
+            个百分点算一份周额度。首条读数仅作基线，断档和重置不跨段累计。混合套餐按观测档位分别汇总。
+          </p>
+          <p>
+            已登记的账号使用采购价加卡费。自动观测跨度在约定天数内且已设采购价时，按购入一次估算。其余费用未知。周期采购合计与期间收支分开计算。
+          </p>
+        </InfoDialog></template
+      >
+      <div class="stack">
+        <div class="line">
+          <div class="controls" aria-live="polite">
+            <ZTag type="info">自动观测 {{ lines.length - pool.manual }} 个</ZTag
+            ><ZTag v-if="pool.manual">已登记 {{ pool.manual }} 个</ZTag>
+            <span v-if="pending"
+              >正在读取 {{ lines.length + failed.size }} / {{ members.length }}</span
+            >
+            <span class="warn" v-if="partial || pool.limited || failed.size">部分数据不完整</span>
+            <ZButton v-if="failed.size" :disabled="!!pending" @click="retry++"
+              >重试 {{ failed.size }} 个失败账号</ZButton
+            >
+          </div>
+          <span>自动观测近 45 天，以 CPR 留存为限</span>
+        </div>
+        <div class="money-grid" v-if="lines.length">
+          <div>
+            <span>活跃账号日</span><strong>{{ num(pool.active) }}</strong>
+          </div>
+          <div>
+            <span>成功请求</span><strong>{{ num(pool.success) }}</strong>
+          </div>
+          <div>
+            <span>CPR 记录金额</span><strong>{{ pool.known ? amount(pool.usd) : '—' }}</strong
+            ><small v-if="pool.usage">{{ num(pool.known) }} / {{ num(pool.usage) }} 条 USD</small>
+          </div>
+          <div>
+            <span>采购估算 · {{ pool.costed }} / {{ lines.length }} 个</span
+            ><strong>{{ pool.costed ? amount(pool.work, '¥') : '—' }}</strong>
+          </div>
+        </div>
+        <div class="controls" v-if="lines.length">
+          累计周额度
+          <ZTag v-for="[plan, n] in pool.plans" :key="plan"
+            >{{ planName(plan) }} · {{ shares(n) }}</ZTag
+          ><span v-if="!pool.plans.length">暂无可比较的观测</span>
+        </div>
+      </div></ZCard
+    >
+    <ZCard title="账号交付" v-if="lines.length">
+      <template #actions
+        ><div class="controls">
+          <ZInput
+            class="search"
+            type="search"
+            aria-label="搜索周期账号"
+            placeholder="账号名称或 ID"
+            clearable
+            v-model="term"
+          />
+          <ZSelect
+            class="filter"
+            aria-label="周期排序"
+            v-model="sort"
+            :options="
+              ['活跃天数', '观测跨度', '周额度', '成功请求'].map((value) => ({
+                label: value + ' ↓',
+                value,
+              }))
+            "
+          /></div
+      ></template>
+      <Paged :items="rows" label="周期账号" :key="term + sort" v-slot="{ rows: items }">
+        <ZTable
+          :data="items"
+          :columns="
+            compact
+              ? [{ key: 'name', label: '账号与用量', kind: 'custom' }]
+              : [
+                  { key: 'name', label: '账号', kind: 'custom', minWidth: 180 },
+                  { key: 'observed', label: '观测跨度', kind: 'numeric' },
+                  { key: 'active', label: '活跃天数', kind: 'numeric' },
+                  { key: 'success', label: '成功请求', kind: 'numeric' },
+                  { key: 'shares', label: '周额度', kind: 'numeric' },
+                  { key: 'usd', label: 'CPR 金额', kind: 'numeric' },
+                  { key: 'work', label: '采购估算', kind: 'numeric' },
+                ]
+          "
+        >
+          <template #name="{ row }">
+            <div class="controls">
+              <ZButton
+                class="account-link"
+                type="primary"
+                variant="link"
+                :title="row.name"
+                @click="selected = row.id"
+                ><span class="ellipsis">{{ row.name }}</span></ZButton
+              >
+              <ZTag v-if="row.r.purchase" size="small">{{
+                row.r.purchase.last != null ? '已结束' : '已登记'
+              }}</ZTag>
+              <ZTag v-if="!row.enabled" size="small">停用</ZTag>
+              <ZTag v-if="row.limited" type="warning" size="small">部分</ZTag>
+            </div>
+            <template v-if="compact"
+              ><span
+                >跨度 {{ days(row.stats.observed) }} · 活跃 {{ days(row.r.active) }} ·
+                {{ num(row.r.success) }} 次成功</span
+              >
+              <small
+                >周额度 {{ shares(row.stats.shares) }} · CPR
+                {{ row.r.known ? amount(row.r.usd) : '—' }} · 采购
+                {{ amount(row.stats.work, '¥') }}</small
+              ></template
+            >
+          </template>
+          <template #observed="{ row }">{{ days(row.stats.observed) }}</template
+          ><template #active="{ row }">{{ days(row.r.active) }}</template
+          ><template #success="{ row }">{{ num(row.r.success) }}</template>
+          <template #shares="{ row }">{{ shares(row.stats.shares) }}</template
+          ><template #usd="{ row }">{{ row.r.known ? amount(row.r.usd) : '—' }}</template
+          ><template #work="{ row }">{{ amount(row.stats.work, '¥') }}</template>
+        </ZTable></Paged
+      ></ZCard
+    >
+    <ZDialog
+      :model-value="!!current"
+      :title="current?.name || '账号周期'"
+      width="58rem"
+      :draggable="false"
+      @update:model-value="
+        (v) => {
+          if (!v && !saving) selected = ''
+        }
+      "
+    >
+      <Lifespan
+        v-if="current"
+        :key="current.id"
+        :initial="current.r"
+        @updated="(r) => reports.set(r.id, r)"
+        @busy="saving = $event"
+      />
+    </ZDialog>
+  </template>
+</template>

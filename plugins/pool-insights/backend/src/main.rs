@@ -71,6 +71,7 @@ struct Query {
     days: Option<u8>,
     window: Option<String>,
     model: Option<String>,
+    estimate: Option<bool>,
 }
 
 fn invalid() -> PluginFault {
@@ -175,6 +176,7 @@ async fn dispatch(
                 end,
                 q.days.unwrap_or(1),
                 q.window.as_deref().unwrap_or("summary"),
+                q.estimate.unwrap_or(false),
             )
             .await;
         }

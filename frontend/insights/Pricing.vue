@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InfoDialog from './InfoDialog.vue'
 import { computed, ref, onMounted, watch } from 'vue'
 import {
   ZButton,
@@ -168,6 +169,18 @@ onMounted(() => sync())
     >
       <template #actions>
         <div class="controls">
+          <InfoDialog title="成本说明">
+            <p>
+              成本与价格一起保存。采购价按天摊销，风险准备金只计采购价。固定开销在已保存的全部订阅账号间均分，含停用账号。新增账号后需重新保存。
+            </p>
+            <p>
+              收费 Key 按 API 等价值乘单价计算，其他 Key 仅计成本。自动估算可用 CPR
+              美元金额补算收入。
+            </p>
+            <p>
+              自定义型号仅使用填写的标准和长输入价格。长输入留空时按标准价，其他服务档留空。后续改价从保存时生效。
+            </p>
+          </InfoDialog>
           <ZButton size="small" @click="sync()" :disabled="busy">重新载入价格</ZButton>
           <ZButton
             v-if="data && !scoped"
@@ -202,11 +215,6 @@ onMounted(() => sync())
           <small v-if="!data.catalog" class="warn"
             >CPR
             价格目录不可用。仍可保存成本和手填价格，已有的目录价沿用上次快照。缺价用量暂不计价。</small
-          >
-          <small
-            >本页成本和下方模型价格一起保存。{{
-              data.version === null ? '若不勾选回算，' : '后续改价'
-            }}从保存时生效，覆盖完整时段后显示毛利。</small
           >
           <div class="price-grid">
             <div>
@@ -261,11 +269,7 @@ onMounted(() => sync())
               />
             </div>
           </div>
-          <small
-            >保存时纳入
-            {{ members.length }}
-            个订阅账号，含停用账号。采购价按天摊销，风险准备金只计采购价。固定开销在保存的全部订阅账号间均分。新增账号后请再保存一次。</small
-          >
+          <span>本次保存覆盖 {{ members.length }} 个订阅账号，含停用账号。</span>
           <h3>收费 Key</h3>
           <ZSelect
             multiple
@@ -286,9 +290,7 @@ onMounted(() => sync())
               >{{ '已失效 · ' + id.slice(-6) }}</ZTag
             >
           </div>
-          <small
-            >预计收入按所选 Key 的 API 等价值乘收费单价计算。其余 Key 仅计成本，不计收入。</small
-          >
+          <small>未选中的 Key 计为自用。</small>
           <h3>单独采购价</h3>
           <div class="controls">
             <ZSelect
@@ -338,10 +340,7 @@ onMounted(() => sync())
       <div class="stack" :inert="busy">
         <div class="line">
           <small v-if="data.catalog"
-            >本次保存将冻结当前目录（{{
-              Object.keys(data.catalog ?? {}).length
-            }}
-            个型号）。自定义型号仅按所填标准档与长输入档估价，未单列长输入时两档同价。其他服务档留空。</small
+            >本次保存将冻结当前目录（{{ Object.keys(data.catalog ?? {}).length }} 个型号）。</small
           >
           <ZButton size="small" @click="manual" :disabled="draft.manual.length >= 100"
             >添加模型价格</ZButton

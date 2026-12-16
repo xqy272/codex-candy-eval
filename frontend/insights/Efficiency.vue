@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InfoDialog from './InfoDialog.vue'
 import { computed, ref, watch } from 'vue'
 import { ZCard, ZButton, ZEmpty, ZInputNumber, ZTag, ZTable } from '@codex-proxy/ui'
 import { amount, efficiency, type Report } from './economics'
@@ -25,24 +26,37 @@ const percent = (n: number | null) => (n === null ? '—' : (n > 0 ? '+' : '') +
     title="资源效率"
     :description="weekly ? '按每 100 个周额度百分点折算' : '按每 100 个 5H 额度百分点折算'"
   >
-    <template #actions v-if="weekly">
+    <template #actions>
       <div class="controls">
-        假设利用率
-        <ZInputNumber
-          class="daily"
-          v-model="utilization"
-          aria-label="假设利用率"
-          :min="1"
-          :max="100"
-          unit="%"
-        />
+        <InfoDialog title="折算说明">
+          <p>
+            同一账号在 10 分钟内的连续观测合并后再按模型归类。同套餐、同窗口内累计至少 5
+            个百分点后才折算。已计价的零增量区间一并累计，混合模型单列。外部使用和整数读数会影响估算。
+          </p>
+          <p v-if="report.days === 1">
+            切换到近 7 天，可比较最近 24 小时与此前 6 天去加价后的单位额度价值。
+          </p>
+          <p v-else>
+            变化按去加价后的单位额度价值计算，比较最近 24 小时与此前 6 天。两段都需达到 5
+            个百分点。变化可能来自缓存、档位或价格调整，不能单独证明上游变更额度。
+          </p>
+          <p v-if="weekly">
+            每 $1
+            成本按参与账号的期间日均成本折算一周，结合消耗百分点和假设利用率计算。修改假设不改变期间收支。
+          </p> </InfoDialog
+        ><template v-if="weekly"
+          >假设利用率
+          <ZInputNumber
+            class="daily"
+            v-model="utilization"
+            aria-label="假设利用率"
+            :min="1"
+            :max="100"
+            unit="%"
+        /></template>
       </div>
     </template>
     <div class="stack">
-      <small
-        >同一账号在 10 分钟内的连续观测合并后再按模型归类。同套餐、同窗口内累计至少 5
-        个百分点后才折算。已计价的零增量区间一并累计，混合模型单列。外部使用和整数读数会影响估算。</small
-      >
       <ZEmpty
         v-if="!rows.length"
         title="尚无匹配的额度区间"
@@ -106,17 +120,6 @@ const percent = (n: number | null) => (n === null ? '—' : (n > 0 ? '+' : '') +
           <template #unit="{ row }">{{ amount(row.unit, '¥', 4) }}</template>
         </ZTable>
       </Paged>
-      <small v-if="report.days === 1"
-        >切换到近 7 天，可比较最近 24 小时与此前 6 天去加价后的单位额度价值。</small
-      >
-      <small v-else
-        >变化按去加价后的单位额度价值计算，比较最近 24 小时与此前 6 天。两段都需达到 5
-        个百分点。变化可能来自缓存、档位或价格调整，不能单独证明上游变更额度。</small
-      >
-      <small v-if="weekly"
-        >每 $1
-        成本按参与账号的期间日均成本折算一周，结合消耗百分点和假设利用率计算。修改假设不改变期间收支。</small
-      >
     </div>
   </ZCard>
   <ZCard

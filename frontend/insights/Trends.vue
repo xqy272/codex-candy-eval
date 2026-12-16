@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InfoDialog from './InfoDialog.vue'
 import { computed, ref, watch } from 'vue'
 import { ZButton, ZCard, ZCheckbox, ZEmpty, ZSelect, ZTag } from '@codex-proxy/ui'
 import { post } from './data'
@@ -47,6 +48,7 @@ type Trend = {
   missing: number
   skipped: number
   version: number | null
+  estimatedBefore?: number | null
   coverage: { unmatched: number; unpriced: number }
 }
 const kind = ref(props.clientKey ? 'traffic' : 'week')
@@ -225,7 +227,11 @@ const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
             每小时一个点，缺测断线</small
           >
           <ZTag v-if="quota" size="small">{{
-            result.version === null ? '目录价预览' : '价格版本 ' + result.version
+            result.estimatedBefore
+              ? '含首版价格回算'
+              : result.version === null
+                ? '目录价预览'
+                : '价格版本 ' + result.version
           }}</ZTag>
           <ZSelect
             v-else
@@ -357,17 +363,19 @@ const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
             "
           />
         </div>
-        <small v-if="quota"
-          >仅统计订阅账号。近 12 小时按账号和重置周期合并，每组至少 5
-          个百分点，按消耗百分点取加权中位数。曲线按区间结束时间归入小时，按套餐汇总等价值 ÷
-          消耗百分点 × 100。未匹配 {{ result.coverage.unmatched }} 条，缺价区间涉及
-          {{ result.coverage.unpriced }} 条。估算受价格、缓存和使用方式影响。</small
-        >
-        <small v-else
-          >按请求开始时间分组。输出速度为成功请求的输出 Token
-          合计除以对应请求耗时总秒数，包含等待、传输和生成。P50、P95
-          表示端到端耗时分位数。缓存命中按可比输入加权。API Key 上游单列。</small
-        >
+        <InfoDialog title="趋势计算说明">
+          <p v-if="quota">
+            仅统计订阅账号。近 12 小时按账号和重置周期合并，每组至少 5
+            个百分点，按消耗百分点取加权中位数。曲线按区间结束时间归入小时，按套餐汇总等价值 ÷
+            消耗百分点 × 100。未匹配 {{ result.coverage.unmatched }} 条，缺价区间涉及
+            {{ result.coverage.unpriced }} 条。估算受价格、缓存和使用方式影响。
+          </p>
+          <p v-else>
+            按请求开始时间分组。输出速度为成功请求的输出 Token
+            合计除以对应请求耗时总秒数，包含等待、传输和生成。P50、P95
+            表示端到端耗时分位数。缓存命中按可比输入加权。API Key 上游单列。
+          </p>
+        </InfoDialog>
       </template>
     </div>
   </ZCard>

@@ -227,6 +227,7 @@ pub async fn report(
     if quota {
         ledger.preview(host).await
     }
+    let estimated_before = ledger.extend_preview(start);
     let partial = scan(host, start, end, key, None, |r| {
         let d = &r.data;
         let Some(id) = d.account_ref.as_ref() else {
@@ -335,7 +336,7 @@ pub async fn report(
     }
     Ok(
         json!({"start":start,"end":end,"lines":lines,"models":models,"partial":partial,"version":version,
-        "skipped":skipped,"coverage":coverage,"missing":ids.len()-profiles.len()}),
+        "estimatedBefore":estimated_before,"skipped":skipped,"coverage":coverage,"missing":ids.len()-profiles.len()}),
     )
 }
 

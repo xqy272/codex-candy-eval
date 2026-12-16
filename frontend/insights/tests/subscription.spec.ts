@@ -15,6 +15,9 @@ const stats: Amounts = {
   long: 4,
   hosted: 82,
   known: 10,
+  resolved: 0,
+  fallback: 0,
+  substitute: 0,
 }
 const report: Report = {
   start: t - 7 * 86400000,
@@ -410,17 +413,24 @@ test('成本卡顶部能直接保存，价格目录读取失败仍可保存采�
 test('账号周期编辑、实际消耗和窄屏', async ({ page }) => {
   await mount(page)
   await page.getByRole('radio', { name: '账号周期' }).click()
-  await expect(page.getByText('1.25 份', { exact: true })).toBeVisible()
-  await page.getByRole('combobox', { name: '周期账号' }).click()
-  await page.getByRole('option', { name: /West/ }).click()
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () => (window as any).calls.filter(([p]: any) => p === 'api/lifespan').at(-1)[1].id,
-      ),
-    )
-    .toBe('b')
+  await expect(page.getByText('Plus · 2.5 份')).toBeVisible()
+  await expect(page.getByText('36', { exact: true })).toBeVisible()
+  await expect(page.getByText('自动观测 2 个')).toBeVisible()
+  await expect(page.locator('table')).not.toContainText('Relay')
+  await page.getByLabel('搜索周期账号').fill('West')
+  await expect(page.locator('table')).not.toContainText('North')
+  await page.getByRole('button', { name: 'West', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(page.getByLabel('搜索周期账号')).toHaveValue('West')
+  expect(
+    await page.evaluate(
+      () => (window as any).calls.filter(([path]: any) => path === 'api/lifespan').length,
+    ),
+  ).toBe(2)
+  await page.getByRole('button', { name: 'West', exact: true }).click()
+  await expect(page.getByRole('dialog')).toContainText('1.25 份')
   await page.getByText('登记周期', { exact: true }).click()
+  await expect(page.getByRole('textbox', { name: '开始使用日', exact: true })).not.toHaveValue('')
   await page.getByRole('textbox', { name: '开始使用日', exact: true }).click()
   await page
     .getByRole('textbox', { name: '开始使用日', exact: true })
@@ -460,4 +470,64 @@ test('额度趋势缺测断线、键盘定位、性能维度和套餐选择', as
   await expect(chart.locator('g')).toHaveCount(2)
   await page.setViewportSize({ width: 320, height: 850 })
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
+
+test('零条 Token 计价仍展示 CPR 金额和原因，自动估算不改历史', async ({ page }) => {
+  await mount(page)
+  await page.evaluate(() => {
+    const bridge = (window as any).codexProxyPlugin,
+      request = bridge.request
+    bridge.request = async (p: any) => {
+      const res = await request(p)
+      if (p.path === 'api/economics') {
+        const auto = JSON.parse(new TextDecoder().decode(p.body)).estimate
+        const data = JSON.parse(new TextDecoder().decode(res.body))
+        data.groups = data.groups.slice(0, 1)
+        Object.assign(data.groups[0].stats, {
+          count: 2213,
+          priced: 0,
+          known: 1928,
+          hosted: 289.14,
+          reference: 0,
+          base: 0,
+          billed: 0,
+          revenue: auto ? 43.371 : 0,
+          resolved: auto ? 1928 : 0,
+          fallback: auto ? 1928 : 0,
+          substitute: auto ? 289.14 : 0,
+        })
+        data.reasons = auto ? { tokens: 2213 } : { history: 2213 }
+        data.estimatedBefore = auto ? data.end - 100 : null
+        res.body = new TextEncoder().encode(JSON.stringify(data)).buffer
+      }
+      return res
+    }
+  })
+  await choose(page, '核算时段', '近 7 天')
+  await expect(page.locator('.money-grid')).toContainText('$289.14')
+  await expect(page.locator('.money-grid')).toContainText('¥43.37')
+  await expect(page.locator('.money-grid')).not.toContainText('$0.00')
+  await expect(page.locator('table')).toContainText('$289.14')
+  await page.getByRole('button', { name: '计价详情' }).click()
+  await expect(page.getByRole('dialog')).toContainText('Token 缺失或不一致')
+  await page.keyboard.press('Escape')
+  await page.getByRole('radio', { name: '仅历史价' }).click()
+  await expect(page.locator('.money-grid')).toContainText('$289.14')
+  await expect(page.locator('.money-grid')).not.toContainText('¥43.37')
+  await page.getByRole('button', { name: '计价详情' }).click()
+  await expect(page.getByRole('dialog')).toContainText('早于首版价格')
+})
+test('自动观测按本地日期计跨度，跨约定周期不推断续费', () => {
+  const r = {
+    purchase: null,
+    offset: 480,
+    first: 15 * 3600000,
+    last: 16 * 3600000,
+    cycles: [],
+    active: 2,
+    defaults: [60, 30],
+  } as unknown as LifeReport
+  expect(lifeStats(r)).toMatchObject({ elapsed: 2, work: 60, calendarCost: 30 })
+  expect(lifeStats({ ...r, last: 31 * 86400000 })).toMatchObject({ elapsed: 32, work: null })
+  expect(lifeStats({ ...r, first: null, last: null })).toMatchObject({ elapsed: null, work: null })
 })

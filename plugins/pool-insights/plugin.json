@@ -3,7 +3,7 @@
   "name": "codex-pool-insights",
   "publisher": "cloudops",
   "displayName": "账号池分析",
-  "version": "1.4.21",
+  "version": "1.4.22",
   "description": "额度预测、账号对比、缓存与订阅经济性",
   "license": "MIT",
   "engines": {

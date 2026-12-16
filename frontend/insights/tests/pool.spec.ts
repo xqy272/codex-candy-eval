@@ -786,7 +786,12 @@ test('连续两次查询同一旧快照，刷新只读不催第三次，新快�
   const fill = page.getByRole('button', { name: /补查过期/ })
   await fill.click()
   await expect(page.getByText(/无新观测 1/)).toBeVisible()
+  await expect(page.getByRole('dialog')).toContainText('无新观测')
+  await page.keyboard.press('Escape')
   await expect(fill).toHaveCount(0)
+  await page.getByRole('button', { name: '上次查询' }).click()
+  await expect(page.getByRole('dialog')).toContainText('无新观测')
+  await page.keyboard.press('Escape')
   await page.getByRole('button', { name: /查询额度/ }).click()
   await page.getByText(/无新观测 1/).click()
   await expect(page.getByRole('dialog')).toContainText('快照时间没有前进')
@@ -800,6 +805,10 @@ test('连续两次查询同一旧快照，刷新只读不催第三次，新快�
   await fill.click()
   await expect(page.getByText(/额度未变 1/)).toBeVisible()
   await expect(page.getByText('额度未变的账号已取得新快照。', { exact: true })).toBeVisible()
+  await page.clock.runFor(400)
+  await expect(page.getByRole('dialog')).toHaveCSS('opacity', '1')
+  await page.getByRole('dialog').getByRole('button', { name: '额度未变 1' }).click({ trial: true })
+  await page.screenshot({ path: '../.runtime/receipt22.png' })
   await expect(fill).toHaveCount(0)
   expect(
     await page.evaluate(

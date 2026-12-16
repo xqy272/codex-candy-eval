@@ -39,10 +39,17 @@ export type LifeReport = {
 }
 export const dateText = (day: number) => new Date(day * dayMs).toISOString().slice(0, 10)
 export const ordinal = (date: string) => Date.parse(date + 'T00:00:00Z') / dayMs
+export const localDay = (t: number, offset: number) => Math.floor((t + offset * 60000) / dayMs)
 export function lifeStats(r: LifeReport) {
   const p = r.purchase
-  const elapsed = p ? (p.last ?? r.today) - p.start + 1 : null
-  const work = p ? p.price + p.cardCost : null
+  const start = r.first != null ? localDay(r.first, r.offset) : null
+  const observed = start !== null && r.last != null ? localDay(r.last, r.offset) - start + 1 : null
+  const elapsed = p ? (p.last ?? r.today) - p.start + 1 : observed
+  const work = p
+    ? p.price + p.cardCost
+    : r.defaults && r.defaults[0] > 0 && elapsed && elapsed <= r.defaults[1] && !r.partial
+      ? r.defaults[0]
+      : null
   const days = elapsed !== null && p ? elapsed - p.days : null
   const deadline = p ? p.start + p.days + p.grace - 1 : null
   const plans = new Set(r.cycles.map((c) => c.plan))
@@ -50,6 +57,8 @@ export function lifeStats(r: LifeReport) {
   const shares = same ? r.cycles.reduce((s, c) => s + c.points, 0) / 100 : null
   const reliable = !r.partial && !r.truncated
   return {
+    start,
+    observed,
     elapsed,
     work,
     days,

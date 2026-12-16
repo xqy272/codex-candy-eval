@@ -209,15 +209,53 @@ impl Ledger {
             self.books.push(catalog(host).await.unwrap_or_default());
         }
     }
-    pub fn quote(&self, d: &UsageRecordData) -> Option<Quote> {
-        let version = self.versions.iter().rev().find(|v| v.at <= d.started_at_ms);
-        let book = if self.versions.is_empty() {
-            self.books.first()?
+    // Operate only on the transient report ledger. Never save an inferred start.
+    pub fn extend_preview(&mut self, start: i64) -> Option<i64> {
+        let v = self.versions.first_mut().filter(|v| v.at > start)?;
+        Some(std::mem::replace(&mut v.at, start))
+    }
+    fn version(&self, d: &UsageRecordData) -> Option<&Version> {
+        self.versions.iter().rev().find(|v| v.at <= d.started_at_ms)
+    }
+    pub fn sale(&self, d: &UsageRecordData) -> Option<f64> {
+        let v = self.version(d)?;
+        Some(if v.config.billed.contains(&d.client_key_ref) {
+            v.config.sale
         } else {
-            self.books.get(version?.book)?
+            0.
+        })
+    }
+    pub fn quote(&self, d: &UsageRecordData) -> Option<Quote> {
+        self.calculate(d).ok()
+    }
+    pub fn calculate(&self, d: &UsageRecordData) -> Result<Quote, &'static str> {
+        let book = if self.versions.is_empty() {
+            self.books.first()
+        } else {
+            self.books.get(self.version(d).ok_or("history")?.book)
+        }
+        .filter(|b| !b.is_empty())
+        .ok_or("catalog")?;
+        let raw = d.model.as_deref().ok_or("model")?.trim();
+        let normalized = raw.to_ascii_lowercase();
+        let name = normalized.strip_prefix("openai/").unwrap_or(&normalized);
+        // CPR 3.65.0 verified aliases. Prefer a price saved for the exact model.
+        let alias = match name {
+            "gpt-daybreak-blue-latest" => "gpt-5.6-sol",
+            "gpt-daybreak-red-latest" => "gpt-5.6-cyber",
+            "gpt-5.5-2026-04-23" => "gpt-5.5",
+            "gpt-5.5-pro-2026-04-23" => "gpt-5.5-pro",
+            "gpt-5.4-2026-03-05" => "gpt-5.4",
+            "gpt-5.4-mini-2026-03-17" => "gpt-5.4-mini",
+            "gpt-5.4-nano-2026-03-17" => "gpt-5.4-nano",
+            "gpt-5.4-pro-2026-03-05" => "gpt-5.4-pro",
+            _ => name,
         };
-        let model = d.model.as_deref()?;
-        let bands = book.get(model)?;
+        let bands = book
+            .get(raw)
+            .or_else(|| book.get(name))
+            .or_else(|| book.get(alias))
+            .ok_or("model")?;
         let tier = match d
             .service_tier
             .as_deref()
@@ -230,19 +268,22 @@ impl Ledger {
             "priority" | "fast" => "fast",
             "flex" => "flex",
             "ultrafast" => "ultrafast",
-            _ => return None,
+            _ => return Err("tier"),
         };
         let t = &d.tokens;
         if t.image_input_tokens.is_some_and(|x| x.0 > 0)
             || t.image_output_tokens.is_some_and(|x| x.0 > 0)
         {
-            return None;
+            return Err("image");
         }
-        let input = t.input_tokens?.0;
-        let cache = t.cached_input_tokens?.0;
-        let output = t.output_tokens?.0;
+        let input = t.input_tokens.ok_or("tokens")?.0;
+        let cache = t.cached_input_tokens.ok_or("tokens")?.0;
+        let output = t.output_tokens.ok_or("tokens")?.0;
         let write = t.cache_write_input_tokens.unwrap_or_default().0;
-        let uncached = input.checked_sub(cache)?.checked_sub(write)?;
+        let uncached = input
+            .checked_sub(cache)
+            .and_then(|n| n.checked_sub(write))
+            .ok_or("tokens")?;
         let amount = |r: &Rates| {
             (uncached as f64 * r[0]
                 + cache as f64 * r[1]
@@ -250,22 +291,22 @@ impl Ledger {
                 + write as f64 * r[3])
                 / 1e6
         };
-        let base = amount(bands.get(tier)?);
+        let base = amount(bands.get(tier).ok_or("tier")?);
         let long = input > 272_000;
         let reference = if long
             && (bands.contains_key("long_standard")
                 || bands.contains_key(&format!("long_{tier}"))
-                || matches!(model, "gpt-5.5-cyber" | "gpt-5.6-cyber"))
+                || matches!(alias, "gpt-5.5-cyber" | "gpt-5.6-cyber"))
         {
-            amount(bands.get(&format!("long_{tier}"))?)
+            amount(bands.get(&format!("long_{tier}")).ok_or("tier")?)
         } else {
             base
         };
-        let billed = version.is_some_and(|v| v.config.billed.contains(&d.client_key_ref));
-        let revenue = version
-            .filter(|_| billed)
-            .map_or(0., |v| reference * v.config.sale);
-        Some(Quote {
+        let billed = self
+            .version(d)
+            .is_some_and(|v| v.config.billed.contains(&d.client_key_ref));
+        let revenue = self.sale(d).unwrap_or_default() * reference;
+        Ok(Quote {
             reference,
             base,
             long,
@@ -374,7 +415,7 @@ pub async fn handle(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFa
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use gateway_plugin_sdk::call::services::usage::{
         UsageCost, UsageCount, UsageOutcome, UsageTokens,
@@ -397,7 +438,7 @@ mod tests {
             ..Default::default()
         }
     }
-    fn request(at: i64) -> UsageRecordData {
+    pub(crate) fn request(at: i64) -> UsageRecordData {
         UsageRecordData {
             started_at_ms: at,
             completed_at_ms: Some(at + 1),
@@ -471,6 +512,27 @@ mod tests {
         assert!(l.quote(&d).is_none());
         d.tokens.cached_input_tokens = None;
         assert!(l.quote(&d).is_none());
+    }
+    #[test]
+    fn preview_is_local_and_preserves_prices_and_members() {
+        let mut l = Ledger::default();
+        let mut c = config();
+        c.manual[0].model = "gpt-5.6-sol".into();
+        l.append(DAY, DAY, c, vec!["a".into()], Book::new())
+            .unwrap();
+        let mut r = request(1);
+        r.model = Some("OpenAI/GPT-Daybreak-Blue-latest".into());
+        assert_eq!(l.calculate(&r).err(), Some("history"));
+        assert_eq!(l.extend_preview(0), Some(DAY));
+        assert!(l.quote(&r).unwrap().long);
+        assert_eq!(l.extend_preview(0), None);
+        let costs = l.costs(&["a".into(), "b".into()], 0, DAY);
+        assert_eq!(costs["a"], Some(3.2));
+        assert_eq!(costs["b"], None);
+        r.tokens.input_tokens = None;
+        assert_eq!(l.calculate(&r).err(), Some("tokens"));
+        r.model = Some("gpt-5.6-sol-future".into());
+        assert_eq!(l.calculate(&r).err(), Some("model"));
     }
     #[test]
     fn retention_keeps_boundary_and_remaps_books() {

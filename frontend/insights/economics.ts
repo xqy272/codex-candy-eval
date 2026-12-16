@@ -27,6 +27,9 @@ export type Amounts = {
   revenue: number
   hosted: number
   known: number
+  resolved: number
+  fallback: number
+  substitute: number
   input: number
   cached: number
   output: number
@@ -54,6 +57,8 @@ export type Report = {
   version: number | null
   partial: boolean
   missingProfiles: number
+  estimatedBefore?: number | null
+  reasons?: Record<string, number>
   duplicates: number
   plans: Record<string, string>
   groups: { id: string; model: string; key: string; stats: Amounts }[]
@@ -90,12 +95,16 @@ export function total(list: Amounts[]): Amounts {
     revenue: 0,
     hosted: 0,
     known: 0,
+    resolved: 0,
+    fallback: 0,
+    substitute: 0,
     input: 0,
     cached: 0,
     output: 0,
     long: 0,
   }
-  for (const a of list) for (const k of Object.keys(result) as (keyof Amounts)[]) result[k] += a[k]
+  for (const a of list)
+    for (const k of Object.keys(result) as (keyof Amounts)[]) result[k] += a[k] ?? 0
   return result
 }
 export function byGroup<T>(list: T[], field: (r: T) => string) {
@@ -121,7 +130,12 @@ export function economics(r: Report, scoped: boolean) {
     accounts.length && !r.missingProfiles && accounts.every((a) => a.cost !== null)
       ? accounts.reduce((s, a) => s + a.cost!, 0)
       : null
-  const profit = ready && cost !== null ? all.revenue - cost : null
+  const revenueReady =
+    r.version !== null &&
+    !r.partial &&
+    !r.missingProfiles &&
+    all.priced + all.resolved === all.count
+  const profit = revenueReady && cost !== null ? all.revenue - cost : null
   const accountMap = new Map(accounts.map((a) => [a.id, a]))
   // Allocate only within a subscription, including self use. Idle cost stays in the pool.
   const keys = [...byGroup(r.groups, (g) => g.key)].map(([id, list]) => {
@@ -143,7 +157,7 @@ export function economics(r: Report, scoped: boolean) {
     stats: total(list.map((g) => g.stats)),
     cost: null,
   }))
-  return { all, complete, cost, profit, idle, accounts, keys, models }
+  return { all, complete, revenueReady, cost, profit, idle, accounts, keys, models }
 }
 export function efficiency(r: Report, utilization: number) {
   const groups = byGroup(r.samples, (s) => JSON.stringify([s.plan, s.model]))

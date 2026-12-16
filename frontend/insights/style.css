@@ -624,3 +624,40 @@ body .z-modal-panel {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.subscription small,
+.info-body > p,
+.subscription .eff-day {
+  font-size: 14px;
+}
+.subscription .money-grid > div > :first-child {
+  color: var(--muted);
+  font-size: 14px;
+}
+.subscription .money-grid strong {
+  font-variant-numeric: tabular-nums;
+}
+.subscription .money-grid > div {
+  gap: 4px;
+}
+.subscription .money-grid {
+  row-gap: 20px;
+}
+@media (min-width: 961px) {
+  .finance-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    padding-block: 6px;
+  }
+  .finance-grid > div + div {
+    border-inline-start: 1px solid var(--edge);
+    padding-inline-start: 16px;
+  }
+  .finance-grid > div:first-child strong {
+    color: var(--accent);
+  }
+}
+@media (max-width: 430px) {
+  .money-grid > div > strong:last-child {
+    grid-column: auto;
+  }
+}

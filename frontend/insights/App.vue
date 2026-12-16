@@ -23,7 +23,7 @@ import {
   CloudDownload,
   Calculator,
 } from '@lucide/vue'
-import { ref, computed, watch, onUnmounted } from 'vue'
+import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
 import { trackDialogViewport } from '../src/dialogViewport'
 import { usePool } from './data'
 import { deferredCheck, needsCheck, type Outcome } from './refresh'
@@ -202,6 +202,7 @@ const schedule = computed(() => {
     }
   return [...items].sort((a, b) => a[0] - b[0])
 })
+const dialog = ref<{ focus: () => void }>()
 const drawer = ref(false),
   title = ref(''),
   ids = ref(new Set<string>()),
@@ -212,6 +213,7 @@ function show(list: string[], heading: string) {
   ids.value = new Set(list)
   title.value = heading
   limit.value = 40
+  if (drawer.value) void nextTick(() => dialog.value?.focus())
   drawer.value = true
 }
 function inspectSelection() {
@@ -284,6 +286,23 @@ const stale = computed(() =>
     .map((a) => a.row.id),
 )
 const latestQuery = computed(() => Math.max(0, ...[...report.value.values()].map((r) => r.at)))
+function receipt() {
+  show([], '上次查询 · ' + stamp(latestQuery.value))
+}
+watch(busy, (running, wasRunning) => {
+  if (
+    wasRunning &&
+    !running &&
+    !drawer.value &&
+    (results.value.length || retryIds.value.length) &&
+    !document.querySelector('[aria-modal="true"]:not(:has([data-pool-drawer]))')
+  )
+    receipt()
+})
+function retryFailed() {
+  drawer.value = false
+  void refresh(retryIds.value)
+}
 const noUpdate = computed(() => results.value.find((r) => r.label === '无新观测')?.ids ?? [])
 const stamp = (at: number | null) =>
   at
@@ -402,6 +421,12 @@ const compact = useCompactTable()
           </div>
           <div class="controls">
             <ZButton
+              v-if="!busy && (results.length || paused.size || retryIds.length)"
+              variant="text"
+              @click="receipt"
+              >上次查询{{ retryIds.length ? ' · ' + retryIds.length + ' 失败' : '' }}</ZButton
+            >
+            <ZButton
               type="primary"
               @click="load()"
               title="仅读取 CPR 已有观测"
@@ -505,43 +530,7 @@ const compact = useCompactTable()
       请求记录不完整，无法判定无请求账号。
     </p>
     <p v-if="error" class="warn">{{ error }}</p>
-    <ZCard
-      padding="compact"
-      class="receipt stack"
-      v-if="!busy && (results.length || paused.size || retryIds.length)"
-      aria-live="polite"
-    >
-      <div class="controls">
-        <b v-if="results.length">上次查询 · {{ stamp(latestQuery) }}</b>
-        <ZButton
-          variant="link"
-          type="primary"
-          v-for="r in results"
-          :key="r.label"
-          @click="show(r.ids, '上次查询 · ' + r.label)"
-        >
-          {{ r.label }} {{ r.ids.length }}
-        </ZButton>
-        <ZButton v-if="retryIds.length" :disabled="busy || !!status" @click="refresh(retryIds)">
-          重试失败项 ({{ retryIds.length }})
-        </ZButton>
-        <ZButton v-if="results.length" variant="text" size="small" @click="report = new Map()">
-          收起结果
-        </ZButton>
-      </div>
-      <small v-if="results.some((r) => r.label === '额度未变')">额度未变的账号已取得新快照。</small>
-      <small v-if="noUpdate.length === 1"
-        >{{ report.get(noUpdate[0])?.reason }} · 当时快照
-        {{ stamp(report.get(noUpdate[0])!.before) }} →
-        {{ stamp(report.get(noUpdate[0])!.observed) }}</small
-      >
-      <small v-else-if="noUpdate.length"
-        >部分查询未取得新的有效读数，点「无新观测」查看时间和原因。</small
-      >
-      <small v-if="paused.size"
-        >有 {{ paused.size }} 个账号暂不重复提示补查，最长 10 分钟。可点账号单独查询。</small
-      >
-    </ZCard>
+
     <p
       v-if="
         accounts.some((a) => a.row.retained || a.week.history?.partial || a.short.history?.partial)
@@ -733,7 +722,8 @@ const compact = useCompactTable()
       @show="show"
       @retry="error ? load() : loadUsage()"
     />
-    <ZDialog v-model="drawer" :title="title" width="40rem" :draggable="false">
+    <ZDialog ref="dialog" v-model="drawer" :title="title" width="40rem" :draggable="false">
+      <span data-pool-drawer hidden></span>
       <ZTextarea
         v-if="title === '导出统计摘要'"
         :model-value="exported"
@@ -742,8 +732,41 @@ const compact = useCompactTable()
         aria-label="可复制的统计摘要"
         @focus="($event.target as HTMLTextAreaElement).select()"
       />
+      <div
+        class="stack receipt-summary"
+        v-else-if="title.startsWith('上次查询') && !ids.size"
+        aria-live="polite"
+      >
+        <div class="controls">
+          <ZButton
+            variant="link"
+            type="primary"
+            v-for="r in results"
+            :key="r.label"
+            @click="show(r.ids, '上次查询 · ' + r.label)"
+          >
+            {{ r.label }} {{ r.ids.length }}
+          </ZButton>
+          <ZButton v-if="retryIds.length" :disabled="busy || !!status" @click="retryFailed">
+            重试失败项 ({{ retryIds.length }})
+          </ZButton>
+        </div>
+        <p v-if="results.some((r) => r.label === '额度未变')">额度未变的账号已取得新快照。</p>
+        <p v-if="noUpdate.length === 1">
+          {{ report.get(noUpdate[0])?.reason }} · 当时快照
+          {{ stamp(report.get(noUpdate[0])!.before) }} →
+          {{ stamp(report.get(noUpdate[0])!.observed) }}
+        </p>
+        <p v-else-if="noUpdate.length">
+          部分查询未取得新的有效读数，点「无新观测」查看时间和原因。
+        </p>
+        <p v-if="paused.size">
+          有 {{ paused.size }} 个账号暂不重复提示补查，最长 10 分钟。可点账号单独查询。
+        </p>
+      </div>
       <ZEmpty v-else-if="!detail.length" title="暂无可展示的贡献账号" size="small" />
       <template #footer v-if="detail.length">
+        <ZButton v-if="title.startsWith('上次查询')" @click="receipt">返回查询结果</ZButton>
         <ZButton type="primary" @click="inspectSelection">{{
           detail.length === 1 ? '在账号页查看' : '对比这 ' + detail.length + ' 个账号'
         }}</ZButton>

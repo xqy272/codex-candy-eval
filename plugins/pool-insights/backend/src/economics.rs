@@ -48,10 +48,14 @@ struct Amounts {
     output: u128,
     hosted: f64,
     known: u64,
+    resolved: u64,
+    fallback: u64,
+    substitute: f64,
 }
 impl Amounts {
-    fn add(&mut self, d: &UsageRecordData, q: Option<&Quote>) {
+    fn add(&mut self, d: &UsageRecordData, q: Option<&Quote>, sale: Option<f64>) {
         self.count += 1;
+        let mut usd = None;
         if let UsageCost::Known {
             currency, amount, ..
         } = &d.cost
@@ -60,6 +64,7 @@ impl Amounts {
             && n.is_finite()
             && n >= 0.
         {
+            usd = Some(n);
             self.hosted += n;
             self.known += 1;
         }
@@ -72,10 +77,23 @@ impl Amounts {
             if q.billed {
                 self.billed += q.reference
             }
-            self.input += u128::from(d.tokens.input_tokens.unwrap_or_default().0);
-            self.cached += u128::from(d.tokens.cached_input_tokens.unwrap_or_default().0);
-            self.output += u128::from(d.tokens.output_tokens.unwrap_or_default().0);
+        } else {
+            self.long += u64::from(d.tokens.input_tokens.is_some_and(|v| v.0 > 272_000));
+            // Only substitute when calculating estimated sales. Keep API and quota metrics pure.
+            if let Some(price) = sale {
+                if price == 0. {
+                    self.resolved += 1;
+                } else if let Some(n) = usd {
+                    self.resolved += 1;
+                    self.fallback += 1;
+                    self.substitute += n;
+                    self.revenue += n * price;
+                }
+            }
         }
+        self.input += u128::from(d.tokens.input_tokens.unwrap_or_default().0);
+        self.cached += u128::from(d.tokens.cached_input_tokens.unwrap_or_default().0);
+        self.output += u128::from(d.tokens.output_tokens.unwrap_or_default().0);
     }
 }
 pub struct Completion {
@@ -194,6 +212,8 @@ struct Scan {
     groups: BTreeMap<(String, String, String), Amounts>,
     completions: BTreeMap<String, Vec<Completion>>,
     coverage: Coverage,
+    estimate: bool,
+    reasons: BTreeMap<&'static str, u64>,
 }
 impl Scan {
     fn add(
@@ -216,11 +236,25 @@ impl Scan {
             return;
         }
         let model = d.model.clone().unwrap_or_default();
-        let quote = ledger.quote(&d);
+        let quote = match ledger.calculate(&d) {
+            Ok(q) => Some(q),
+            Err(reason) => {
+                *self.reasons.entry(reason).or_default() += 1;
+                None
+            }
+        };
         self.groups
             .entry((id.clone(), d.client_key_ref.clone(), model.clone()))
             .or_default()
-            .add(&d, quote.as_ref());
+            .add(
+                &d,
+                quote.as_ref(),
+                if self.estimate && quote.is_none() {
+                    ledger.sale(&d)
+                } else {
+                    None
+                },
+            );
         if !collect {
             return;
         }
@@ -245,6 +279,7 @@ pub async fn report(
     end: i64,
     days: u8,
     window: &str,
+    estimate: bool,
 ) -> Result<Value, PluginFault> {
     if !matches!(days, 1 | 7) || !matches!(window, "summary" | "week" | "short") {
         return Err(invalid());
@@ -252,6 +287,11 @@ pub async fn report(
     let start = end - i64::from(days) * DAY;
     let (version, mut ledger) = pricing::read(host).await?;
     ledger.preview(host).await;
+    let estimated_before = if estimate {
+        ledger.extend_preview(start)
+    } else {
+        None
+    };
     let profiles = profiles(host, &ids).await?;
     let plans: BTreeMap<_, _> = profiles
         .iter()
@@ -268,7 +308,10 @@ pub async fn report(
     } else {
         ledger.costs(&plans.keys().cloned().collect::<Vec<_>>(), start, end)
     };
-    let mut scan = Scan::default();
+    let mut scan = Scan {
+        estimate,
+        ..Default::default()
+    };
     if !plans.is_empty() {
         let mut reader = host
             .scan_usage_records(ScanUsageRecords {
@@ -377,13 +420,45 @@ pub async fn report(
     Ok(
         json!({"version":version,"start":start,"end":end,"days":days,"window":window,"plans":plans,
         "missingProfiles":ids.len()-profiles.len(),"costs":costs,"groups":groups,"samples":samples,
-        "coverage":scan.coverage,"partial":scan.partial,"duplicates":scan.duplicates}),
+        "estimatedBefore":estimated_before,"reasons":scan.reasons,"coverage":scan.coverage,"partial":scan.partial,"duplicates":scan.duplicates}),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn known_usd_never_becomes_token_value_or_double_sales() {
+        let mut d = crate::pricing::tests::request(1);
+        d.cost = UsageCost::Known {
+            source: UsageCostSource::Calculated,
+            currency: "USD".into(),
+            amount: "14".into(),
+        };
+        let mut a = Amounts::default();
+        a.add(&d, None, Some(0.5));
+        assert_eq!(
+            (a.known, a.long, a.input, a.priced, a.revenue, a.reference),
+            (1, 1, 300000, 0, 7., 0.)
+        );
+        let q = Quote {
+            reference: 10.,
+            base: 8.,
+            long: true,
+            billed: true,
+            revenue: 5.,
+        };
+        a.add(&d, Some(&q), Some(0.5));
+        d.cost = UsageCost::Unavailable;
+        a.add(&d, None, Some(0.5));
+        a.add(&d, None, Some(0.));
+        assert_eq!(
+            (
+                a.count, a.priced, a.fallback, a.resolved, a.hosted, a.revenue
+            ),
+            (4, 1, 1, 2, 28., 12.)
+        );
+    }
     fn span(start: i64, end: i64, delta: f64) -> Span {
         Span {
             start,

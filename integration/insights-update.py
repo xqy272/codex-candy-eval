@@ -1,4 +1,4 @@
-"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.20."""
+"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.21."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 import hashlib
@@ -14,7 +14,7 @@ state = json.loads(state_path.read_text())
 plugin = "cloudops.codex-pool-insights"
 prefix = "/api/admin/plugins/"
 target = "x86_64-unknown-linux-gnu"
-old = ROOT / f"dist/{plugin}-1.4.20-{target}.tar.gz"
+old = ROOT / f"dist/{plugin}-1.4.21-{target}.tar.gz"
 version = json.loads((ROOT / "plugins/pool-insights/plugin.json").read_text())["version"]
 archive = ROOT / f"dist/{plugin}-{version}-{target}.tar.gz"
 payload = archive.read_bytes()
@@ -53,7 +53,7 @@ filters = {"items": [{"name": "Fixture", "key": scope["clientKeyId"], "plan": "*
                        "group": snapshot["bindings"][0], "ids": [snapshot["rows"][0]["id"]]}], "version": None}
 code, result = client.route("api/views", filters)
 assert code == 200 and result["items"] == filters["items"]
-# Create the original v1.4.20 price record before the same-instance switch.
+# Create the original v1.4.21 price record before the same-instance switch.
 ids = [r["id"] for r in snapshot["rows"]]
 code, usage = client.route("api/usage", scope)
 assert code == 200
@@ -61,7 +61,7 @@ models = sorted({g["model"] for g in usage["groups"]})
 config = dict(purchase=dict(price=60, days=30), overrides={ids[0]: dict(price=90, days=30)},
               fixed=30, risk=0, sale=0.15, billed=[state["poolSourceId"]],
               manual=[dict(model=m, standard=[10, 1, 20, 0], long=[20, 2, 30, 0]) for m in models])
-price_request = dict(config=config, version=None, backfill=True)
+price_request = dict(config=config, version=None, backfill=False)
 assert client.route("api/rates", {**price_request, "config": dict(config, risk=-1)})[0] == 409
 code, saved = client.route("api/rates", price_request)
 assert code == 200 and saved["version"] and saved["versions"][0]["config"] == config, (code, list(saved))
@@ -138,7 +138,13 @@ assert client.route("api/economics", {**scope, "ids": [outside]})[0] == 409
 assert client.route("api/economics", {"ids": ids, "days": 8})[0] == 409
 assert rates == saved
 assert client.route("api/rates", price_request)[0] == 409
-code, specific = client.route("api/economics", {**scope, "ids": ids, "days": 7})
+code, strict = client.route("api/economics", {**scope, "ids": ids, "days": 7, "estimate": False})
+assert code == 200 and strict["reasons"] == {"history": 3}
+assert sum(g["stats"]["priced"] for g in strict["groups"]) == 0
+code, specific = client.route("api/economics", {**scope, "ids": ids, "days": 7, "estimate": True})
+assert specific["estimatedBefore"] == saved["versions"][0]["at"]
+assert not specific["reasons"] and client.route("api/rates", {})[1] == saved
+print("PASS strict 0/3 vs estimated 3/3 before first price with no state mutation")
 assert code == 200 and not specific["partial"] and not specific["samples"], (code, list(specific))
 assert all(g["key"] == scope["clientKeyId"] for g in specific["groups"])
 print("scoped subscriptions", len(specific["plans"]), "models", models, "priced",
@@ -147,7 +153,7 @@ assert len(specific["plans"]) == 3
 assert sum(g["stats"]["priced"] for g in specific["groups"]) == 3
 assert sum(g["stats"]["revenue"] for g in specific["groups"]) > 0
 for window in ["week", "short"]:
-    code, report = client.route("api/economics", {"ids": ids + [outside], "window": window})
+    code, report = client.route("api/economics", {"ids": ids + [outside], "window": window, "estimate": True})
     assert code == 200 and not report["partial"] and outside not in report["plans"]
     assert len(report["plans"]) == 3 and abs(sum(report["costs"].values()) - 8) < 0.00001
     assert report["samples"] and report["coverage"]["unmatched"]>0
