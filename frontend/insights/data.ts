@@ -252,7 +252,7 @@ export function usePool() {
       !document.hidden &&
       !status.value &&
       !busy.value &&
-      !document.querySelector('dialog[open]') &&
+      !document.querySelector('[aria-modal="true"]') &&
       Date.now() - lastRead >= 180000
     )
       void load()

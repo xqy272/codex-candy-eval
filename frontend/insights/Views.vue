@@ -1,8 +1,26 @@
 <script setup lang="ts">
-import { ZButton, ZInput, ZSelect } from '@codex-proxy/ui'
-import { ref, onMounted } from 'vue'
+import { ZButton, ZInput, ZSelect, ZTag, ZConfirmDialog } from '@codex-proxy/ui'
+import { ref, onMounted, watch, onUnmounted } from 'vue'
 import { post } from './data'
 import type { View } from './portfolio'
+import { trackDialogViewport } from '../src/dialogViewport'
+const removal = ref('')
+const confirming = ref(false)
+let release: (() => void) | undefined
+watch(confirming, (open) => {
+  release?.()
+  release = open ? trackDialogViewport() : undefined
+})
+onUnmounted(() => release?.())
+function askRemove(name: string) {
+  removal.value = name
+  confirming.value = true
+}
+function remove() {
+  if (!data.value) return
+  confirming.value = false
+  void sync(data.value.items.filter((v) => v.name !== removal.value))
+}
 const props = defineProps<{ current: Omit<View, 'name'>; disabled: boolean }>()
 const emit = defineEmits<{ apply: [view: View] }>()
 type Saved = { version: number | null; items: View[] }
@@ -45,21 +63,41 @@ onMounted(() => sync())
 </script>
 <template>
   <div class="controls">
-    <ZSelect class="filter" aria-label="常用范围" placeholder="常用范围" :model-value="undefined"
-      :disabled="disabled || saving" :options="(data?.items ?? []).map(v=>({value:v.name,label:v.name}))"
-      @update:model-value="name => { const v=data?.items.find(item=>item.name===name); if(v) emit('apply',v) }" />
+    <ZSelect
+      class="filter"
+      aria-label="常用范围"
+      placeholder="常用范围"
+      :model-value="undefined"
+      :disabled="disabled || saving"
+      :options="(data?.items ?? []).map((v) => ({ value: v.name, label: v.name }))"
+      @update:model-value="
+        (name) => {
+          const v = data?.items.find((item) => item.name === name)
+          if (v) emit('apply', v)
+        }
+      "
+    />
     <ZButton :aria-expanded="opened" @click="opened = !opened">
       {{ opened ? '收起' : '保存范围' }}
     </ZButton>
   </div>
-  <div v-if="opened" class="view-editor">
+  <div v-if="opened" class="view-editor stack">
     <form class="controls" @submit.prevent="save">
-      <ZInput v-model="name" maxlength="40" aria-label="范围名称" placeholder="范围名称" />
-      <ZButton native-type="submit" :disabled="disabled || !data || data.items.length >= 16 || saving || !name.trim()">
+      <ZInput
+        class="search"
+        v-model="name"
+        maxlength="40"
+        aria-label="范围名称"
+        placeholder="范围名称"
+      />
+      <ZButton
+        native-type="submit"
+        :disabled="disabled || !data || data.items.length >= 16 || saving || !name.trim()"
+      >
         保存
       </ZButton>
       <ZButton :disabled="saving" @click="sync()">重新载入</ZButton
-      ><small>{{ message }}</small>
+      ><small aria-live="polite">{{ message }}</small>
     </form>
     <small
       >本实例共享，最多 16 项。保存当前 Key、分组、套餐、活跃条件{{
@@ -69,15 +107,25 @@ onMounted(() => sync())
       }}。</small
     >
     <div class="controls">
-      <ZButton
+      <ZTag
         v-for="v in data?.items"
         :key="v.name"
         :disabled="saving"
-        :aria-label="'移除范围 ' + v.name"
-        @click="sync(data!.items.filter((x) => x.name !== v.name))"
+        closable
+        :close-label="'移除范围 ' + v.name"
+        @close="askRemove(v.name)"
+        >{{ v.name }}</ZTag
       >
-        {{ v.name }} ×
-      </ZButton>
     </div>
   </div>
+  <ZConfirmDialog
+    v-model="confirming"
+    title="移除常用范围？"
+    destructive
+    confirm-text="移除"
+    @confirm="remove"
+    :description="
+      '移除「' + removal + '」后，使用此实例的所有人都将失去该快捷入口。账号和分组保持不变。'
+    "
+  />
 </template>

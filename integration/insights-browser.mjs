@@ -53,14 +53,24 @@ try {
   } else {
     const legacy = process.argv[2] === 'legacy'
     await page.goto(control.base + '/plugins/' + state.insightsId + '/codex-pool-insights')
-    await frame.getByText('容量与需求', { exact: true }).waitFor()
+    const navigation = legacy
+      ? frame.getByRole('heading', { name: '容量概览', exact: true })
+      : frame.getByRole('radiogroup', { name: '账号池页面' })
+    await navigation.waitFor()
+    const choose = async (label, option) => {
+      await frame.getByRole('combobox', { name: label }).click()
+      await frame.getByRole('option', { name: option, exact: true }).click()
+    }
     if (legacy) await frame.getByLabel('账号范围').selectOption(state.poolSourceId)
     else {
       await frame.getByRole('combobox', { name: '账号范围' }).click()
-      await frame.getByRole('option', { name: new RegExp(state.poolSourceId.slice(-6)+'$') }).click()
+      await frame
+        .getByRole('option', { name: new RegExp(state.poolSourceId.slice(-6) + '$') })
+        .click()
     }
     await frame.getByRole('status').filter({ hasText: '3 / 3' }).waitFor()
-    await frame.getByLabel('情景').selectOption('custom')
+    if (legacy) await frame.getByLabel('情景').selectOption('custom')
+    else await choose('情景', '自定义')
     if (!legacy) await frame.getByRole('button', { name: /^筛选/ }).click()
     if (legacy) await frame.getByLabel('套餐').selectOption('plus')
     else {
@@ -68,6 +78,7 @@ try {
       await frame.getByRole('option', { name: /Plus/i }).click()
     }
     await frame.getByRole('spinbutton').first().fill('2.4')
+    await frame.getByRole('spinbutton').first().blur()
     await frame
       .getByText(/首个缺口时段|出现缺口/)
       .first()
@@ -81,31 +92,35 @@ try {
     await page.keyboard.press('Escape')
     await frame.getByRole('dialog').waitFor({ state: 'hidden' })
     assert(await button.evaluate((e) => document.activeElement === e))
-    await frame.getByRole('button', { name: '分析', exact: true }).click()
+    await frame.getByRole(legacy ? 'button' : 'radio', { name: '分析', exact: true }).click()
     await frame.getByText('加权缓存命中率', { exact: true }).waitFor()
-    await frame.getByLabel('统计维度').selectOption('key')
+    if (legacy) await frame.getByLabel('统计维度').selectOption('key')
+    else await choose('统计维度', '业务 Key')
     await page.waitForTimeout(350)
     await shot('analysis')
     if (legacy) {
       await frame.getByText('策略预演', { exact: true }).click()
       await frame.getByRole('checkbox').first().check()
     } else {
-      await frame.getByRole('button', { name: '账号', exact: true }).click()
+      await frame.getByRole('radio', { name: '账号', exact: true }).click()
       await frame.locator('.profiles tbody tr').first().waitFor()
       await frame.locator('.cells button').first().waitFor()
       await frame.getByRole('checkbox').first().press('Space')
       await frame.locator('.compare').waitFor()
+      assert(
+        await frame
+          .locator('.profiles table')
+          .evaluate((el) => el.getBoundingClientRect().right <= innerWidth),
+      )
       await shot('accounts')
     }
     await frame.getByText('导出统计摘要').click()
-    await frame.getByRole('dialog').getByText('关闭').click()
+    await frame.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).click()
     await frame.getByText('总览', { exact: true }).click()
     await page.getByRole('button', { name: '切换暗黑模式', exact: true }).click()
     for (const width of [390, 320]) {
       await page.setViewportSize({ width, height: 880 })
-      await frame
-        .getByRole('heading', { name: '容量概览', exact: true })
-        .evaluate((e) => e.scrollIntoView())
+      await navigation.evaluate((e) => e.scrollIntoView())
       assert(await frame.locator('html').evaluate((e) => e.scrollWidth <= innerWidth + 1))
       await shot(String(width))
     }
@@ -119,7 +134,7 @@ try {
         .getByText(/仅看已选/)
         .first()
         .waitFor()
-      await frame.getByRole('button', { name: '账号', exact: true }).click()
+      await frame.getByRole('radio', { name: '账号', exact: true }).click()
       await frame.locator('.profiles tbody tr').first().waitFor()
       assert.equal(await frame.locator('.profiles tbody tr').count(), 1)
     }

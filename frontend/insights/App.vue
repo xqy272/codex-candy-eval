@@ -1,7 +1,28 @@
 <script setup lang="ts">
-import { ZButton, ZTag, ZCheckbox, ZSelect } from '@codex-proxy/ui'
-import { RefreshCw, ListFilter, RotateCcw, ChevronDown } from '@lucide/vue'
-import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
+import {
+  ZButton,
+  ZTag,
+  ZCheckbox,
+  ZSelect,
+  ZSegmented,
+  ZDialog,
+  ZTextarea,
+  ZCard,
+  ZEmpty,
+  ZTable,
+} from '@codex-proxy/ui'
+import {
+  RefreshCw,
+  ListFilter,
+  RotateCcw,
+  ChevronDown,
+  Download,
+  ChartNoAxesCombined,
+  Users,
+  LayoutDashboard,
+  CloudDownload,
+} from '@lucide/vue'
+import { ref, computed, watch, onUnmounted } from 'vue'
 import { trackDialogViewport } from '../src/dialogViewport'
 import { usePool } from './data'
 import { deferredCheck, needsCheck, type Outcome } from './refresh'
@@ -16,6 +37,7 @@ import {
   windows,
   type Account,
 } from './metrics'
+import { useCompactTable } from './layout'
 import Paged from './Paged.vue'
 import Capacity from './Capacity.vue'
 import Analysis from './Analysis.vue'
@@ -40,6 +62,18 @@ const {
   refresh,
   bindings,
 } = usePool()
+const pages = [
+  { label: '总览', value: '总览', icon: LayoutDashboard },
+  { label: '账号', value: '账号', icon: Users },
+  { label: '分析', value: '分析', icon: ChartNoAxesCombined },
+]
+const scenarios = [
+  { value: 'normal', label: '常态' },
+  { value: 'rhythm', label: '按请求分布' },
+  { value: 'observed', label: '按观测速率' },
+  { value: 'busy', label: '忙时模拟' },
+  { value: 'custom', label: '自定义' },
+]
 const expanded = ref(false)
 const tab = ref('总览'),
   mode = ref('normal'),
@@ -165,36 +199,32 @@ const schedule = computed(() => {
     }
   return [...items].sort((a, b) => a[0] - b[0])
 })
-const drawer = ref<HTMLDialogElement>(),
+const drawer = ref(false),
   title = ref(''),
   ids = ref(new Set<string>()),
   limit = ref(40)
 const detail = computed(() => accounts.value.filter((a) => ids.value.has(a.row.id)))
-let release: (() => void) | undefined, origin: HTMLElement | null
-async function show(list: string[], heading: string) {
-  origin = document.activeElement as HTMLElement
+let release: (() => void) | undefined
+function show(list: string[], heading: string) {
   ids.value = new Set(list)
   title.value = heading
   limit.value = 40
-  await nextTick()
-  release = trackDialogViewport()
-  drawer.value?.showModal()
+  drawer.value = true
 }
 function inspectSelection() {
   pick(detail.value.map((a) => a.row.id))
   only.value = true
-  drawer.value?.close()
+  drawer.value = false
   tab.value = '账号'
 }
 function queryOne(id: string) {
-  drawer.value?.close()
+  drawer.value = false
   void refresh([id])
 }
-function close() {
+watch(drawer, (open) => {
   release?.()
-  release = undefined
-  origin?.focus({ preventScroll: true })
-}
+  release = open ? trackDialogViewport() : undefined
+})
 onUnmounted(() => {
   clearInterval(clock)
   release?.()
@@ -309,112 +339,183 @@ function exportSummary() {
   )
   void show([], '导出统计摘要')
 }
+const compact = useCompactTable()
 </script>
 <template>
   <main>
-    <header class="line appbar">
-      <h1>{{ tab === '总览' ? '容量概览' : tab === '分析' ? '窗口与缓存' : '账号画像' }}</h1>
-      <nav>
-        <ZButton
-          v-for="v in ['总览', '账号', '分析']"
-          :key="v"
-          :aria-pressed="v === tab" :type="v===tab?'primary':'default'" variant="text"
-          @click="tab = v"
+    <header class="line">
+      <ZSegmented aria-label="账号池页面" v-model="tab" :options="pages" />
+      <div class="controls">
+        <small role="status"
+          >{{ time(end) }} · 历史覆盖 {{ rows.filter((a) => a.week && a.short).length }} /
+          {{ rows.length }}</small
         >
-          {{ v }}
-        </ZButton>
-      </nav>
+        <ZButton size="small" variant="text" @click="exportSummary"
+          ><Download :size="14" />导出统计摘要</ZButton
+        >
+      </div>
     </header>
-    <div class="line controls toolbar">
-      <div>
-        <ZSelect class="scope" aria-label="账号范围" v-model="key" :disabled="busy" @change="changeKey"
-          :filterable="keys.length > 6" :options="[{value:'',label:'全部 OpenAI 账号'}, ...keys.map(v=>({value:v.id,label:v.name+' · '+v.id.slice(-6)}))]" />
+    <ZCard padding="compact">
+      <div class="stack">
+        <div class="line toolbar">
+          <div class="controls">
+            <ZSelect
+              class="scope"
+              aria-label="账号范围"
+              v-model="key"
+              :disabled="busy"
+              @change="changeKey"
+              :filterable="keys.length > 6"
+              :options="[
+                { value: '', label: '全部 OpenAI 账号' },
+                ...keys.map((v) => ({ value: v.id, label: v.name + ' · ' + v.id.slice(-6) })),
+              ]"
+            />
 
-        <ZButton :aria-expanded="expanded" @click="expanded = !expanded">
-          <ListFilter :size="15"/>筛选{{ narrowed ? ' · 已启用' : '' }}<ChevronDown :size="14"/>
-        </ZButton>
-        <ZCheckbox v-if="picked.length" v-model="only" :disabled="busy"><template #label>仅看已选 ({{picked.length}})</template></ZCheckbox>
-        <ZButton variant="text" v-if="narrowed || picked.length" @click="reset" :disabled="busy">
-          <RotateCcw :size="15"/>清除筛选
-        </ZButton>
-      </div>
-      <div>
-        <ZButton @click="load()" :disabled="busy"><RefreshCw :size="15"/>重新读取</ZButton
-        ><ZButton
-          v-if="stale.length"
-          :disabled="busy || !!status || !!error"
-          @click="refresh(stale)"
-        >
-          补查过期或缺测 ({{ stale.length }})</ZButton
-        ><ZButton
-          type="primary"
-          @click="refresh(active.map((a) => a.row.id))"
-          :disabled="busy || !!status || !active.length || !!error"
-        >
-          查询额度 ({{ active.length }})
-        </ZButton>
-      </div>
-    </div>
+            <ZButton :aria-expanded="expanded" @click="expanded = !expanded">
+              <ListFilter :size="15" />筛选{{ narrowed ? ' · 已启用' : ''
+              }}<ChevronDown :size="14" />
+            </ZButton>
+            <ZCheckbox v-if="picked.length" v-model="only" :disabled="busy"
+              ><template #label>仅看已选 ({{ picked.length }})</template></ZCheckbox
+            >
+            <ZButton
+              variant="text"
+              v-if="narrowed || picked.length"
+              @click="reset"
+              :disabled="busy"
+            >
+              <RotateCcw :size="15" />清除筛选
+            </ZButton>
+          </div>
+          <div class="controls">
+            <ZButton
+              type="primary"
+              @click="load()"
+              title="仅读取 CPR 已有观测"
+              :loading="!!status && !busy"
+              :disabled="busy"
+              ><RefreshCw :size="15" />重新读取</ZButton
+            ><ZButton
+              v-if="stale.length"
+              :disabled="busy || !!status || !!error"
+              @click="refresh(stale)"
+            >
+              补查过期或缺测 ({{ stale.length }})</ZButton
+            ><ZButton
+              variant="plain"
+              type="primary"
+              title="通过 CPR 向上游查询当前范围内的启用账号"
+              :loading="busy"
+              @click="refresh(active.map((a) => a.row.id))"
+              :disabled="busy || !!status || !active.length || !!error"
+            >
+              <CloudDownload :size="15" />查询额度 ({{ active.length }})
+            </ZButton>
+          </div>
+        </div>
 
-    <div v-show="expanded" class="controls more-filters">
-      <ZSelect v-if="plans.length > 1 || selected !== '*'" class="filter"
-        @change="pick([])" v-model="selected" aria-label="套餐" :disabled="busy || !!status"
-        :options="[{value:'*',label:'全部套餐'}, ...[...new Set([...plans,selected])].filter(p=>p!=='*').map(p=>({value:p,label:planName(p)+(plans.includes(p)?'':' · 暂无')}))]" />
-      <ZSelect v-if="groupIds.length || group" class="filter" aria-label="账号分组"
-        v-model="group" @change="pick([])" :disabled="busy" :filterable="groupIds.length>6"
-        :options="[{value:'',label:'全部分组'},{value:'-',label:'未分组'}, ...[...new Set([...groupIds,group])].filter(id=>id && id!=='-').map(id=>({value:id,label:groupIds.includes(id)?id:'分组已不可见'}))]" />
-      <ZSelect class="filter" aria-label="请求活跃度" v-model="activity" @change="pick([])" :disabled="busy"
-        :options="[{value:'all',label:'全部活跃度'},{value:'active',label:'24h 有请求'},{value:'idle',label:'24h 无请求'}]" />
+        <div v-show="expanded" class="controls more-filters">
+          <ZSelect
+            v-if="plans.length > 1 || selected !== '*'"
+            class="filter"
+            @change="pick([])"
+            v-model="selected"
+            aria-label="套餐"
+            :disabled="busy || !!status"
+            :options="[
+              { value: '*', label: '全部套餐' },
+              ...[...new Set([...plans, selected])]
+                .filter((p) => p !== '*')
+                .map((p) => ({
+                  value: p,
+                  label: planName(p) + (plans.includes(p) ? '' : ' · 暂无'),
+                })),
+            ]"
+          />
+          <ZSelect
+            v-if="groupIds.length || group"
+            class="filter"
+            aria-label="账号分组"
+            v-model="group"
+            @change="pick([])"
+            :disabled="busy"
+            :filterable="groupIds.length > 6"
+            :options="[
+              { value: '', label: '全部分组' },
+              { value: '-', label: '未分组' },
+              ...[...new Set([...groupIds, group])]
+                .filter((id) => id && id !== '-')
+                .map((id) => ({ value: id, label: groupIds.includes(id) ? id : '分组已不可见' })),
+            ]"
+          />
+          <ZSelect
+            class="filter"
+            aria-label="请求活跃度"
+            v-model="activity"
+            @change="pick([])"
+            :disabled="busy"
+            :options="[
+              { value: 'all', label: '全部活跃度' },
+              { value: 'active', label: '24h 有请求' },
+              { value: 'idle', label: '24h 无请求' },
+            ]"
+          />
 
-      <Views :current="currentView" :disabled="busy || !!status" @apply="apply" />
-      <small v-if="key"
-        >Key 显式绑定 · {{ bindings?.join('、') || (bindings ? '无显式分组' : '未能读取') }}</small
-      >
-    </div>
-    <div class="line context">
-      <small role="status"
-        >{{ time(end) }} · 历史覆盖 {{ rows.filter((a) => a.week && a.short).length }} /
-        {{ rows.length }}</small
-      >
-      <small v-if="narrowed"
-        >当前 {{ filtered.length }} 个 · {{ selected === '*' ? '全部套餐' : planName(selected) }}
-        {{ group === '-' ? '未分组' : group }}
-        {{ activity === 'active' ? '24h 有请求' : activity === 'idle' ? '24h 无请求' : '' }}</small
-      >
-      <ZTag v-if="status" size="small">{{status}}</ZTag>
-    </div>
+          <Views :current="currentView" :disabled="busy || !!status" @apply="apply" />
+          <small v-if="key"
+            >Key 显式绑定 ·
+            {{ bindings?.join('、') || (bindings ? '无显式分组' : '未能读取') }}</small
+          >
+        </div>
+        <div v-if="expanded || narrowed || status" class="line context">
+          <small v-if="expanded">重新读取只查看 CPR 记录。补查和查询额度会访问上游。</small>
+          <small v-if="narrowed"
+            >当前 {{ filtered.length }} 个 ·
+            {{ selected === '*' ? '全部套餐' : planName(selected) }}
+            {{ group === '-' ? '未分组' : group }}
+            {{
+              activity === 'active' ? '24h 有请求' : activity === 'idle' ? '24h 无请求' : ''
+            }}</small
+          >
+          <ZTag v-if="status" size="small">{{ status }}</ZTag>
+        </div>
+      </div></ZCard
+    >
     <p v-if="only && shown.length < picked.length && !status">
       已选 {{ picked.length }} 个，当前匹配 {{ shown.length }} 个，仅分析仍在范围内的账号。
     </p>
     <p v-if="activity !== 'all' && !usage">
       {{ usageError || '正在读取请求记录…'
-      }}<button v-if="usageError" @click="loadUsage">重试</button>
+      }}<ZButton v-if="usageError" @click="loadUsage">重试</ZButton>
     </p>
     <p v-if="activity !== 'all' && usage?.partial" class="warn">
       请求记录不完整，无法判定无请求账号。
     </p>
     <p v-if="error" class="warn">{{ error }}</p>
-    <div
-      class="receipt"
+    <ZCard
+      padding="compact"
+      class="receipt stack"
       v-if="!busy && (results.length || paused.size || retryIds.length)"
       aria-live="polite"
     >
       <div class="controls">
         <b v-if="results.length">上次查询 · {{ stamp(latestQuery) }}</b>
-        <button
-          class="plain"
+        <ZButton
+          variant="link"
+          type="primary"
           v-for="r in results"
           :key="r.label"
           @click="show(r.ids, '上次查询 · ' + r.label)"
         >
-          {{ r.label }} {{ r.ids.length }} ↗
-        </button>
-        <button v-if="retryIds.length" :disabled="busy || !!status" @click="refresh(retryIds)">
+          {{ r.label }} {{ r.ids.length }}
+        </ZButton>
+        <ZButton v-if="retryIds.length" :disabled="busy || !!status" @click="refresh(retryIds)">
           重试失败项 ({{ retryIds.length }})
-        </button>
-        <button v-if="results.length" class="plain dismiss" @click="report = new Map()">
+        </ZButton>
+        <ZButton v-if="results.length" variant="text" size="small" @click="report = new Map()">
           收起结果
-        </button>
+        </ZButton>
       </div>
       <small v-if="results.some((r) => r.label === '额度未变')">额度未变的账号已取得新快照。</small>
       <small v-if="noUpdate.length === 1"
@@ -428,7 +529,7 @@ function exportSummary() {
       <small v-if="paused.size"
         >有 {{ paused.size }} 个账号暂不重复提示补查，最长 10 分钟。可点账号单独查询。</small
       >
-    </div>
+    </ZCard>
     <p
       v-if="
         accounts.some((a) => a.row.retained || a.week.history?.partial || a.short.history?.partial)
@@ -438,42 +539,57 @@ function exportSummary() {
       部分数据为旧快照或历史不完整，详情可查。
     </p>
     <template v-if="tab === '总览'">
-      <div class="line summary-row">
-        <div class="summary">
-          <button v-for="c in counts" :key="c.state" @click="show(c.ids, c.state)">
-            <span>{{ c.state }} ↗</span><strong>{{ c.ids.length }}</strong>
-          </button>
+      <div class="line">
+        <div class="controls summary">
+          <ZButton
+            v-for="c in counts"
+            :key="c.state"
+            variant="plain"
+            size="small"
+            :type="
+              c.state === '有余量'
+                ? 'success'
+                : c.state === '受限'
+                  ? 'danger'
+                  : c.state === '待确认'
+                    ? 'warning'
+                    : 'default'
+            "
+            :disabled="!c.ids.length"
+            @click="show(c.ids, c.state)"
+            >{{ c.state }} {{ c.ids.length }}</ZButton
+          >
         </div>
-        <small v-if="inferred || unclassified"
-          >历史套餐 {{ inferred }} 个 · 套餐未知 {{ unclassified }} 个 ·
-          </small
-        >
-        <div class="line">
-          <h2 class="visually-hidden">容量与需求</h2>
-          <div class="controls">
-            <select v-model="mode" aria-label="情景">
-              <option value="normal">常态</option>
-              <option value="rhythm">按请求分布</option>
-              <option value="observed">按观测速率</option>
-              <option value="busy">忙时模拟</option>
-              <option value="custom">自定义</option></select
-            ><select v-model="horizon" aria-label="预测范围">
-              <option v-for="n in [5, 24, 168]" :key="n" :value="n">
-                {{ n === 168 ? '7 天' : n + ' 小时' }}
-              </option>
-            </select>
-          </div>
+        <div class="controls forecast-controls">
+          <ZSelect aria-label="情景" v-model="mode" :options="scenarios" />
+          <ZSelect
+            aria-label="预测范围"
+            v-model="horizon"
+            :options="
+              [5, 24, 168].map((value) => ({
+                value,
+                label: value === 168 ? '7 天' : value + ' 小时',
+              }))
+            "
+          />
         </div>
       </div>
+      <small v-if="inferred || unclassified"
+        >历史套餐 {{ inferred }} 个 · 套餐未知 {{ unclassified }} 个</small
+      >
       <p v-if="mode === 'rhythm' && !usage">
         {{ usageError || '正在读取过去一天的请求分布…'
-        }}<button v-if="usageError" @click="loadUsage">重试</button>
+        }}<ZButton v-if="usageError" @click="loadUsage">重试</ZButton>
       </p>
       <p v-if="mode === 'observed'">
         按各账号近 24h 内至少 1
         小时的有效观测速率外推周额度。未观测时段可能较空闲，结果可能高估消耗。
       </p>
-      <p class="empty" v-if="!groups.length">{{ status || '范围内暂无启用账号' }}</p>
+      <ZEmpty v-if="!groups.length" :title="status || '范围内暂无启用账号'">
+        <template #action v-if="narrowed && !status"
+          ><ZButton @click="reset" :disabled="busy">清除条件</ZButton></template
+        >
+      </ZEmpty>
       <Capacity
         v-for="g in groups"
         :key="g.plan"
@@ -485,8 +601,10 @@ function exportSummary() {
         :horizon="horizon"
         @show="show"
       />
-      <div v-if="soon.length || blocked.length" class="signals controls">
-        <button
+      <div v-if="soon.length || blocked.length" class="controls">
+        <ZButton
+          variant="link"
+          type="primary"
           v-if="soon.length"
           @click="
             show(
@@ -495,9 +613,11 @@ function exportSummary() {
             )
           "
         >
-          {{ soon.length }} 个账号将在 24h 内重置，周余量仍 ≥ 50% ↗
-        </button>
-        <button
+          {{ soon.length }} 个账号将在 24h 内重置，周余量仍 ≥ 50%
+        </ZButton>
+        <ZButton
+          variant="link"
+          type="primary"
           v-if="blocked.length"
           @click="
             show(
@@ -506,18 +626,19 @@ function exportSummary() {
             )
           "
         >
-          {{ blocked.length }} 个账号周窗有余量，5H 已受限 ↗
-        </button>
+          {{ blocked.length }} 个账号周窗有余量，5H 已受限
+        </ZButton>
       </div>
-      <section>
-        <div class="line">
-          <h2>
-            重置排期 <small>本地时间 · {{ schedule.length }} 个时点</small>
-          </h2>
-          <select aria-label="排期筛选" v-model="scheduleFilter">
-            <option v-for="v in ['全部', '5H', '周额度', '可能恢复']" :key="v">{{ v }}</option>
-          </select>
-        </div>
+      <ZCard title="重置排期" :description="'本地时间 · ' + schedule.length + ' 个时点'">
+        <template #actions
+          ><ZSelect
+            class="filter"
+            aria-label="排期筛选"
+            v-model="scheduleFilter"
+            :options="
+              ['全部', '5H', '周额度', '可能恢复'].map((value) => ({ value, label: value }))
+            "
+        /></template>
         <p v-if="!schedule.length && scheduleFilter === '全部'">所选时段内暂无可信重置</p>
         <Paged
           v-else
@@ -526,25 +647,39 @@ function exportSummary() {
           label="重置排期"
           v-slot="{ rows: slots }"
         >
-          <div class="slots">
-            <button
-              v-for="[t, item] in slots"
-              :key="t"
-              @click="show([...item.accounts], time(t) + ' · 重置排期')"
+          <ZTable
+            class="slots"
+            :data="slots"
+            :columns="
+              compact
+                ? [{ key: 'accounts', kind: 'custom', label: '时间与窗口', minWidth: 200 }]
+                : [
+                    { key: 'at', label: '重置时间', minWidth: 135 },
+                    { key: 'window', label: '窗口', minWidth: 125 },
+                    { key: 'recovery', label: '可能恢复', align: 'right', minWidth: 105 },
+                    { key: 'accounts', label: '涉及账号', align: 'right', minWidth: 115 },
+                  ]
+            "
+          >
+            <template #at="{ row }">{{ time(row[0]) }}</template>
+            <template #window="{ row }">{{ [...row[1].titles].join(' / ') }}</template>
+            <template #recovery="{ row }">{{ row[1].released.size }} 个</template>
+            <template #accounts="{ row }">
+              <div v-if="compact">
+                {{ time(row[0]) }} · {{ [...row[1].titles].join(' / ')
+                }}<small>可能恢复 {{ row[1].released.size }} 个</small>
+              </div>
+              <ZButton
+                variant="link"
+                type="primary"
+                @click="show([...row[1].accounts], time(row[0]) + ' · 重置排期')"
+                >{{ row[1].accounts.size }} 个账号</ZButton
+              ></template
             >
-              <span
-                ><b>{{ time(t) }}</b
-                ><small>{{ [...item.titles].join(' / ') }}</small></span
-              >
-              <span
-                >{{ item.accounts.size }} 个账号
-                <b v-if="item.released.size">可能恢复 {{ item.released.size }}</b> ↗</span
-              >
-            </button>
-          </div></Paged
+          </ZTable></Paged
         >
         <small v-if="schedule.length">重置后以新观测为准。</small>
-      </section>
+      </ZCard>
     </template>
     <Analysis
       v-else-if="tab === '分析'"
@@ -569,24 +704,22 @@ function exportSummary() {
       @show="show"
       @retry="error ? load() : loadUsage()"
     />
-    <footer><ZButton @click="exportSummary">导出统计摘要</ZButton></footer>
-    <dialog ref="drawer" @close="close" aria-labelledby="drawer-title">
-      <div class="line">
-        <h2 id="drawer-title">{{ title }}</h2>
-        <ZButton autofocus @click="drawer?.close()">关闭</ZButton>
-      </div>
-      <textarea
+    <ZDialog v-model="drawer" :title="title" width="40rem" :draggable="false">
+      <ZTextarea
         v-if="title === '导出统计摘要'"
-        :value="exported"
+        :model-value="exported"
+        :rows="14"
         readonly
         aria-label="可复制的统计摘要"
         @focus="($event.target as HTMLTextAreaElement).select()"
-      ></textarea>
-      <p v-else-if="!detail.length">暂无可展示的贡献账号</p>
-      <button v-if="detail.length" class="link" @click="inspectSelection">
-        {{ detail.length === 1 ? '在账号页查看' : '对比这 ' + detail.length + ' 个账号' }} →
-      </button>
-      <article v-for="a in detail.slice(0, limit)" :key="a.row.id">
+      />
+      <ZEmpty v-else-if="!detail.length" title="暂无可展示的贡献账号" size="small" />
+      <template #footer v-if="detail.length">
+        <ZButton type="primary" @click="inspectSelection">{{
+          detail.length === 1 ? '在账号页查看' : '对比这 ' + detail.length + ' 个账号'
+        }}</ZButton>
+      </template>
+      <article class="account-detail stack" v-for="a in detail.slice(0, limit)" :key="a.row.id">
         <h3>{{ lookup.get(a.row.id)?.name }} · {{ reason(a) }}</h3>
         <div v-if="lastResults.has(a.row.id)" class="receipt">
           <b
@@ -615,7 +748,7 @@ function exportSummary() {
           {{ a.row.retained ? '读取失败，沿用旧值' : '' }}</small
         >
         <small
-          >分组 {{ a.row.groups?.join('、') || '无' }} · 认证状态
+          >账号 ID {{ a.row.id }} · 分组 {{ a.row.groups?.join('、') || '无' }} · 认证状态
           {{ a.row.profile?.state || '未知' }}</small
         >
         <div v-if="usage && lookup.get(a.row.id)" class="profile-usage">
@@ -695,11 +828,11 @@ function exportSummary() {
           >
         </div>
         <p v-if="a.recovery">最后已知限制可能解除 {{ time(a.recovery) }}</p>
-        <button v-if="a.row.enabled" :disabled="busy || !!status" @click="queryOne(a.row.id)">
+        <ZButton v-if="a.row.enabled" :disabled="busy || !!status" @click="queryOne(a.row.id)">
           查询此号额度
-        </button>
+        </ZButton>
       </article>
-      <button v-if="limit < detail.length" @click="limit += 40">更多账号</button>
-    </dialog>
+      <ZButton v-if="limit < detail.length" @click="limit += 40">更多账号</ZButton>
+    </ZDialog>
   </main>
 </template>

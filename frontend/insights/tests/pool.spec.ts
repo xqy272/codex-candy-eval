@@ -2,6 +2,10 @@ import { reconcile, deferredCheck, needsCheck } from '../refresh'
 import { test, expect, type Page } from '@playwright/test'
 import { series, profiles } from '../portfolio'
 import { inspect, summarize, hour, forecast, type Row } from '../metrics'
+async function choose(page: Page, label: string, option: string) {
+  await page.getByRole('combobox', { name: label, exact: true }).click()
+  await page.getByRole('option', { name: option, exact: true }).click()
+}
 const t = Date.now()
 const fixture: Row[] = [
   [6, 170, 74, 4200],
@@ -140,6 +144,7 @@ async function mount(page: Page, n = 9, large = false, realistic = false) {
               ],
             ],
           }
+          if (n === 1) sample.short.ends.push([t - 6 * 3600000, 100000, 40, 'plus', ''])
           rows[i] = sample
         }
       }
@@ -327,8 +332,8 @@ test('窄屏与焦点返回，对比和读取无消费，失败项单独重试',
     .click()
   await expect(page.getByRole('dialog')).toContainText('未纳入推演')
   await page.keyboard.press('Escape')
-  await page.getByLabel('情景').selectOption('custom')
-  await page.getByRole('button', { name: '账号', exact: true }).click()
+  await choose(page, '情景', '自定义')
+  await page.getByRole('radio', { name: '账号', exact: true }).click()
   await page.getByRole('checkbox').first().press('Space')
   await page.getByText('导出统计摘要').click()
   await page.keyboard.press('Escape')
@@ -370,12 +375,13 @@ for (const n of [0, 1, 400])
 
 test('按可比输入加权，恢复不推断切换', async ({ page }) => {
   await mount(page)
-  await page.getByRole('button', { name: '分析', exact: true }).click()
+  await page.getByRole('radio', { name: '分析', exact: true }).click()
   await expect(page.locator('.stat').getByText('53.75%', { exact: true })).toBeVisible()
   await expect(page.locator('.stat').getByText('185,000', { exact: true })).toBeVisible()
   await expect(page.getByText(/唯一记录 5 · 重复 1/)).toBeVisible()
-  await page.getByLabel('统计维度').selectOption('transport')
+  await choose(page, '统计维度', '客户端传输')
   await expect(page.locator('table').getByText('ws', { exact: true })).toBeVisible()
+  await page.getByRole('radio', { name: '低命中请求' }).click()
   await page.getByRole('button', { name: /40%/ }).click()
   await expect(page.getByRole('dialog')).toContainText('无法关联换号')
 })
@@ -392,7 +398,7 @@ test('读取失败保留时间，权限冲突清除旧范围', async ({ page }) 
   })
   await page.getByRole('button', { name: '重新读取', exact: true }).click()
   await expect(page.getByText(/读取未完成/)).toBeVisible()
-  await page.getByRole('button', { name: /待确认 ↗/ }).click()
+  await page.getByRole('button', { name: /待确认 / }).click()
   await expect(page.getByRole('dialog')).toContainText('读取失败 · 旧值')
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '重新读取', exact: true }).click()
@@ -401,34 +407,42 @@ test('读取失败保留时间，权限冲突清除旧范围', async ({ page }) 
 
 test('套餐未知仍显示有效读数，排期筛选和翻页保留明细', async ({ page }) => {
   await mount(page, 10, true)
-  await expect(page.getByRole('button', { name: /周额度 · 平均剩余/ })).toContainText('74%')
-  const short = page.getByRole('button', { name: /5H · 平均剩余/ })
+  await expect(page.locator('.stat').filter({ hasText: '周额度 · 平均剩余' })).toContainText('74%')
+  const short = page.locator('.stat').filter({ hasText: '5H · 平均剩余' })
   await expect(short).toContainText('6%')
   await expect(short).toContainText('有效 9 / 适用 10')
-  await expect(page.locator('.slots button')).toHaveCount(8)
+  await expect(page.locator('.slots tbody button')).toHaveCount(8)
   await page.screenshot({ path: '../.runtime/overview149.png', fullPage: true })
-  await page.getByRole('group', { name: '重置排期分页' }).getByText('下一页').click()
-  await expect(page.locator('.slots button')).toHaveCount(1)
-  await page.locator('.slots button').click()
+  await page
+    .getByRole('group', { name: '重置排期分页' })
+    .getByRole('button', { name: '下一页' })
+    .click()
+  await expect(page.locator('.slots tbody button')).toHaveCount(1)
+  await page.locator('.slots tbody button').click()
   await expect(page.getByRole('dialog')).toContainText('账号 9')
   await page.keyboard.press('Escape')
-  await page.getByLabel('排期筛选').selectOption('周额度')
+  await choose(page, '排期筛选', '周额度')
   await expect(page.getByText('暂无符合条件的记录')).toBeVisible()
-  await page.getByLabel('排期筛选').selectOption('5H')
-  await expect(page.locator('.slots button')).toHaveCount(8)
+  await choose(page, '排期筛选', '5H')
+  await expect(page.locator('.slots tbody button')).toHaveCount(8)
 })
 test('窗口和低命中明细独立翻页，筛选重置页码', async ({ page }) => {
   await mount(page, 10, true)
-  await page.getByRole('button', { name: '分析', exact: true }).click()
-  await page.locator('.cycle summary').click()
-  await expect(page.locator('.cycle summary')).toContainText('≥ 80%')
-  await expect(page.locator('.cycle summary')).toContainText('9 / 10')
+  await page.getByRole('radio', { name: '分析', exact: true }).click()
+  await page.getByRole('radio', { name: '已结束窗口' }).click()
+  await page.getByRole('button', { name: '查看周期' }).click()
+  await expect(page.locator('.cycle > .line')).toContainText('≥ 80%')
+  await expect(page.locator('.cycle > .line')).toContainText('9 / 10')
   await expect(page.locator('.cycle-breakdown')).toContainText('用量回退 · 1')
   await expect(page.locator('.cycle-breakdown')).toContainText('> 1 小时 · 1')
   await expect(page.locator('.ended')).toHaveCount(8)
-  await page.locator('.cycle').getByText('下一页').click()
+  await page.locator('.cycle').getByRole('button', { name: '下一页' }).click()
   await expect(page.locator('.ended')).toHaveCount(2)
-  await page.getByRole('group', { name: '低命中请求分页' }).getByText('下一页').click()
+  await page.getByRole('radio', { name: '低命中请求' }).click()
+  await page
+    .getByRole('group', { name: '低命中请求分页' })
+    .getByRole('button', { name: '下一页' })
+    .click()
   await expect(page.getByText('sample-model-8', { exact: true })).toBeVisible()
   await page.screenshot({ path: '../.runtime/analysis149.png', fullPage: true })
   for (const width of [1440, 820, 390, 320]) {
@@ -439,7 +453,7 @@ test('窗口和低命中明细独立翻页，筛选重置页码', async ({ page 
   }
   await page.getByText('下 100 条').click()
   await expect(page.getByText('sample-model-100', { exact: true })).toBeVisible()
-  await page.getByLabel('异常输入规模').selectOption('100000')
+  await choose(page, '异常输入规模', '≥ 100k')
   await expect(page.getByText('sample-model-117', { exact: true })).toBeVisible()
   await expect(page.getByText('sample-model-0', { exact: true })).toBeVisible()
   await expect(page.getByText(/筛选后 2 条/)).toBeVisible()
@@ -511,7 +525,7 @@ test('热力图保留零、缺测和重置，周用量按区间算', () => {
 })
 test('组合范围、常用名单和缓存仅统计匹配账号', async ({ page }) => {
   await mount(page)
-  await page.getByRole('button', { name: '账号', exact: true }).click()
+  await page.getByRole('radio', { name: '账号', exact: true }).click()
   await page.getByRole('button', { name: /^筛选/ }).click()
   await page.getByRole('combobox', { name: '账号分组' }).click()
   await page.getByRole('option', { name: 'blue' }).click()
@@ -527,7 +541,7 @@ test('组合范围、常用名单和缓存仅统计匹配账号', async ({ page 
   await page.getByRole('combobox', { name: '常用范围' }).click()
   await page.getByRole('option', { name: '蓝组一号' }).click()
   await expect(page.locator('.profiles tbody tr')).toHaveCount(1)
-  await page.getByRole('button', { name: '分析', exact: true }).click()
+  await page.getByRole('radio', { name: '分析', exact: true }).click()
   await expect(page.getByText(/明细请求 0/)).toBeVisible()
   await page.getByText('清除筛选').click()
   await page.getByRole('combobox', { name: '请求活跃度' }).click()
@@ -544,18 +558,24 @@ test('组合范围、常用名单和缓存仅统计匹配账号', async ({ page 
 })
 test('跨页对比和热力图在不同宽度可用', async ({ page }) => {
   await mount(page, 25)
-  await page.getByRole('button', { name: '账号', exact: true }).click()
+  await page.getByRole('radio', { name: '账号', exact: true }).click()
   await page.getByLabel('选择 账号 B').press('Space')
-  await page.getByRole('group', { name: '账号对比分页' }).getByText('下一页').click()
+  await page
+    .getByRole('group', { name: '账号对比分页' })
+    .getByRole('button', { name: '下一页' })
+    .click()
   await page.locator('.profiles input').first().press('Space')
   await expect(page.locator('.compare')).toContainText('已选 · 2 个')
-  await page.getByRole('group', { name: '账号对比分页' }).getByText('上一页').click()
+  await page
+    .getByRole('group', { name: '账号对比分页' })
+    .getByRole('button', { name: '上一页' })
+    .click()
   await page.locator('.profiles tr .cells button').nth(23).click()
   await expect(page.getByRole('dialog')).toContainText('4 次')
   await page.keyboard.press('Escape')
-  await page.getByRole('button', { name: '周增量', exact: true }).click()
+  await page.getByRole('radio', { name: '周增量', exact: true }).click()
   await expect(page.locator('.cells .blank').first()).toBeVisible()
-  await page.getByRole('button', { name: '请求量', exact: true }).click()
+  await page.getByRole('radio', { name: '请求量', exact: true }).click()
   for (const width of [1440, 1024, 820, 390, 320]) {
     await page.setViewportSize({ width, height: 920 })
     expect(
@@ -607,18 +627,18 @@ test('高频池按完整聚合参与预测，时间轴与同一行的热力图�
   await expect(page.locator('.outlook')).toContainText('前 5h 双窗')
   await expect(page.getByLabel('账号分组')).toHaveCount(0)
   await expect(page.locator('.next-reset')).toContainText('2 个周重置')
-  await page.getByLabel('预测范围').selectOption('5')
+  await choose(page, '预测范围', '5 小时')
   await expect(page.locator('.next-reset')).toContainText('2 个5H重置')
-  await page.getByLabel('预测范围').selectOption('24')
+  await choose(page, '预测范围', '24 小时')
   await page.locator('.curve').focus()
   await page.keyboard.press('ArrowRight')
   await expect(page.locator('.pin')).toBeVisible()
   await page.keyboard.press('Enter')
   await expect(page.getByRole('dialog')).toContainText('周剩余')
   await page.keyboard.press('Escape')
-  await page.getByLabel('情景').selectOption('rhythm')
+  await choose(page, '情景', '按请求分布')
   await expect(page.locator('.curve')).toBeVisible()
-  await page.getByLabel('情景').selectOption('normal')
+  await choose(page, '情景', '常态')
   for (const width of [1440, 390, 320]) {
     await page.setViewportSize({ width, height: 900 })
     expect(
@@ -627,12 +647,18 @@ test('高频池按完整聚合参与预测，时间轴与同一行的热力图�
     await page.screenshot({ path: '../.runtime/pool12-' + width + '.png', fullPage: true })
   }
   await page.setViewportSize({ width: 1440, height: 950 })
-  await page.getByRole('button', { name: '账号', exact: true }).click()
+  await page.getByRole('radio', { name: '账号', exact: true }).click()
   await expect(page.locator('.profiles .cells')).toHaveCount(10)
+  await expect(page.locator('.account-id')).toHaveText(
+    Array.from({ length: 10 }, (_, i) => '#' + i),
+  )
   expect(
     await page
       .locator('.profiles tbody tr')
-      .evaluateAll((rows) => new Set(rows.map((r) => r.clientHeight)).size),
+      // CPR gives the first row extra transparent spacing below the header.
+      .evaluateAll(
+        (rows) => new Set(rows.map((r) => (r.firstElementChild as HTMLElement).clientHeight)).size,
+      ),
   ).toBe(1)
   await page.screenshot({ path: '../.runtime/pool12-accounts.png', fullPage: true })
 })
@@ -656,7 +682,7 @@ test('请求分布随时段变化，重置按真实时点生效，缺口不跨�
 
 test('状态明细能直接转到名单并恢复范围', async ({ page }) => {
   await mount(page, 10, false, true)
-  await page.getByRole('button', { name: /^受限 ↗/ }).click()
+  await page.getByRole('button', { name: /^受限 / }).click()
   await page.getByRole('button', { name: /对比这 2 个账号/ }).click()
   await expect(page.locator('.profiles tbody tr')).toHaveCount(2)
   await expect(page.getByLabel('仅看已选')).toBeChecked()
@@ -807,10 +833,102 @@ test('未见新请求的老快照在总览、详情与账号表格可见，无�
   await expect(page.locator('.balances')).toContainText('参考 0.06 份')
   await expect(page.locator('.balances')).toContainText('45 分钟前')
   await expect(page.getByRole('button', { name: /补查过期/ })).toHaveCount(0)
-  await page.getByRole('button', { name: /可参考 ↗/ }).click()
+  await page.getByRole('button', { name: /可参考 / }).click()
   await expect(page.getByRole('dialog')).toContainText('参考剩余 6%')
   await page.keyboard.press('Escape')
-  await page.getByRole('button', { name: '账号', exact: true }).click()
+  await page.getByRole('radio', { name: '账号', exact: true }).click()
   await expect(page.locator('.profiles')).toContainText('参考 6%')
   await expect(page.locator('.profiles')).toContainText('45 分钟前')
+})
+
+test('确认移除共享范围，取消不写入', async ({ page }) => {
+  await mount(page)
+  await page.getByRole('button', { name: '筛选', exact: true }).click()
+  await page.getByText('保存范围', { exact: true }).click()
+  await page.getByLabel('范围名称').fill('临时范围')
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  const remove = page.getByRole('button', { name: '移除范围 临时范围' })
+  await remove.click()
+  await page.getByRole('alertdialog').getByRole('button', { name: '取消' }).click()
+  await expect(remove).toBeVisible()
+  await remove.click()
+  await page.getByRole('alertdialog').getByRole('button', { name: '移除', exact: true }).click()
+  await expect(remove).toHaveCount(0)
+  expect(
+    await page.evaluate(
+      () =>
+        (window as any).calls.filter(
+          ([name, body]: [string, any]) => name === 'api/views' && body.items,
+        ).length,
+    ),
+  ).toBe(2)
+})
+test('CPR 弹窗打开时暂停定时读取，关闭后恢复', async ({ page }) => {
+  await page.clock.install({ time: new Date(t) })
+  await mount(page)
+  const count = () =>
+    page.evaluate(
+      () => (window as any).calls.filter(([name]: string[]) => name === 'api/snapshot').length,
+    )
+  const before = await count()
+  await page.getByRole('button', { name: /^受限/ }).first().click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.clock.fastForward(210000)
+  expect(await count()).toBe(before)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.clock.fastForward(31000)
+  await expect.poll(count).toBeGreaterThan(before)
+})
+test('点击列头排序，窄屏保留指标，键盘逐小时查看', async ({ page }) => {
+  await mount(page, 10, false, true)
+  await page.getByRole('radio', { name: '账号', exact: true }).click()
+  const week = page.locator('.profiles th').filter({ hasText: '周剩余' })
+  await week.getByRole('button').click()
+  await expect(week).toHaveAttribute('aria-sort', 'ascending')
+  await expect(page.locator('.account-name').first()).toContainText('workspace-10')
+  await page.setViewportSize({ width: 320, height: 860 })
+  await expect(page.locator('.mobile-usage').first()).toContainText('周剩余 47%')
+  const cells = page.locator('.cells').first().getByRole('button')
+  await cells.first().focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(cells.nth(1)).toBeFocused()
+  await page.keyboard.press('End')
+  await expect(cells.nth(23)).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('dialog')).toContainText('workspace-10')
+})
+
+test('窄屏不用横向滚动就能查看排期、缓存、低命中请求和周期', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 880 })
+  await mount(page, 10, true)
+  const check = async (text: string) => {
+    const table = page.locator('table').first()
+    await expect(table).toContainText(text)
+    await expect
+      .poll(() => table.evaluate((el) => el.getBoundingClientRect().right <= innerWidth))
+      .toBe(true)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  }
+  await check('可能恢复')
+  await page.getByRole('radio', { name: '分析', exact: true }).click()
+  await check('未缓存')
+  await page.getByRole('radio', { name: '低命中请求' }).click()
+  await check('sample-model-0')
+  await page.getByRole('radio', { name: '已结束窗口' }).click()
+  await page.getByRole('button', { name: '查看周期' }).click()
+  await check('未用 ≤')
+})
+
+test('同一账号不同结束周期各自保留读数', async ({ page }) => {
+  await mount(page, 1, true)
+  await page.getByRole('radio', { name: '分析', exact: true }).click()
+  await page.getByRole('radio', { name: '已结束窗口' }).click()
+  await page.getByRole('button', { name: '查看周期' }).click()
+  const rows = page.locator('.cycle tbody tr')
+  await expect(rows).toHaveCount(2)
+  await expect(rows.nth(0)).toContainText('已用 ≥ 80%')
+  await expect(rows.nth(1)).toContainText('已用 ≥ 60%')
+  await rows.nth(1).getByRole('button').click()
+  await expect(page.getByRole('dialog')).toContainText('账号 ID A')
 })
