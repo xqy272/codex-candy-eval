@@ -1,7 +1,7 @@
 //! Instance-local estimates. Prices are frozen on explicit save, never written to CPR pricing.
 use crate::{accounts, history::DAY, invalid};
 use gateway_plugin_sdk::{
-    ErrorCode, PluginFault,
+    PluginFault,
     call::{
         host::{self, StateGetRequest, StateGetResult, StatePutRequest, StatePutResult},
         services::{Operation, settings::PricingOverrides, usage::UsageRecordData},
@@ -198,6 +198,12 @@ impl Ledger {
         }
         Ok(())
     }
+    pub fn defaults(&self, id: &str) -> Option<(f64, u16)> {
+        self.versions.last().map(|v| {
+            let p = v.config.overrides.get(id).unwrap_or(&v.config.purchase);
+            (p.price, p.days)
+        })
+    }
     pub async fn preview(&mut self, host: &HostClient) {
         if self.versions.is_empty() {
             self.books.push(catalog(host).await.unwrap_or_default());
@@ -322,7 +328,9 @@ pub async fn handle(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFa
             .collect();
         let profiles = crate::economics::profiles(host, &ids).await?;
         if profiles.len() != ids.len() {
-            return Err(PluginFault::new(ErrorCode::Fault, "账号资料不完整"));
+            return Ok(
+                json!({"blocked":"有账号的认证资料暂时不可用，无法确认固定开销的分摊人数。请重新读取账号后再保存。"}),
+            );
         }
         let members: Vec<_> = profiles
             .keys()
@@ -334,7 +342,17 @@ pub async fn handle(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFa
         }
         let now = accounts::now_ms();
         let at = if req.backfill { now - 7 * DAY } else { now };
-        let snapshot = book.clone().ok_or_else(invalid)?;
+        // Cost and manual prices can still be saved when the live catalog is unavailable.
+        let snapshot = book.clone().unwrap_or_else(|| {
+            let Some(last) = ledger.versions.last() else {
+                return Book::default();
+            };
+            let mut prior = ledger.books[last.book].clone();
+            for m in &last.config.manual {
+                prior.remove(&m.model);
+            }
+            prior
+        });
         ledger.append(at, now, config, members, snapshot)?;
         if serde_json::to_vec(&ledger).map_err(|_| invalid())?.len() > 230_000 {
             return Ok(json!({"full":true}));

@@ -15,6 +15,7 @@ export type Settings = {
   versions: { at: number; saved: number; config: Config; members: string[]; book: number }[]
   books: Book[]
   catalog: Book | null
+  blocked?: string
   full?: boolean
 }
 export type Amounts = {

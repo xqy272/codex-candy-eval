@@ -709,6 +709,9 @@ const compact = useCompactTable()
     />
     <Analysis
       v-else-if="tab === '分析'"
+      :end="end"
+      :loading="!!status || busy || (activity !== 'all' && !usage && !usageError)"
+      @reset="apply({ name: '', key: '', plan: '*', group: '', activity: 'all', ids: [] })"
       :accounts="filtered"
       :narrowed="narrowed"
       :client-key="key"

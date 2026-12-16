@@ -1,0 +1,63 @@
+export const dayMs = 86400000
+export type Purchase = {
+  start: number
+  last: number | null
+  offset: number
+  days: number
+  price: number
+  grace: number
+  cards: number
+  cardCost: number
+}
+export type LifeReport = {
+  id: string
+  version: number | null
+  purchase: Purchase | null
+  defaults: [number, number] | null
+  start: number
+  end: number
+  today: number
+  offset: number
+  partial: boolean
+  quotaPartial: boolean
+  truncated: boolean
+  first: number | null
+  last: number | null
+  active: number
+  requests: number
+  success: number
+  input: number
+  output: number
+  tokens: number
+  known: number
+  usd: number
+  usage: number
+  cycles: { reset: number; plan: string; points: number }[]
+  gaps: number
+  early: number
+  rollbacks: number
+}
+export const dateText = (day: number) => new Date(day * dayMs).toISOString().slice(0, 10)
+export const ordinal = (date: string) => Date.parse(date + 'T00:00:00Z') / dayMs
+export function lifeStats(r: LifeReport) {
+  const p = r.purchase
+  const elapsed = p ? (p.last ?? r.today) - p.start + 1 : null
+  const work = p ? p.price + p.cardCost : null
+  const days = elapsed !== null && p ? elapsed - p.days : null
+  const deadline = p ? p.start + p.days + p.grace - 1 : null
+  const plans = new Set(r.cycles.map((c) => c.plan))
+  const same = plans.size === 1 && !plans.has('') && !plans.has('unknown')
+  const shares = same ? r.cycles.reduce((s, c) => s + c.points, 0) / 100 : null
+  const reliable = !r.partial && !r.truncated
+  return {
+    elapsed,
+    work,
+    days,
+    deadline,
+    shares,
+    activeCost: reliable && work !== null && r.active ? work / r.active : null,
+    calendarCost: work !== null && elapsed ? work / elapsed : null,
+    shareCost: !r.truncated && !r.quotaPartial && work !== null && shares ? work / shares : null,
+    perUSD: reliable && work !== null && r.known === r.usage && r.usd > 0 ? work / r.usd : null,
+  }
+}

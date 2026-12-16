@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, onMounted } from 'vue'
+import { computed, ref, onMounted, watch } from 'vue'
 import {
   ZButton,
   ZCard,
@@ -22,7 +22,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ saved: []; reset: [] }>()
 const data = ref<Settings>()
-const draft = ref<Config>({
+const initial: Config = {
   purchase: { price: 0, days: 30 },
   overrides: {},
   fixed: 0,
@@ -30,11 +30,24 @@ const draft = ref<Config>({
   sale: 0,
   billed: [],
   manual: [],
-})
+}
+const draft = ref<Config>(structuredClone(initial))
 const backfill = ref(false),
   busy = ref(false),
   message = ref(''),
   failed = ref(false)
+const saving = ref(false)
+const baseline = ref('')
+const dirty = computed(
+  () => !!data.value && (backfill.value || baseline.value !== JSON.stringify(draft.value)),
+)
+watch(
+  [draft, backfill],
+  () => {
+    if (!busy.value) message.value = ''
+  },
+  { deep: true, flush: 'sync' },
+)
 const purchaseId = ref('')
 const selected = ref(0)
 const model = ref('')
@@ -73,7 +86,8 @@ const staleKeys = computed(() =>
 const invalid = computed(() => {
   const c = draft.value
   if (props.scoped) return '编辑前请切换到全部账号。'
-  if (!data.value?.catalog) return 'CPR 价格目录不可用，请重新读取后再保存。'
+
+  if (props.disabled) return '账号读取中或不完整，请等待完成或重新读取账号。'
   if (staleKeys.value.length) return '请先移除已失效的收费 Key。'
   if (Object.keys(c.overrides).some((id) => !members.value.some((a) => a.row.id === id)))
     return '请先移除失效的账号采购价。'
@@ -102,6 +116,7 @@ function manual() {
 }
 async function sync(save = false) {
   if (busy.value || (save && (invalid.value || props.disabled))) return
+  saving.value = save
   busy.value = true
   message.value = ''
   failed.value = false
@@ -110,14 +125,22 @@ async function sync(save = false) {
       'rates',
       save ? { config: draft.value, version: data.value?.version, backfill: backfill.value } : {},
     )
+    if (next.blocked) {
+      failed.value = true
+      message.value = next.blocked
+      return
+    }
     if (next.full) {
       failed.value = true
       message.value = '价格历史已达到存储上限，本次未写入。请减少分析价格或待旧版本超过 7 天。'
       return
     }
     if (!Array.isArray(next.versions)) throw Error()
+    if (save && (!next.version || next.version === data.value?.version || !next.versions.length))
+      throw Error()
     data.value = next
-    if (next.versions.length) draft.value = clone(next.versions.at(-1)!.config)
+    draft.value = clone(next.versions.at(-1)?.config ?? initial)
+    baseline.value = JSON.stringify(draft.value)
     selected.value = 0
     model.value = models.value.includes(model.value) ? model.value : (models.value[0] ?? '')
     backfill.value = false
@@ -132,6 +155,7 @@ async function sync(save = false) {
       : '无法读取价格历史，请重试。'
   } finally {
     busy.value = false
+    saving.value = false
   }
 }
 onMounted(() => sync())
@@ -142,9 +166,19 @@ onMounted(() => sync())
       title="成本与收费"
       description="全实例共享。仅用于分析，保存不会改变 CPR 账单、模型价格或账号状态。"
     >
-      <template #actions
-        ><ZButton size="small" @click="sync()" :disabled="busy">重新载入价格</ZButton></template
-      >
+      <template #actions>
+        <div class="controls">
+          <ZButton size="small" @click="sync()" :disabled="busy">重新载入价格</ZButton>
+          <ZButton
+            v-if="data && !scoped"
+            type="primary"
+            :disabled="busy || !!invalid"
+            :loading="saving"
+            @click="sync(true)"
+            >保存并冻结价格</ZButton
+          >
+        </div>
+      </template>
       <div class="stack">
         <div v-if="scoped" class="line">
           <small>设置覆盖整个实例。请先清除 Key 范围。</small
@@ -152,6 +186,28 @@ onMounted(() => sync())
         </div>
         <p v-if="!data">{{ message || '正在读取价格目录…' }}</p>
         <div v-if="data && !scoped" class="stack" :inert="busy">
+          <div class="line">
+            <div class="controls">
+              <ZTag v-if="dirty" type="warning" size="small">有未保存的修改</ZTag>
+              <small aria-live="polite" :class="{ warn: failed || !!invalid }">{{
+                message ||
+                invalid ||
+                (data.version === null ? '未保存过价格' : '当前价格版本 ' + data.version)
+              }}</small>
+            </div>
+            <ZCheckbox v-if="data.version === null" v-model="backfill"
+              ><template #label>首次按当前设置回算近 7 天</template></ZCheckbox
+            >
+          </div>
+          <small v-if="!data.catalog" class="warn"
+            >CPR
+            价格目录不可用。仍可保存成本和手填价格，已有的目录价沿用上次快照。缺价用量暂不计价。</small
+          >
+          <small
+            >本页成本和下方模型价格一起保存。{{
+              data.version === null ? '若不勾选回算，' : '后续改价'
+            }}从保存时生效，覆盖完整时段后显示毛利。</small
+          >
           <div class="price-grid">
             <div>
               <small>单号采购价 · 元</small
@@ -281,7 +337,7 @@ onMounted(() => sync())
     >
       <div class="stack" :inert="busy">
         <div class="line">
-          <small
+          <small v-if="data.catalog"
             >本次保存将冻结当前目录（{{
               Object.keys(data.catalog ?? {}).length
             }}
@@ -326,23 +382,12 @@ onMounted(() => sync())
             </div>
           </div>
         </div>
-        <small
-          >按请求开始时的版本计价。首次保存可将当前设置用于过去 7
-          天的估算，后续保存从当前时间生效。未覆盖的用量不补零。</small
-        >
-        <ZCheckbox v-if="data.version === null" v-model="backfill"
-          ><template #label>首次按当前设置回算近 7 天</template></ZCheckbox
-        >
-        <div class="line">
-          <small aria-live="polite" :class="{ warn: failed || !!invalid }">{{
-            invalid || message
+        <div class="line" v-if="draft.manual.length">
+          <small :class="{ warn: !!invalid || failed }">{{
+            invalid || (failed ? '请在上方查看保存失败的原因。' : '同时保存上方成本与收费设置。')
           }}</small>
-          <ZButton
-            type="primary"
-            :disabled="!!invalid || disabled"
-            :loading="busy"
-            @click="sync(true)"
-            >保存并冻结价格</ZButton
+          <ZButton :disabled="!!invalid || busy" :loading="saving" @click="sync(true)"
+            >保存全部设置</ZButton
           >
         </div>
       </div>

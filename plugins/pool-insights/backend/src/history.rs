@@ -21,8 +21,10 @@ pub struct History {
     omitted_increases: usize,
     merged_resets: usize,
     plan_conflict: Option<i64>,
-    gaps: usize,
-    rollbacks: usize,
+    pub gaps: usize,
+    #[serde(skip)]
+    pub early: usize,
+    pub rollbacks: usize,
     observed_7d: Option<f64>,
     pub latest: Option<Sample>,
     // End timestamp, observed increase, elapsed milliseconds and historical plan.
@@ -54,7 +56,18 @@ struct Cycle {
     plan: String,
 }
 
-fn summarize(mut samples: Vec<Sample>, end: i64, partial: bool) -> History {
+#[cfg(test)]
+fn summarize(samples: Vec<Sample>, end: i64, partial: bool) -> History {
+    summarize_since(samples, end, partial, end - 7 * DAY, false)
+}
+
+fn summarize_since(
+    mut samples: Vec<Sample>,
+    end: i64,
+    partial: bool,
+    start: i64,
+    lifetime: bool,
+) -> History {
     let mut out = History {
         partial,
         read_incomplete: partial,
@@ -112,6 +125,7 @@ fn summarize(mut samples: Vec<Sample>, end: i64, partial: bool) -> History {
             if let Some(c) = cycles.get_mut(&old)
                 && c.reset > t
             {
+                out.early += 1;
                 c.early = true
             }
         }
@@ -126,9 +140,9 @@ fn summarize(mut samples: Vec<Sample>, end: i64, partial: bool) -> History {
                 c.issue = "用量回退";
                 out.rollbacks += 1;
             } else if previous != Some(anchor)
-                || duration > 4 * HOUR
+                || (!lifetime && duration > 4 * HOUR)
                 || c.plan != plan
-                || c.last < end - 7 * DAY
+                || c.last < start
             {
                 out.gaps += 1;
             } else {
@@ -158,6 +172,11 @@ fn summarize(mut samples: Vec<Sample>, end: i64, partial: bool) -> History {
         previous = Some(anchor);
     }
     // A rollback or an unexpected reset invalidates the cycle for value attribution.
+    // For lifetime consumption retain confirmed increases before an early reset.
+    // Never count a drop as consumed or infer how much a reset card replenished.
+    if lifetime {
+        return out;
+    }
     out.spans.retain(|s| {
         cycles
             .get(&s.reset)
@@ -220,14 +239,25 @@ fn fold(history: &mut History, end: i64, positive: &BTreeSet<(i64, i64, String)>
 }
 
 pub async fn load(host: &HostClient, id: &str, key: &str, end: i64) -> History {
+    range(host, id, key, end - 7 * DAY, end, false).await
+}
+
+pub async fn range(
+    host: &HostClient,
+    id: &str,
+    key: &str,
+    start: i64,
+    end: i64,
+    lifetime: bool,
+) -> History {
     let id = id.to_owned();
     let key = key.to_owned();
     let host = host.clone();
-    collect(end, async move |cursor| {
+    collect_range(start, end, lifetime, async move |cursor| {
         host.quota_history(QuotaHistoryQuery {
             account_id: id.clone(),
             window_key: key.clone(),
-            start_ms: end - 7 * DAY,
+            start_ms: start,
             end_ms: end,
             cursor,
         })
@@ -239,8 +269,17 @@ pub async fn load(host: &HostClient, id: &str, key: &str, end: i64) -> History {
 
 use gateway_plugin_sdk::call::data::QuotaHistoryPage;
 
+#[cfg(test)]
 async fn collect(
     end: i64,
+    read: impl AsyncFnMut(Option<String>) -> Option<QuotaHistoryPage>,
+) -> History {
+    collect_range(end - 7 * DAY, end, false, read).await
+}
+async fn collect_range(
+    start: i64,
+    end: i64,
+    lifetime: bool,
     mut read: impl AsyncFnMut(Option<String>) -> Option<QuotaHistoryPage>,
 ) -> History {
     let mut samples = Vec::new();
@@ -257,13 +296,13 @@ async fn collect(
         cursor = page.next_cursor;
         if cursor.is_none() {
             samples.extend(page.baseline);
-            return summarize(samples, end, false);
+            return summarize_since(samples, end, false, start, lifetime);
         }
         if !seen.insert(cursor.clone()) || samples.len() > 20_000 {
             break;
         }
     }
-    summarize(samples, end, true)
+    summarize_since(samples, end, true, start, lifetime)
 }
 
 #[cfg(test)]
@@ -277,6 +316,23 @@ mod tests {
             used_percent: v.into(),
             plan_type: Some("plus".into()),
         }
+    }
+    #[test]
+    fn lifetime_retains_observed_work_before_an_early_reset() {
+        let h = summarize_since(
+            vec![
+                point(-600, 100, 10),
+                point(-100, 100, 85),
+                point(-90, 500, 5),
+                point(-50, 500, 40),
+            ],
+            END,
+            false,
+            END - DAY,
+            true,
+        );
+        assert_eq!(h.early, 1);
+        assert_eq!(h.spans.iter().map(|s| s.delta).sum::<f64>(), 110.);
     }
     #[test]
     fn attribution_discards_rollbacks_and_reset_edges() {

@@ -1,3 +1,4 @@
+import { lifeStats, type LifeReport } from '../lifespan'
 import { test, expect, type Page } from '@playwright/test'
 import { economics, efficiency, type Report, type Amounts } from '../economics'
 const t = Date.now()
@@ -105,6 +106,7 @@ async function mount(page: Page) {
         quota: null,
         profile: { plan: 'plus', auth: i === 2 ? 'api_key' : 'oauth', state: 'active' },
       }))
+      let period: any = null
       let version: number | null = null
       let versions: any[] = []
       const book = { astra: { standard: [8, 0.4, 40, 10], long_standard: [16, 0.8, 60, 20] } }
@@ -150,6 +152,93 @@ async function mount(page: Page) {
                 })
               }
               return respond({ version, versions, catalog: book, books: [book] })
+            case 'api/lifespan': {
+              if (body.purchase) {
+                period = body.purchase
+                return respond({ saved: 1 })
+              }
+              const today = Math.floor((t + body.offset * 60000) / 86400000)
+              return respond({
+                id: body.id,
+                offset: body.offset,
+                today,
+                version: period ? 1 : null,
+                purchase: period,
+                defaults: [60, 30],
+                start: t - 44 * 86400000,
+                end: t,
+                first: t - 34 * 86400000,
+                last: t - 30000,
+                active: 18,
+                success: 452,
+                requests: 460,
+                input: 1520000,
+                output: 13000,
+                known: 452,
+                usage: 452,
+                tokens: 452,
+                usd: 525.75,
+                cycles: [
+                  { points: 70, plan: 'plus', reset: t - 604800000 },
+                  { points: 55, plan: 'plus', reset: t + 604800000 },
+                ],
+                early: 1,
+                gaps: 1,
+                rollbacks: 0,
+              })
+            }
+            case 'api/trends': {
+              const lines: any = {}
+              for (const [i, plan] of ['plus', 'pro_100', 'pro_200'].entries()) {
+                const n = body.days * 24
+                const hours = Array.from({ length: n }, (_, index) => ({
+                  index,
+                  points: 8,
+                  speed: 21 + i * 5,
+                  p50: 1100,
+                  p95: 4700,
+                  success: 55,
+                  requests: 59,
+                  cache: 77,
+                  reference: 100 * (i + 1) + 6 * Math.cos(index * 0.6) + (index > 120 ? 32 : 0),
+                  base: 81 * (i + 1),
+                })).filter((v) => v.index !== 8 && (i !== 1 || v.index < 80 || v.index > 98))
+                lines[plan] = {
+                  hours,
+                  accounts: i + 3,
+                  cycles: i + 4,
+                  reference: 100 * (i + 1),
+                  base: 81 * (i + 1),
+                  total: {
+                    speed: 21 + i * 5,
+                    requests: 59,
+                    success: 55,
+                    cache: 77,
+                    p50: 1100,
+                    p95: 4700,
+                    measured: 50,
+                    timed: 55,
+                  },
+                }
+              }
+              return respond({
+                lines,
+                models: ['astra', 'sol'],
+                start: t - body.days * 86400000,
+                end: t,
+                version: 2,
+                coverage: { unmatched: 0, unpriced: 0 },
+              })
+            }
+            case 'api/usage':
+              return respond({
+                total: { input: 0 },
+                groups: [],
+                hours: [],
+                end: t,
+                anomalies: [],
+                anomalyCount: 0,
+              })
             case 'api/economics':
               if (body.days === 1) await new Promise((resolve) => setTimeout(resolve, 80))
               return respond({
@@ -264,4 +353,111 @@ test('订阅三个视图明暗窄屏不溢出', async ({ page }) => {
     await page.screenshot({ path: '../.runtime/dark20-' + name + '.png', fullPage: true })
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   }
+})
+
+test('提前失效、挽留和重置卡按实际覆盖分摊，不增加虚构额度', () => {
+  const r = {
+    purchase: { price: 60, days: 30, grace: 7, start: 100, last: 109, cards: 2, cardCost: 10 },
+    cycles: [
+      { plan: 'plus', points: 80 },
+      { plan: 'plus', points: 60 },
+    ],
+    active: 7,
+    today: 136,
+  } as LifeReport
+  expect(lifeStats(r)).toMatchObject({
+    elapsed: 10,
+    days: -20,
+    work: 70,
+    activeCost: 10,
+    calendarCost: 7,
+    shares: 1.4,
+    shareCost: 50,
+  })
+  r.purchase!.last = null
+  expect(lifeStats(r)).toMatchObject({ elapsed: 37, days: 7, deadline: 136 })
+  expect(lifeStats({ ...r, quotaPartial: true }).shareCost).toBeNull()
+  r.cycles[0].plan = 'pro'
+  expect(lifeStats(r).shares).toBeNull()
+})
+test('成本卡顶部能直接保存，价格目录读取失败仍可保存采购价', async ({ page }) => {
+  await mount(page)
+  await page.evaluate(() => {
+    const bridge = (window as any).codexProxyPlugin
+    const request = bridge.request
+    bridge.request = async (p: any) => {
+      const res = await request(p)
+      if (p.path === 'api/rates') {
+        const data = JSON.parse(new TextDecoder().decode(res.body))
+        data.catalog = null
+        res.body = new TextEncoder().encode(JSON.stringify(data)).buffer
+      }
+      return res
+    }
+  })
+  await page.getByRole('radio', { name: '成本设置' }).click()
+  const cost = page
+    .locator('section')
+    .filter({ has: page.getByText('成本与收费', { exact: true }) })
+    .last()
+  await expect(cost.getByText(/目录不可用/)).toBeVisible()
+  await cost.getByLabel('单号采购价', { exact: true }).fill('72')
+  await cost.getByText('保存并冻结价格').click()
+  await expect(cost.getByText('已保存价格版本 1')).toBeVisible()
+  await cost.getByText('重新载入价格').click()
+  await expect(cost.getByLabel('单号采购价', { exact: true })).toHaveValue('72')
+})
+test('账号周期编辑、实际消耗和窄屏', async ({ page }) => {
+  await mount(page)
+  await page.getByRole('radio', { name: '账号周期' }).click()
+  await expect(page.getByText('1.25 份', { exact: true })).toBeVisible()
+  await page.getByRole('combobox', { name: '周期账号' }).click()
+  await page.getByRole('option', { name: /West/ }).click()
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as any).calls.filter(([p]: any) => p === 'api/lifespan').at(-1)[1].id,
+      ),
+    )
+    .toBe('b')
+  await page.getByText('登记周期', { exact: true }).click()
+  await page.getByRole('textbox', { name: '开始使用日', exact: true }).click()
+  await page
+    .getByRole('textbox', { name: '开始使用日', exact: true })
+    .fill(new Date(t - 34 * 86400000).toISOString().slice(0, 10))
+  await page.getByRole('textbox', { name: '开始使用日', exact: true }).press('Enter')
+  await page.getByLabel('已用重置卡', { exact: true }).fill('2')
+  await page.getByLabel('重置卡总费用', { exact: true }).fill('10')
+  await page.getByText('保存账号周期').click()
+  await expect(page.getByText('已保存账号周期')).toBeVisible()
+  await expect(page.getByText('¥56.00', { exact: true })).toBeVisible()
+  await page.screenshot({ path: '../.runtime/life21.png', fullPage: true })
+  await page.setViewportSize({ width: 320, height: 850 })
+  await page.getByText('编辑周期', { exact: true }).click()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
+test('额度趋势缺测断线、键盘定位、性能维度和套餐选择', async ({ page }) => {
+  await mount(page)
+  await page.getByRole('radio', { name: '分析', exact: true }).click()
+  await page.getByRole('radio', { name: '趋势', exact: true }).click()
+  await expect(page.locator('.trend-entry')).toHaveCount(3)
+  const chart = page.getByRole('slider', { name: '逐小时趋势' })
+  expect(await chart.locator('g path').first().getAttribute('d')).toMatch(/M.*M/)
+  await chart.press('Home')
+  await chart.press('ArrowRight')
+  await expect(chart).toHaveAttribute('aria-valuenow', '1')
+  await page.waitForTimeout(300)
+  await page.screenshot({ path: '../.runtime/trends21.png', fullPage: true })
+  await choose(page, '趋势时段', '近 24 小时')
+  await expect(chart).toHaveAttribute('aria-valuemax', '23')
+  await choose(page, '趋势类别', '请求性能')
+  await expect(page.locator('.trend-entry').first()).toContainText('21 tok/s')
+  await choose(page, '趋势指标', '耗时 P95')
+  await expect(page.locator('.trend-entry').first()).toContainText('4.7 s')
+  await choose(page, '趋势模型', 'sol')
+  await expect(chart).toBeVisible()
+  await page.locator('.trend-entry').first().getByRole('checkbox').press('Space')
+  await expect(chart.locator('g')).toHaveCount(2)
+  await page.setViewportSize({ width: 320, height: 850 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })

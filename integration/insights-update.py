@@ -1,4 +1,4 @@
-"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.19."""
+"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.20."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 import hashlib
@@ -14,7 +14,7 @@ state = json.loads(state_path.read_text())
 plugin = "cloudops.codex-pool-insights"
 prefix = "/api/admin/plugins/"
 target = "x86_64-unknown-linux-gnu"
-old = ROOT / f"dist/{plugin}-1.4.19-{target}.tar.gz"
+old = ROOT / f"dist/{plugin}-1.4.20-{target}.tar.gz"
 version = json.loads((ROOT / "plugins/pool-insights/plugin.json").read_text())["version"]
 archive = ROOT / f"dist/{plugin}-{version}-{target}.tar.gz"
 payload = archive.read_bytes()
@@ -53,6 +53,20 @@ filters = {"items": [{"name": "Fixture", "key": scope["clientKeyId"], "plan": "*
                        "group": snapshot["bindings"][0], "ids": [snapshot["rows"][0]["id"]]}], "version": None}
 code, result = client.route("api/views", filters)
 assert code == 200 and result["items"] == filters["items"]
+# Create the original v1.4.20 price record before the same-instance switch.
+ids = [r["id"] for r in snapshot["rows"]]
+code, usage = client.route("api/usage", scope)
+assert code == 200
+models = sorted({g["model"] for g in usage["groups"]})
+config = dict(purchase=dict(price=60, days=30), overrides={ids[0]: dict(price=90, days=30)},
+              fixed=30, risk=0, sale=0.15, billed=[state["poolSourceId"]],
+              manual=[dict(model=m, standard=[10, 1, 20, 0], long=[20, 2, 30, 0]) for m in models])
+price_request = dict(config=config, version=None, backfill=True)
+assert client.route("api/rates", {**price_request, "config": dict(config, risk=-1)})[0] == 409
+code, saved = client.route("api/rates", price_request)
+assert code == 200 and saved["version"] and saved["versions"][0]["config"] == config, (code, list(saved))
+assert client.route("api/rates", price_request)[0] == 409
+assert client.route("api/rates", {})[1] == saved
 with HTTPServer(("127.0.0.1", 0), Fixture) as server:
     Thread(target=server.serve_forever, daemon=True).start()
     location = {"kind": "url", "url": f"http://127.0.0.1:{server.server_port}/pool.tar.gz"}
@@ -116,22 +130,14 @@ print("PASS two explicit refreshes advanced the shared snapshot with exactly two
 
 # Price the synthetic model independently from CPR's unchanged billing settings.
 code, rates = client.route("api/rates", {})
-assert code == 200 and rates["version"] is None and not rates["versions"], (code, list(rates))
+assert code == 200 and rates["version"] == saved["version"]
 ids = [r["id"] for r in snapshot["rows"]]
 print("catalog models", len(rates["catalog"] or {}), "auth kinds", [r["profile"]["auth"] for r in snapshot["rows"]], flush=True)
 assert rates["catalog"] and "gpt-6.3-astra" in rates["catalog"]
 assert client.route("api/economics", {**scope, "ids": [outside]})[0] == 409
 assert client.route("api/economics", {"ids": ids, "days": 8})[0] == 409
-models = sorted({g["model"] for g in usage["groups"]})
-config = dict(purchase=dict(price=60, days=30), overrides={ids[0]: dict(price=90, days=30)},
-              fixed=30, risk=0, sale=0.15, billed=[state["poolSourceId"]],
-              manual=[dict(model=m, standard=[10, 1, 20, 0], long=[20, 2, 30, 0]) for m in models])
-request = dict(config=config, version=None, backfill=True)
-assert client.route("api/rates", {**request, "config": dict(config, risk=-1)})[0] == 409
-code, saved = client.route("api/rates", request)
-assert code == 200 and saved["version"] and saved["versions"][0]["config"] == config, (code, list(saved))
-assert client.route("api/rates", request)[0] == 409
-assert client.route("api/rates", {})[1] == saved
+assert rates == saved
+assert client.route("api/rates", price_request)[0] == 409
 code, specific = client.route("api/economics", {**scope, "ids": ids, "days": 7})
 assert code == 200 and not specific["partial"] and not specific["samples"], (code, list(specific))
 assert all(g["key"] == scope["clientKeyId"] for g in specific["groups"])
@@ -151,3 +157,29 @@ for window in ["week", "short"]:
     print("matched", window, len(report["samples"]), "coverage", report["coverage"], flush=True)
 assert ledger() == (before[0], before[1]+2)
 print("PASS isolated cost history, catalog, scoped revenue and no extra traffic")
+
+assert client.route('api/trends', {**scope, 'ids': [outside], 'window':'traffic'})[0] == 409
+assert client.route('api/trends', {**scope, 'ids': ids, 'window':'week'})[0] == 409
+for window, expected in [('week',38.4015),('short',19.20075)]:
+    code, trend = client.route('api/trends', {'ids':ids, 'days':7, 'window':window})
+    assert code == 200 and not trend['partial']
+    series = trend['lines']['plus']
+    assert series['accounts'] == 1 and abs(series['reference'] - expected) < 1e-7, series
+    assert any(row['reference'] for row in series['hours'])
+code, traffic = client.route('api/trends', {**scope, 'ids':ids,'window':'traffic','model':'eval-pool'})
+assert code == 200 and traffic['lines']['plus']['total']['requests'] == 2, traffic
+assert traffic['lines']['plus']['total']['speed'] > 0
+life = dict(id=account, offset=480)
+code, preview = client.route('api/lifespan',life)
+assert code == 200 and preview['active'] >= 1 and preview['success']==2, (code, preview)
+assert client.route('api/lifespan',dict(id=outside,offset=480))[0] == 409
+today = preview['today']
+entry = dict(start=today-34,last=today,days=30,offset=480,price=60,grace=5,cards=1,cardCost=5)
+write = dict(**life,purchase=entry,version=None)
+assert client.route('api/lifespan',write)[0] == 200
+assert client.route('api/lifespan',write)[0] == 409
+code, actual = client.route('api/lifespan',life)
+assert code == 200 and actual['purchase']==entry and actual['cycles'][0]['points']==10
+assert not actual['partial'] and not actual['quotaPartial']
+assert ledger() == (before[0], before[1]+2)
+print('PASS previous version price retained, weighted trends, speed, 35-day service entry, reset fee and conflict')

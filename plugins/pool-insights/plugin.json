@@ -3,7 +3,7 @@
   "name": "codex-pool-insights",
   "publisher": "cloudops",
   "displayName": "账号池分析",
-  "version": "1.4.20",
+  "version": "1.4.21",
   "description": "额度预测、账号对比、缓存与订阅经济性",
   "license": "MIT",
   "engines": {
@@ -74,6 +74,17 @@
       "maximumRecords": 1,
       "maximumBytes": 262144,
       "maximumValueBytes": 262144,
+      "migratesFrom": []
+    },
+    {
+      "namespace": "lifespan",
+      "schemaVersion": 1,
+      "schema": {
+        "type": "object"
+      },
+      "maximumRecords": 10000,
+      "maximumBytes": 4194304,
+      "maximumValueBytes": 4096,
       "migratesFrom": []
     }
   ]

@@ -7,6 +7,7 @@ import { num, time, planName, type Account } from './metrics'
 import { useCompactTable } from './layout'
 import Paged from './Paged.vue'
 import Efficiency from './Efficiency.vue'
+import Lifespan from './Lifespan.vue'
 import Pricing from './Pricing.vue'
 const props = defineProps<{
   accounts: Account[]
@@ -38,32 +39,19 @@ const query = computed(() =>
   }),
 )
 const settings = ref(false)
+const reporting = computed(() => ['订阅经济性', '资源效率'].includes(page.value))
 watch(page, (p) => {
   if (p === '成本设置') settings.value = true
 })
 watch(
-  [
-    query,
-    () => props.end,
-    () => props.loading,
-    () => props.error,
-    () => page.value === '成本设置',
-    reload,
-  ],
+  [query, () => props.end, () => props.loading, () => props.error, reporting, reload],
   async (_, __, cleanup) => {
     let cancelled = false
     cleanup(() => (cancelled = true))
     report.value = undefined
     error.value = ''
     busy.value = false
-    if (
-      page.value === '成本设置' ||
-      props.loading ||
-      !props.end ||
-      props.error ||
-      !ids.value.length
-    )
-      return
+    if (!reporting.value || props.loading || !props.end || props.error || !ids.value.length) return
     if (ids.value.length > 1000) {
       error.value = '一次最多核算 1,000 个账号，请先缩小范围。'
       return
@@ -140,13 +128,16 @@ function summary() {
   }
 }
 defineExpose({ summary })
-const views = ['订阅经济性', '资源效率', '成本设置'].map((value) => ({ value, label: value }))
+const views = ['订阅经济性', '资源效率', '账号周期', '成本设置'].map((value) => ({
+  value,
+  label: value,
+}))
 </script>
 <template>
   <div class="stack">
     <div class="line">
       <ZSegmented size="small" v-model="page" aria-label="订阅视图" :options="views" />
-      <div class="controls" v-if="page !== '成本设置'">
+      <div class="controls" v-if="reporting">
         <ZSelect
           class="filter"
           v-if="page === '资源效率'"
@@ -178,7 +169,14 @@ const views = ['订阅经济性', '资源效率', '成本设置'].map((value) =>
       @saved="reload++"
       @reset="emit('reset')"
     />
-    <template v-if="page !== '成本设置'">
+    <template v-if="page === '账号周期'">
+      <div v-if="clientKey" class="line">
+        <small>账号周期以整个账号为单位，需使用全部 Key。</small
+        ><ZButton @click="emit('reset')">切换到全部账号</ZButton>
+      </div>
+      <Lifespan v-else :accounts="accounts" :loading="loading" :error="props.error" :end="end" />
+    </template>
+    <template v-if="reporting">
       <p v-if="props.error || error" class="warn">
         {{ props.error || error }}
         <ZButton variant="link" @click="reload++" v-if="!props.error">重试核算</ZButton>

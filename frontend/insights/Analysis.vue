@@ -1,19 +1,22 @@
 <script setup lang="ts">
 import { ZButton, ZCard, ZSegmented, ZSelect, ZTable, ZTag, ZEmpty } from '@codex-proxy/ui'
 import { useCompactTable } from './layout'
+import Trends from './Trends.vue'
 import Paged from './Paged.vue'
 import { computed, ref, watch } from 'vue'
 import { num, time, label, windows, planName, hour, type Account } from './metrics'
 import { post, type Usage, type Counts } from './data'
 const props = defineProps<{
   accounts: Account[]
+  end: number
+  loading: boolean
   usage?: Usage
   keys: { id: string; name: string }[]
   error: string
   narrowed: boolean
   clientKey: string
 }>()
-const emit = defineEmits<{ show: [ids: string[], title: string]; retry: [] }>()
+const emit = defineEmits<{ show: [ids: string[], title: string]; retry: []; reset: [] }>()
 const section = ref('缓存分布')
 const expanded = ref<string[]>([])
 function toggle(name: string) {
@@ -195,10 +198,21 @@ const compact = useCompactTable()
     aria-label="分析内容"
     v-model="section"
     size="small"
-    :options="['缓存分布', '低命中请求', '已结束窗口'].map((value) => ({ label: value, value }))"
+    :options="
+      ['缓存分布', '低命中请求', '已结束窗口', '趋势'].map((value) => ({ label: value, value }))
+    "
+  />
+  <Trends
+    v-if="section === '趋势'"
+    :accounts="props.accounts"
+    :client-key="clientKey"
+    :loading="loading"
+    :end="end"
+    :error="error"
+    @reset="emit('reset')"
   />
   <ZCard
-    v-if="section === '已结束窗口'"
+    v-else-if="section === '已结束窗口'"
     title="已结束窗口"
     description="近 7 天 · 按套餐与额度窗口统计"
   >

@@ -78,10 +78,10 @@ impl Amounts {
         }
     }
 }
-struct Completion {
-    at: i64,
-    model: String,
-    quote: Option<Quote>,
+pub struct Completion {
+    pub at: i64,
+    pub model: String,
+    pub quote: Option<Quote>,
 }
 #[derive(Default, Serialize)]
 struct Sample {
@@ -94,7 +94,7 @@ struct Sample {
 }
 type Series = BTreeMap<(String, String, Option<String>, i64), Sample>;
 #[derive(Default, Serialize)]
-struct Coverage {
+pub struct Coverage {
     incomplete: usize,
     unmatched: usize,
     unpriced: usize,
@@ -124,10 +124,37 @@ fn align(
     id: &str,
     plan: &str,
     spans: Vec<Span>,
-    mut facts: Vec<Completion>,
+    facts: Vec<Completion>,
     start: i64,
     out: &mut Series,
     coverage: &mut Coverage,
+) {
+    matched_blocks(plan, spans, facts, start, coverage, |span, matched| {
+        let model = matched
+            .iter()
+            .all(|r| r.model == matched[0].model)
+            .then(|| matched[0].model.clone());
+        let day = (span.end - start) / DAY;
+        let s = out
+            .entry((id.to_owned(), plan.to_owned(), model, day))
+            .or_default();
+        s.points += span.delta;
+        s.records += matched.len();
+        s.duration += span.end - span.start;
+        s.intervals += 1;
+        for q in matched.iter().filter_map(|r| r.quote.as_ref()) {
+            s.reference += q.reference;
+            s.base += q.base;
+        }
+    });
+}
+pub fn matched_blocks(
+    plan: &str,
+    spans: Vec<Span>,
+    mut facts: Vec<Completion>,
+    start: i64,
+    coverage: &mut Coverage,
+    mut visit: impl FnMut(&Span, &[Completion]),
 ) {
     facts.sort_by_key(|f| f.at);
     let mut pos = 0;
@@ -154,22 +181,7 @@ fn align(
             }
             continue;
         }
-        let model = matched
-            .iter()
-            .all(|r| r.model == matched[0].model)
-            .then(|| matched[0].model.clone());
-        let day = (span.end - start) / DAY;
-        let s = out
-            .entry((id.to_owned(), plan.to_owned(), model, day))
-            .or_default();
-        s.points += span.delta;
-        s.records += matched.len();
-        s.duration += span.end - span.start;
-        s.intervals += 1;
-        for q in matched.iter().filter_map(|r| r.quote.as_ref()) {
-            s.reference += q.reference;
-            s.base += q.base;
-        }
+        visit(&span, matched);
     }
     coverage.unmatched += facts.len() - pos;
 }
