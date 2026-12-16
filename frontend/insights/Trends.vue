@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import InfoDialog from './InfoDialog.vue'
 import { computed, ref, watch } from 'vue'
-import { ZButton, ZCard, ZCheckbox, ZEmpty, ZSelect, ZTag } from '@codex-proxy/ui'
-import { post } from './data'
+import { ZButton, ZCard, ZCheckbox, ZDatePicker, ZEmpty, ZSelect, ZTag } from '@codex-proxy/ui'
+import { readReport, recomputation } from './reports'
+import { ordinal, dateText, localDay, dayMs } from './lifespan'
 import { type Account, hour, num, planName, time } from './metrics'
 import { amount } from './economics'
 const props = defineProps<{
@@ -52,7 +53,23 @@ type Trend = {
   coverage: { unmatched: number; unpriced: number }
 }
 const kind = ref(props.clientKey ? 'traffic' : 'week')
-const days = ref(7)
+const period = ref(7)
+const offset = -new Date().getTimezoneOffset()
+const today = localDay(props.end || Date.now(), offset)
+const from = ref(dateText(today - 7)),
+  through = ref(dateText(today - 1))
+const days = computed(() => period.value || ordinal(through.value) - ordinal(from.value) + 1)
+const anchor = computed(() =>
+  period.value ? props.end : (ordinal(through.value) + 1) * dayMs - offset * 60000,
+)
+const invalidRange = computed(
+  () =>
+    !Number.isInteger(days.value) ||
+    days.value < 1 ||
+    days.value > 30 ||
+    anchor.value > props.end ||
+    anchor.value < props.end - 179 * dayMs,
+)
 const model = ref('')
 const metric = ref<Metric>(props.clientKey ? 'speed' : 'reference')
 const quota = computed(() => kind.value !== 'traffic')
@@ -74,11 +91,12 @@ const query = computed(() =>
     clientKeyId: props.clientKey || null,
     window: kind.value,
     days: days.value,
-    model: quota.value ? null : model.value || null,
+    end: anchor.value,
+    model: model.value || null,
   }),
 )
 watch(
-  [query, () => props.loading, () => props.end, () => props.error, retry],
+  [query, () => props.loading, () => props.end, () => props.error, retry, recomputation],
   async (_, __, cleanup) => {
     let stale = false
     cleanup(() => (stale = true))
@@ -95,13 +113,22 @@ watch(
       (quota.value && props.clientKey)
     )
       return
+    if (invalidRange.value) {
+      failure.value = '请选择已结束的日期，连续 1 至 30 天，结束日期在近 179 天内。'
+      return
+    }
     if (props.accounts.length > 1000) {
       failure.value = '一次最多分析 1,000 个账号，请先筛选。'
       return
     }
     busy.value = true
     try {
-      const r = await post<Trend>('trends', JSON.parse(query.value))
+      const r = await readReport<Trend>(
+        'trends',
+        JSON.parse(query.value),
+        props.end,
+        retry.value > 0,
+      )
       if (!r.lines) throw Error()
       if (!stale) result.value = r
     } catch {
@@ -125,7 +152,7 @@ function format(n: number | null) {
     return n >= 1000 ? num(n / 1000) + ' s' : num(n) + ' ms'
   return num(n) + (metric.value === 'requests' ? ' 次' : '%')
 }
-const length = computed(() => days.value * 24)
+const length = computed(() => (invalidRange.value ? 0 : days.value * 24))
 const charts = computed(() =>
   Object.entries(result.value?.lines ?? {})
     .sort(([a], [b]) => a.localeCompare(b, 'zh-CN', { numeric: true }))
@@ -202,15 +229,22 @@ const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
         <ZSelect
           aria-label="趋势时段"
           class="filter"
-          v-model="days"
+          v-model="period"
           :options="[
             { value: 1, label: '近 24 小时' },
             { value: 7, label: '近 7 天' },
+            { value: 30, label: '近 30 天' },
+            { value: 0, label: '自定义日期' },
           ]"
         />
       </div>
     </template>
     <div class="stack">
+      <div v-if="!period" class="controls">
+        <ZDatePicker aria-label="趋势开始日" v-model="from" value-format="YYYY-MM-DD" />
+        <span>至</span>
+        <ZDatePicker aria-label="趋势结束日" v-model="through" value-format="YYYY-MM-DD" />
+      </div>
       <div v-if="clientKey && quota" class="line">
         <small>额度由同一账号下的全部 Key 共享，单个 Key 可查看请求性能。</small
         ><ZButton @click="emit('reset')">切换到全部账号</ZButton>
@@ -234,7 +268,6 @@ const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
                 : '价格版本 ' + result.version
           }}</ZTag>
           <ZSelect
-            v-else
             aria-label="趋势模型"
             class="wide-field"
             filterable
@@ -365,7 +398,8 @@ const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
         </div>
         <InfoDialog title="趋势计算说明">
           <p v-if="quota">
-            仅统计订阅账号。近 12 小时按账号和重置周期合并，每组至少 5
+            仅统计订阅账号。指定模型后只统计全部请求均属于该型号的观测区间。近 12
+            小时按账号和重置周期合并，每组至少 5
             个百分点，按消耗百分点取加权中位数。曲线按区间结束时间归入小时，按套餐汇总等价值 ÷
             消耗百分点 × 100。未匹配 {{ result.coverage.unmatched }} 条，缺价区间涉及
             {{ result.coverage.unpriced }} 条。估算受价格、缓存和使用方式影响。

@@ -35,7 +35,7 @@ pub async fn profiles(
 }
 
 #[derive(Default, Serialize)]
-struct Amounts {
+pub(crate) struct Amounts {
     count: u64,
     priced: u64,
     long: u64,
@@ -53,7 +53,7 @@ struct Amounts {
     substitute: f64,
 }
 impl Amounts {
-    fn add(&mut self, d: &UsageRecordData, q: Option<&Quote>, sale: Option<f64>) {
+    pub(crate) fn add(&mut self, d: &UsageRecordData, q: Option<&Quote>, sale: Option<f64>) {
         self.count += 1;
         let mut usd = None;
         if let UsageCost::Known {
@@ -212,6 +212,8 @@ struct Scan {
     groups: BTreeMap<(String, String, String), Amounts>,
     completions: BTreeMap<String, Vec<Completion>>,
     coverage: Coverage,
+    traffic: crate::trends::Traffic,
+    hourly: BTreeMap<i64, crate::trends::Traffic>,
     estimate: bool,
     reasons: BTreeMap<&'static str, u64>,
 }
@@ -232,6 +234,15 @@ impl Scan {
         let Some(id) = d.account_ref.as_ref().filter(|id| plans.contains_key(*id)) else {
             return;
         };
+        if r.request_counted && !collect {
+            self.traffic.record(&d);
+            if d.started_at_ms >= end - DAY {
+                self.hourly
+                    .entry((d.started_at_ms - end + DAY) / history::HOUR)
+                    .or_default()
+                    .record(&d);
+            }
+        }
         if !r.usage_counted {
             return;
         }
@@ -272,6 +283,11 @@ impl Scan {
     }
 }
 
+pub enum Basis {
+    History,
+    Estimate,
+    Current,
+}
 pub async fn report(
     host: &HostClient,
     ids: Vec<String>,
@@ -279,7 +295,7 @@ pub async fn report(
     end: i64,
     days: u8,
     window: &str,
-    estimate: bool,
+    basis: Basis,
 ) -> Result<Value, PluginFault> {
     if !matches!(days, 1 | 7) || !matches!(window, "summary" | "week" | "short") {
         return Err(invalid());
@@ -287,6 +303,11 @@ pub async fn report(
     let start = end - i64::from(days) * DAY;
     let (version, mut ledger) = pricing::read(host).await?;
     ledger.preview(host).await;
+    let current = matches!(basis, Basis::Current);
+    let estimate = !matches!(basis, Basis::History);
+    if current {
+        ledger.current_preview(start)?;
+    }
     let estimated_before = if estimate {
         ledger.extend_preview(start)
     } else {
@@ -412,6 +433,11 @@ pub async fn report(
     let samples:Vec<_>=series.into_iter().map(|((id,plan,model,day),stats)|{
         json!({"id":id,"plan":plan,"model":model,"day":day,"stats":stats})
     }).collect();
+    let hourly: BTreeMap<_, _> = scan
+        .hourly
+        .into_iter()
+        .map(|(i, v)| (i, v.finish()))
+        .collect();
     let groups: Vec<_> = scan
         .groups
         .into_iter()
@@ -420,7 +446,7 @@ pub async fn report(
     Ok(
         json!({"version":version,"start":start,"end":end,"days":days,"window":window,"plans":plans,
         "missingProfiles":ids.len()-profiles.len(),"costs":costs,"groups":groups,"samples":samples,
-        "estimatedBefore":estimated_before,"reasons":scan.reasons,"coverage":scan.coverage,"partial":scan.partial,"duplicates":scan.duplicates}),
+        "current":current,"traffic":scan.traffic.finish(),"hourly":hourly,"estimatedBefore":estimated_before,"reasons":scan.reasons,"coverage":scan.coverage,"partial":scan.partial,"duplicates":scan.duplicates}),
     )
 }
 

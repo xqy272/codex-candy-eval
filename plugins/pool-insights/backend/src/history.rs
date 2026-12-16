@@ -24,6 +24,8 @@ pub struct History {
     pub gaps: usize,
     #[serde(skip)]
     pub early: usize,
+    #[serde(skip)]
+    pub finished: Vec<(String, f64)>,
     pub rollbacks: usize,
     observed_7d: Option<f64>,
     pub latest: Option<Sample>,
@@ -175,6 +177,20 @@ fn summarize_since(
     // For lifetime consumption retain confirmed increases before an early reset.
     // Never count a drop as consumed or infer how much a reset card replenished.
     if lifetime {
+        if !partial {
+            out.finished = cycles
+                .into_values()
+                .filter(|c| {
+                    c.last >= start
+                        && c.reset <= end
+                        && !c.early
+                        && c.issue.is_empty()
+                        && !c.plan.is_empty()
+                        && c.plan != "unknown"
+                })
+                .map(|c| (c.plan, c.high))
+                .collect();
+        }
         return out;
     }
     out.spans.retain(|s| {
@@ -316,6 +332,22 @@ mod tests {
             used_percent: v.into(),
             plan_type: Some("plus".into()),
         }
+    }
+    #[test]
+    fn finished_windows_count_only_trustworthy_resets() {
+        let points = vec![
+            point(-180, -100, 80),
+            point(-80, -20, 90),
+            point(-40, -20, 15),
+            point(-10, 200, 50),
+        ];
+        let h = summarize_since(points.clone(), END, false, END - DAY, true);
+        assert_eq!(h.finished, vec![("plus".to_owned(), 80.)]);
+        assert!(
+            summarize_since(points, END, true, END - DAY, true)
+                .finished
+                .is_empty()
+        );
     }
     #[test]
     fn lifetime_retains_observed_work_before_an_early_reset() {

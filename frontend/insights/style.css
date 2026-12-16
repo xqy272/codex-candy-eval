@@ -661,3 +661,179 @@ body .z-modal-panel {
     grid-column: auto;
   }
 }
+
+.section-switch {
+  align-self: flex-start;
+  max-width: 100%;
+}
+.pulse {
+  gap: 10px;
+}
+.pulse-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.pulse-grid > * {
+  min-width: 0;
+}
+.tile {
+  display: grid;
+  gap: 5px;
+  align-content: space-between;
+  min-height: 112px;
+  overflow-wrap: anywhere;
+}
+.tile > span,
+.tile > .line > span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.tile strong {
+  font-size: clamp(22px, 2vw, 30px);
+  font-weight: 650;
+  letter-spacing: -0.025em;
+}
+.tile em {
+  font-size: 14px;
+  letter-spacing: normal;
+  font-style: normal;
+  color: var(--muted);
+}
+.tile button {
+  justify-self: start;
+  max-width: 100%;
+  padding-left: 0;
+}
+.tile svg,
+.highlight strong {
+  color: var(--accent);
+}
+.tile > .line svg[width='92'] {
+  max-width: 42%;
+  color: var(--teal);
+}
+.pulse-grid > :nth-child(2) .tile svg {
+  color: var(--teal);
+}
+.pulse .controls > span,
+.compact-caption {
+  color: var(--muted);
+  font-size: 14px;
+}
+.quota-track,
+.split-track {
+  display: flex;
+  height: 9px;
+  overflow: hidden;
+  border-radius: 6px;
+}
+.quota-track i,
+.split-track i {
+  height: 100%;
+  border-radius: 0;
+  background: var(--teal);
+}
+.quota-track .inferred {
+  background: repeating-linear-gradient(120deg, var(--accent) 0 3px, var(--tint) 3px 5px);
+}
+.track.split-track {
+  background: var(--accent);
+}
+.cost-note {
+  border-top: 1px solid var(--edge);
+  padding-top: 14px;
+  color: var(--muted);
+}
+.brief .outlook strong {
+  font-size: 19px;
+}
+.brief .timeline .plot,
+.brief .timeline button.curve:hover {
+  height: 92px;
+}
+.daily-chart {
+  width: 100%;
+  height: 155px;
+  color: var(--accent);
+}
+@media (max-width: 1080px) {
+  .pulse-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 690px) {
+  .pulse-grid {
+    gap: 8px;
+  }
+  .tile {
+    min-height: 96px;
+  }
+  .tile > .line svg[width='92'] {
+    display: none;
+  }
+  .tile > span,
+  .tile > .line > span {
+    font-size: 13px;
+    flex-wrap: wrap;
+  }
+  .tile strong {
+    font-size: 20px;
+  }
+  .tile button {
+    height: auto;
+    white-space: normal;
+    text-align: left;
+  }
+  .analysis-tabs,
+  .section-switch,
+  header [role='radiogroup'] {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .brief .timeline .plot {
+    height: 65px;
+  }
+}
+@media (max-width: 400px) {
+  .pulse-grid {
+    grid-template-columns: 1fr;
+  }
+  .tile {
+    grid-template-columns: 1fr auto;
+    min-height: 0;
+    align-items: center;
+  }
+  .tile > :last-child {
+    grid-column: 1/-1;
+  }
+  .tile > span,
+  .tile > .line > span {
+    font-size: 14px;
+  }
+}
+
+@media (min-width: 401px) {
+  .tile {
+    grid-template-rows: 24px 1fr 32px;
+    align-items: center;
+  }
+  .tile > span,
+  .tile > .line {
+    align-self: center;
+  }
+  .tile > button {
+    font-size: 14px;
+  }
+  .pulse-grid .tile strong {
+    font-size: clamp(23px, 2vw, 30px);
+  }
+}
+@media (min-width: 1081px) and (max-width: 1290px) {
+  .tile > span:last-child {
+    font-size: 13px;
+  }
+}

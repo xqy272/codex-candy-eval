@@ -292,6 +292,7 @@ export function summarize(rows: Account[], k: Period, end: number) {
     shares,
     references: references.length,
     referenceShares,
+    estimatedShares: shares + referenceShares,
     frozen,
     known: known.length,
     applicable,

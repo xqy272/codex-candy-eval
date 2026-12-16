@@ -1,4 +1,4 @@
-"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.21."""
+"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.22."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 import hashlib
@@ -14,7 +14,7 @@ state = json.loads(state_path.read_text())
 plugin = "cloudops.codex-pool-insights"
 prefix = "/api/admin/plugins/"
 target = "x86_64-unknown-linux-gnu"
-old = ROOT / f"dist/{plugin}-1.4.21-{target}.tar.gz"
+old = ROOT / f"dist/{plugin}-1.4.22-{target}.tar.gz"
 version = json.loads((ROOT / "plugins/pool-insights/plugin.json").read_text())["version"]
 archive = ROOT / f"dist/{plugin}-{version}-{target}.tar.gz"
 payload = archive.read_bytes()
@@ -53,7 +53,7 @@ filters = {"items": [{"name": "Fixture", "key": scope["clientKeyId"], "plan": "*
                        "group": snapshot["bindings"][0], "ids": [snapshot["rows"][0]["id"]]}], "version": None}
 code, result = client.route("api/views", filters)
 assert code == 200 and result["items"] == filters["items"]
-# Create the original v1.4.21 price record before the same-instance switch.
+# Create the original v1.4.22 price record before the same-instance switch.
 ids = [r["id"] for r in snapshot["rows"]]
 code, usage = client.route("api/usage", scope)
 assert code == 200
@@ -189,3 +189,30 @@ assert code == 200 and actual['purchase']==entry and actual['cycles'][0]['points
 assert not actual['partial'] and not actual['quotaPartial']
 assert ledger() == (before[0], before[1]+2)
 print('PASS previous version price retained, weighted trends, speed, 35-day service entry, reset fee and conflict')
+
+# UTC rollups never include today's partial usage. Exercise instance-local state and CAS.
+code, journal = client.route('api/journal', {'action':'sync'})
+assert code == 200 and not journal['data']['enabled'] and journal['bytes']==0
+code, enabled = client.route('api/journal', {'action':'enable', 'version':None})
+assert code == 200 and enabled['data']['enabled'] and enabled['bytes']>0
+assert client.route('api/journal', {'action':'sync'})[1]['version']==enabled['version']
+assert client.route('api/journal', {'action':'clear','version':None})[0]==409
+assert client.route('api/journal', {'action':'rebuild','version':enabled['version'],'days':31})[0]==409
+code, rebuilt = client.route('api/journal', {'action':'rebuild','version':enabled['version'],'days':30})
+assert code == 200 and all(int(k)<rebuilt['today'] for k in rebuilt['data']['days'])
+code, cleared = client.route('api/journal', {'action':'clear','version':rebuilt['version']})
+assert code == 200 and not cleared['data']['days'] and not cleared['data']['enabled']
+assert client.route('api/rates',{})[1]==saved
+code, summary=client.route('api/economics',{'ids':ids,'estimate':True})
+assert code==200 and summary['traffic']['requests']>0 and summary['traffic']['speed']>0
+assert sum(r['requests'] for r in summary['hourly'].values())==summary['traffic']['requests']
+code, monthly=client.route('api/trends',{'ids':ids,'window':'week','days':30,'model':'eval-pool'})
+assert code==200 and monthly['lines']['plus']['reference']>0
+assert client.route('api/trends',{'ids':ids,'window':'traffic','days':31})[0]==409
+assert ledger() == (before[0], before[1]+2)
+print('PASS daily storage, conflict, clear, traffic overview and 30-day single-model quota trend')
+
+code, scenario=client.route('api/economics',{'ids':ids,'current':True})
+assert code==200 and scenario['current'] and not scenario['estimatedBefore']
+assert client.route('api/rates',{})[1]==saved and ledger() == (before[0], before[1]+2)
+print('PASS current-config simulation keeps saved history unchanged')

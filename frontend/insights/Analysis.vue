@@ -1,7 +1,18 @@
 <script setup lang="ts">
-import { ZButton, ZCard, ZSegmented, ZSelect, ZTable, ZTag, ZEmpty } from '@codex-proxy/ui'
+import {
+  ZButton,
+  ZCard,
+  ZSegmented,
+  ZPagination,
+  ZSelect,
+  ZTable,
+  ZTag,
+  ZEmpty,
+} from '@codex-proxy/ui'
 import { useCompactTable } from './layout'
 import Trends from './Trends.vue'
+import Journal from './Journal.vue'
+import InfoDialog from './InfoDialog.vue'
 import Paged from './Paged.vue'
 import { computed, ref, watch } from 'vue'
 import { num, time, label, windows, planName, hour, type Account } from './metrics'
@@ -17,7 +28,7 @@ const props = defineProps<{
   clientKey: string
 }>()
 const emit = defineEmits<{ show: [ids: string[], title: string]; retry: []; reset: [] }>()
-const section = ref('缓存分布')
+const section = defineModel<string>('section', { required: true })
 const expanded = ref<string[]>([])
 function toggle(name: string) {
   expanded.value = expanded.value.includes(name)
@@ -136,8 +147,20 @@ const hours = computed(() =>
 )
 const hover = ref<number>()
 const peak = computed(() => Math.max(1, ...hours.value.map((v) => v ?? 0)))
-const size = ref(10000)
-const offset = ref(0)
+const threshold = ref('10000')
+const size = computed(() => Number(threshold.value))
+const page = ref(1)
+const perPage = ref(10)
+const start = computed(() => (page.value - 1) * perPage.value)
+const offset = computed(() => Math.floor(start.value / 100) * 100)
+const clock = new Intl.DateTimeFormat('zh-CN', {
+  month: 'numeric',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false,
+})
 const list = ref<Pick<Usage, 'anomalies' | 'anomalyCount' | 'partial'>>()
 const pending = ref(false),
   failed = ref(false)
@@ -150,7 +173,27 @@ const selection = computed(() =>
   ]),
 )
 const retry = ref(0)
-watch(selection, () => (offset.value = 0))
+const batches = new Map<number, NonNullable<typeof list.value>>()
+const displayed = computed(
+  () =>
+    list.value?.anomalies.slice(
+      start.value - offset.value,
+      start.value - offset.value + perPage.value,
+    ) ?? [],
+)
+watch(perPage, () => {
+  page.value = 1
+})
+watch(selection, () => {
+  page.value = 1
+  batches.clear()
+})
+watch(
+  () => list.value?.anomalyCount,
+  (n) => {
+    if (n != null) page.value = Math.min(page.value, Math.max(1, Math.ceil(n / perPage.value)))
+  },
+)
 watch(
   [selection, offset, section, retry, () => props.usage?.anomalyCount],
   async (_, __, invalidate) => {
@@ -161,6 +204,11 @@ watch(
     pending.value = false
     const u = props.usage
     if (!u || section.value !== '低命中请求') return
+    const cached = batches.get(offset.value)
+    if (cached) {
+      list.value = cached
+      return
+    }
     if (!offset.value && ((!props.narrowed && size.value === 10000) || u.anomalyCount <= 100)) {
       const rows = u.anomalies.filter((a) => a.input >= size.value)
       list.value = {
@@ -181,7 +229,13 @@ watch(
           ids: props.narrowed ? props.accounts.map((a) => a.row.id) : null,
         },
       })
-      if (!stale) list.value = data
+      if (!stale) {
+        list.value = data
+        if (!data.partial) {
+          batches.set(offset.value, data)
+          if (batches.size > 4) batches.delete(batches.keys().next().value!)
+        }
+      }
     } catch {
       if (!stale) failed.value = true
     } finally {
@@ -199,11 +253,20 @@ const compact = useCompactTable()
     v-model="section"
     size="small"
     :options="
-      ['缓存分布', '低命中请求', '已结束窗口', '趋势'].map((value) => ({ label: value, value }))
+      ['缓存分布', '低命中请求', '已结束窗口', '趋势', '日趋势'].map((value) => ({
+        label: value,
+        value,
+      }))
     "
   />
+  <template v-if="section === '日趋势'">
+    <Journal v-if="!clientKey && !narrowed" />
+    <div v-else class="line">
+      <span>每日汇总仅适用于全池。</span><ZButton @click="emit('reset')">切换到全部账号</ZButton>
+    </div>
+  </template>
   <Trends
-    v-if="section === '趋势'"
+    v-else-if="section === '趋势'"
     :accounts="props.accounts"
     :client-key="clientKey"
     :loading="loading"
@@ -231,7 +294,7 @@ const compact = useCompactTable()
               >有效周期 <b>{{ c.eligible }} / {{ c.items.length }}</b></span
             >
             <span v-if="c.eligible * 2 >= c.items.length"
-              >样本平均已用 <b>≥ {{ c.util }}</b></span
+              >样本利用率 <b>≥ {{ c.util }}</b></span
             >
             <ZTag v-else type="warning">有效不足一半</ZTag>
             <ZTag :type="c.items.length > c.eligible ? 'warning' : 'default'"
@@ -304,19 +367,23 @@ const compact = useCompactTable()
     :description="'近 24 小时 · 截至 ' + time(usage.end)"
   >
     <template #actions>
-      <ZSelect
-        class="filter"
-        aria-label="统计维度"
-        v-model="by"
-        :options="Object.entries(dimensions).map(([value, label]) => ({ value, label }))"
-      />
+      <div class="controls">
+        <InfoDialog title="缓存统计说明"
+          ><p>
+            按请求发生时的 Key
+            统计。套餐来自当前资料或近期历史，可能与请求当时不同。客户端传输方式可能与上游不同。跨请求恢复无法关联，未缓存输入含新增内容。
+          </p></InfoDialog
+        >
+        <ZSelect
+          class="filter"
+          aria-label="统计维度"
+          v-model="by"
+          :options="Object.entries(dimensions).map(([value, label]) => ({ value, label }))"
+        />
+      </div>
     </template>
     <div class="stack">
-      <p>
-        按请求发生时的 Key 统计，{{
-          narrowed ? '只计可关联到筛选账号的记录' : '含已移出账号'
-        }}。套餐分布用当前资料或近期历史，可能与请求当时不同。客户端传输不代表上游。跨请求恢复无法关联，未缓存输入含新增内容。
-      </p>
+      <span>{{ narrowed ? '只计可关联到筛选账号的记录' : '含已移出账号' }}</span>
       <p v-if="usage.partial" class="warn">扫描未完成，下列仅为已读部分</p>
       <div class="pair">
         <div class="stat">
@@ -415,50 +482,42 @@ const compact = useCompactTable()
   </ZCard>
   <ZCard
     v-if="section === '低命中请求' && usage"
-    title="长输入低命中"
-    :description="'命中率 < 50% · 筛选后 ' + (list?.anomalyCount ?? '—') + ' 条'"
+    title="低命中请求"
+    description="近 24 小时 · 命中率低于 50% · 最新在前"
   >
     <template #actions>
-      <ZSelect
-        class="filter"
-        aria-label="异常输入规模"
-        v-model="size"
-        :options="[
-          { value: 10000, label: '≥ 10k' },
-          { value: 100000, label: '≥ 100k' },
-        ]"
-      />
+      <div class="controls">
+        <span>输入 Token</span>
+        <ZSegmented
+          aria-label="异常输入规模"
+          v-model="threshold"
+          :options="[
+            { value: '10000', label: '≥ 10K' },
+            { value: '100000', label: '≥ 100K' },
+          ]"
+        />
+      </div>
     </template>
     <div class="stack">
       <p v-if="pending">正在筛选全部低命中记录…</p>
       <ZButton v-else-if="failed" @click="retry++">明细读取失败 · 重试</ZButton>
       <template v-else-if="list">
         <p v-if="list.partial" class="warn">仅展示已扫描的部分记录</p>
-        <div class="line" v-if="list.anomalyCount > 100 || offset">
-          <small
-            >当前批次 {{ offset + 1 }}–{{ offset + list.anomalies.length }} /
-            {{ list.anomalyCount }}</small
-          >
-          <div class="controls">
-            <ZButton :disabled="!offset" @click="offset -= 100">上 100 条</ZButton>
-            <ZButton :disabled="offset + 100 >= list.anomalyCount" @click="offset += 100">
-              下 100 条
-            </ZButton>
+        <ZEmpty v-if="!list.anomalyCount" size="small" title="当前范围没有低命中请求" />
+        <template v-else>
+          <div class="line compact-caption" v-if="compact">
+            <span
+              >{{ num(start + 1) }}–{{ num(start + displayed.length) }} /
+              {{ num(list.anomalyCount) }} 条</span
+            >
           </div>
-        </div>
-        <Paged
-          :items="list.anomalies"
-          :key="selection + offset"
-          label="低命中请求"
-          v-slot="{ rows }"
-        >
           <ZTable
-            :data="rows"
+            :data="displayed"
             :columns="
               compact
                 ? [{ key: 'hit', kind: 'custom', minWidth: 200, label: '请求与命中率' }]
                 : [
-                    { key: 'time', label: '时间', minWidth: 135 },
+                    { key: 'time', label: '请求时间 ↓', minWidth: 145 },
                     { key: 'key', label: '业务 Key', minWidth: 145 },
                     { key: 'model', label: '实际模型', minWidth: 200 },
                     { key: 'transport', label: '客户端传输', minWidth: 155 },
@@ -467,7 +526,7 @@ const compact = useCompactTable()
                   ]
             "
           >
-            <template #time="{ row }">{{ time(row.time) }}</template>
+            <template #time="{ row }">{{ clock.format(row.time) }}</template>
             <template #key="{ row }">{{ keyName(row.key) }}</template>
             <template #transport="{ row }"
               >{{ row.transport }} {{ row.recovered ? '恢复标记' : '' }}</template
@@ -477,7 +536,7 @@ const compact = useCompactTable()
               <div v-if="compact">
                 <b>{{ row.model }}</b
                 ><small
-                  >{{ time(row.time) }} · {{ keyName(row.key) }} · {{ row.transport }}
+                  >{{ clock.format(row.time) }} · {{ keyName(row.key) }} · {{ row.transport }}
                   {{ row.recovered ? '恢复标记' : '' }}</small
                 ><small>缓存 / 输入 {{ num(row.cached) }} / {{ num(row.input) }}</small>
               </div>
@@ -494,7 +553,16 @@ const compact = useCompactTable()
               }}</span>
             </template>
           </ZTable>
-        </Paged>
+          <div v-if="list.anomalyCount > 10" role="group" aria-label="低命中请求分页">
+            <ZPagination
+              v-model:current-page="page"
+              v-model:page-size="perPage"
+              :page-sizes="[10, 20, 50, 100]"
+              :total="list.anomalyCount"
+            />
+          </div>
+          <span v-else-if="!compact" class="compact-caption">共 {{ list.anomalyCount }} 条</span>
+        </template>
       </template>
     </div>
   </ZCard>

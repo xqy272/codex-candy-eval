@@ -2,7 +2,7 @@
 import { computed, ref, watch, shallowReactive } from 'vue'
 import { ZCard, ZButton, ZDialog, ZTable, ZTag, ZSelect, ZInput, ZEmpty } from '@codex-proxy/ui'
 import { trackDialogViewport } from '../src/dialogViewport'
-import { post } from './data'
+import { readReport, recomputation } from './reports'
 import { type Account, num, planName } from './metrics'
 import { lifeStats, type LifeReport } from './lifespan'
 import { amount } from './economics'
@@ -34,7 +34,7 @@ const retry = ref(0),
 const offset = -new Date().getTimezoneOffset()
 const pending = computed(() => members.value.length - reports.size - failed.size)
 watch(
-  [scope, () => props.end, () => props.loading, () => props.error, retry],
+  [scope, () => props.end, () => props.loading, () => props.error, retry, recomputation],
   (_, previous, cleanup) => {
     let stopped = false
     cleanup(() => {
@@ -52,7 +52,7 @@ watch(
       while (!stopped && index < ids.length) {
         const id = ids[index++]
         try {
-          const r = await post<LifeReport>('lifespan', { id, offset })
+          const r = await readReport<LifeReport>('lifespan', { id, offset }, props.end)
           if (stopped) return
           if (r.id !== id || !Array.isArray(r.cycles)) throw Error()
           reports.set(id, r)
@@ -105,6 +105,7 @@ const pool = computed(() => {
     costed = 0,
     limited = 0
   const plans = new Map<string, number>()
+  const finished = new Map<string, { used: number; n: number }>()
   for (const { r, stats, limited: incomplete } of lines.value) {
     active += r.active
     success += r.success
@@ -117,6 +118,13 @@ const pool = computed(() => {
       work += stats.work
       costed++
     }
+    if (!r.quotaPartial)
+      for (const [plan, used] of r.finished ?? []) {
+        const v = finished.get(plan) ?? { used: 0, n: 0 }
+        v.used += used
+        v.n++
+        finished.set(plan, v)
+      }
     for (const c of r.cycles)
       if (c.plan && c.plan !== 'unknown')
         plans.set(c.plan, (plans.get(c.plan) || 0) + c.points / 100)
@@ -131,6 +139,7 @@ const pool = computed(() => {
     work,
     costed,
     limited,
+    finished: [...finished],
     plans: [...plans].sort(([a], [b]) => a.localeCompare(b)),
   }
 })
@@ -156,6 +165,9 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
           <p>
             同套餐内每消耗 100
             个百分点算一份周额度。首条读数仅作基线，断档和重置不跨段累计。混合套餐按观测档位分别汇总。
+          </p>
+          <p>
+            利用率按已结束周窗的最后可信已用百分比等权平均。未用份数是上限，未结束、发生回退或提前重置的周期不参与。
           </p>
           <p>
             已登记的账号使用采购价加卡费。自动观测跨度在约定天数内且已设采购价时，按购入一次估算。其余费用未知。周期采购合计与期间收支分开计算。
@@ -199,6 +211,11 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
             >{{ planName(plan) }} · {{ shares(n) }}</ZTag
           ><span v-if="!pool.plans.length">暂无可比较的观测</span>
         </div>
+        <div class="line" v-for="[plan, u] in pool.finished" :key="plan">
+          <b>{{ planName(plan) }} · 已结束 {{ u.n }} 周</b>
+          <span>利用率 ≥ {{ num(u.used / u.n) }}%</span
+          ><span>未用 ≤ {{ num(u.n - u.used / 100) }} 份</span>
+        </div>
       </div></ZCard
     >
     <ZCard title="账号交付" v-if="lines.length">
@@ -236,6 +253,7 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
                   { key: 'active', label: '活跃天数', kind: 'numeric' },
                   { key: 'success', label: '成功请求', kind: 'numeric' },
                   { key: 'shares', label: '周额度', kind: 'numeric' },
+                  { key: 'utilization', label: '利用率下界', kind: 'numeric' },
                   { key: 'usd', label: 'CPR 金额', kind: 'numeric' },
                   { key: 'work', label: '采购估算', kind: 'numeric' },
                 ]
@@ -263,8 +281,10 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
                 {{ num(row.r.success) }} 次成功</span
               >
               <small
-                >周额度 {{ shares(row.stats.shares) }} · CPR
-                {{ row.r.known ? amount(row.r.usd) : '—' }} · 采购
+                >周额度 {{ shares(row.stats.shares) }}
+                <template v-if="row.stats.utilization !== null"
+                  >· 利用率 ≥ {{ num(row.stats.utilization) }}% </template
+                >· CPR {{ row.r.known ? amount(row.r.usd) : '—' }} · 采购
                 {{ amount(row.stats.work, '¥') }}</small
               ></template
             >
@@ -273,6 +293,9 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
           ><template #active="{ row }">{{ days(row.r.active) }}</template
           ><template #success="{ row }">{{ num(row.r.success) }}</template>
           <template #shares="{ row }">{{ shares(row.stats.shares) }}</template
+          ><template #utilization="{ row }">{{
+            row.stats.utilization === null ? '—' : num(row.stats.utilization) + '%'
+          }}</template
           ><template #usd="{ row }">{{ row.r.known ? amount(row.r.usd) : '—' }}</template
           ><template #work="{ row }">{{ amount(row.stats.work, '¥') }}</template>
         </ZTable></Paged

@@ -5,6 +5,7 @@ import { num, planName } from './metrics'
 import { amount } from './economics'
 import { type LifeReport, type Purchase, lifeStats, ordinal, dateText } from './lifespan'
 import { post } from './data'
+import { clearReports } from './reports'
 import Paged from './Paged.vue'
 import { useCompactTable } from './layout'
 const props = defineProps<{ initial: LifeReport }>()
@@ -91,6 +92,7 @@ async function save() {
         last: to.value ? ordinal(to.value) : null,
       },
     })
+    clearReports()
     if (!result.saved) throw Error()
     if (id.value !== account) return
     editing.value = false
@@ -310,6 +312,9 @@ const zone = computed(() => {
         :description="'提前变更 ' + report.early + ' 次 · 读数回退 ' + report.rollbacks + ' 次'"
       >
         <div class="stack">
+          <div v-if="stats.utilization !== null">
+            已结束 {{ report.finished?.length }} 周 · 利用率至少 {{ num(stats.utilization) }}%
+          </div>
           <Paged :items="[...report.cycles].reverse()" label="周额度明细" v-slot="{ rows }">
             <ZTable
               :data="rows"

@@ -3,8 +3,8 @@
   "name": "codex-pool-insights",
   "publisher": "cloudops",
   "displayName": "账号池分析",
-  "version": "1.4.22",
-  "description": "额度预测、账号对比、缓存与订阅经济性",
+  "version": "1.4.23",
+  "description": "账号池余量、趋势、订阅利用率与个人成本",
   "license": "MIT",
   "engines": {
     "codex-proxy-rs": "=3.65.0"
@@ -85,6 +85,17 @@
       "maximumRecords": 10000,
       "maximumBytes": 4194304,
       "maximumValueBytes": 4096,
+      "migratesFrom": []
+    },
+    {
+      "namespace": "daily",
+      "schemaVersion": 1,
+      "schema": {
+        "type": "object"
+      },
+      "maximumRecords": 1,
+      "maximumBytes": 262144,
+      "maximumValueBytes": 262144,
       "migratesFrom": []
     }
   ]

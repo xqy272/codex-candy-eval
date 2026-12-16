@@ -2,6 +2,7 @@
 mod accounts;
 mod economics;
 mod history;
+mod journal;
 mod lifespan;
 mod pricing;
 mod trends;
@@ -36,6 +37,7 @@ fn registration() -> ManagementRegistration {
             "lifespan",
             "trends",
             "rates",
+            "journal",
         ]
         .map(|path| ManagementRoute {
             method: "POST".into(),
@@ -72,6 +74,7 @@ struct Query {
     window: Option<String>,
     model: Option<String>,
     estimate: Option<bool>,
+    current: Option<bool>,
 }
 
 fn invalid() -> PluginFault {
@@ -116,6 +119,9 @@ async fn dispatch(
     {
         return Err(invalid());
     }
+    if path == "api/journal" {
+        return journal::handle(host, &call.payload).await;
+    }
     if path == "api/views" {
         return views::handle(host, &call.payload).await;
     }
@@ -142,7 +148,12 @@ async fn dispatch(
     }
     let now = now_ms();
     let end = q.end.unwrap_or(now);
-    if !(now - history::HOUR..=now).contains(&end) {
+    let oldest = if path == "api/trends" {
+        now - 180 * history::DAY
+    } else {
+        now - history::HOUR
+    };
+    if !(oldest..=now).contains(&end) {
         return Err(invalid());
     }
     let all = account_facts(host, Some("openai".into())).await?;
@@ -176,7 +187,13 @@ async fn dispatch(
                 end,
                 q.days.unwrap_or(1),
                 q.window.as_deref().unwrap_or("summary"),
-                q.estimate.unwrap_or(false),
+                if q.current == Some(true) {
+                    economics::Basis::Current
+                } else if q.estimate == Some(true) {
+                    economics::Basis::Estimate
+                } else {
+                    economics::Basis::History
+                },
             )
             .await;
         }

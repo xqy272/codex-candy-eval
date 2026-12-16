@@ -1,6 +1,6 @@
 import { lifeStats, type LifeReport } from '../lifespan'
 import { test, expect, type Page } from '@playwright/test'
-import { economics, efficiency, type Report, type Amounts } from '../economics'
+import { personal, economics, efficiency, type Report, type Amounts } from '../economics'
 const t = Date.now()
 const stats: Amounts = {
   count: 10,
@@ -20,6 +20,13 @@ const stats: Amounts = {
   substitute: 0,
 }
 const report: Report = {
+  traffic: { requests: 102, success: 101, speed: 52.8, p50: 1000, p95: 3800, cache: 82.5 },
+  hourly: Object.fromEntries(
+    Array.from({ length: 24 }, (_, i) => [
+      i,
+      { requests: 1 + ((13 * i) % 8), success: 1, speed: 25, p50: 1000, p95: 2000, cache: 80 },
+    ]),
+  ),
   start: t - 7 * 86400000,
   end: t,
   days: 7,
@@ -181,6 +188,10 @@ async function mount(page: Page) {
                 usage: 452,
                 tokens: 452,
                 usd: 525.75,
+                finished: [
+                  ['plus', 80],
+                  ['plus', 75],
+                ],
                 cycles: [
                   { points: 70, plan: 'plus', reset: t - 604800000 },
                   { points: 55, plan: 'plus', reset: t + 604800000 },
@@ -233,6 +244,13 @@ async function mount(page: Page) {
                 coverage: { unmatched: 0, unpriced: 0 },
               })
             }
+            case 'api/journal':
+              return respond({
+                version: null,
+                bytes: 0,
+                today: Math.floor(t / 86400000),
+                data: { enabled: false, days: {} },
+              })
             case 'api/usage':
               return respond({
                 total: { input: 0 },
@@ -270,11 +288,20 @@ test('按账号、Key 与模型切换，改时段后只展示最新核算', asyn
   await mount(page)
   await choose(page, '核算时段', '近 7 天')
   await expect(page.getByText('价格版本 2')).toBeVisible()
-  await expect(page.locator('.money-grid')).toContainText('−¥7.00')
+  await expect(page.locator('.money-grid')).toContainText('¥7.00')
+  await page.getByRole('radio', { name: '按现设置' }).click()
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as any).calls.filter(([p]: any) => p === 'api/economics').at(-1)[1].current,
+      ),
+    )
+    .toBe(true)
+  await page.getByRole('radio', { name: '自动估算' }).click()
   await page.getByText('导出统计摘要').click()
   const exported = JSON.parse(await page.getByLabel('可复制的统计摘要').inputValue())
   expect(exported.subscription).toMatchObject({ costCNY: 21, revenueCNY: 14, profitCNY: -7 })
-  expect(JSON.stringify(exported)).not.toContain('shared')
+  expect(JSON.stringify(exported)).not.toContain(JSON.stringify('shared'))
   await page.keyboard.press('Escape')
   await page.getByRole('radio', { name: '业务 Key' }).click()
   await expect(page.locator('table')).toContainText('¥11.20')
@@ -295,17 +322,17 @@ test('按账号、Key 与模型切换，改时段后只展示最新核算', asyn
       (window as any).calls
         .map((v: any) => v[0])
         .every((x: string) =>
-          ['api/views', 'api/snapshot', 'api/history', 'api/economics'].includes(x),
+          ['api/views', 'api/snapshot', 'api/history', 'api/journal', 'api/economics'].includes(x),
         ),
     ),
   ).toBe(true)
 })
-test('保存成本、单独采购价、收费 Key 和分析价格，冲突保留输入', async ({ page }) => {
+test('保存成本、单独采购价、共享 Key 和分析价格，冲突保留输入', async ({ page }) => {
   await mount(page)
-  await page.getByRole('radio', { name: '成本设置' }).click()
+  await page.getByRole('radio', { name: '设置', exact: true }).click()
   await page.getByLabel('单号采购价', { exact: true }).fill('60')
-  await page.getByLabel('收费单价', { exact: true }).fill('0.14')
-  await page.getByRole('combobox', { name: '收费 Key' }).click()
+  await page.getByLabel('补贴单价', { exact: true }).fill('0.14')
+  await page.getByRole('combobox', { name: '共享 Key' }).click()
   await page.getByRole('option', { name: /团队/ }).click()
   await page.keyboard.press('Escape')
   await page.getByRole('combobox', { name: '单独定价账号' }).click()
@@ -347,9 +374,9 @@ test('订阅三个视图明暗窄屏不溢出', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 860 })
   await mount(page)
   for (const [name, wait] of [
-    ['订阅经济性', '订阅收支'],
+    ['使用成本', '个人使用成本'],
     ['资源效率', '查看 1 个账号'],
-    ['成本设置', '保存并冻结价格'],
+    ['设置', '保存并冻结价格'],
   ]) {
     await page.getByRole('radio', { name, exact: true }).click()
     await expect(page.getByText(wait, { exact: true })).toBeVisible()
@@ -398,10 +425,10 @@ test('成本卡顶部能直接保存，价格目录读取失败仍可保存采�
       return res
     }
   })
-  await page.getByRole('radio', { name: '成本设置' }).click()
+  await page.getByRole('radio', { name: '设置', exact: true }).click()
   const cost = page
     .locator('section')
-    .filter({ has: page.getByText('成本与收费', { exact: true }) })
+    .filter({ has: page.getByText('采购与共享', { exact: true }) })
     .last()
   await expect(cost.getByText(/目录不可用/)).toBeVisible()
   await cost.getByLabel('单号采购价', { exact: true }).fill('72')
@@ -416,6 +443,8 @@ test('账号周期编辑、实际消耗和窄屏', async ({ page }) => {
   await expect(page.getByText('Plus · 2.5 份')).toBeVisible()
   await expect(page.getByText('36', { exact: true })).toBeVisible()
   await expect(page.getByText('自动观测 2 个')).toBeVisible()
+  await expect(page.getByText('利用率 ≥ 77.5%')).toBeVisible()
+  await expect(page.getByText('未用 ≤ 0.9 份')).toBeVisible()
   await expect(page.locator('table')).not.toContainText('Relay')
   await page.getByLabel('搜索周期账号').fill('West')
   await expect(page.locator('table')).not.toContainText('North')
@@ -530,4 +559,134 @@ test('自动观测按本地日期计跨度，跨约定周期不推断续费', ()
   expect(lifeStats(r)).toMatchObject({ elapsed: 2, work: 60, calendarCost: 30 })
   expect(lifeStats({ ...r, last: 31 * 86400000 })).toMatchObject({ elapsed: 32, work: null })
   expect(lifeStats({ ...r, first: null, last: null })).toMatchObject({ elapsed: null, work: null })
+})
+
+test('个人净支出与共享占比分开，空分母和缺价不补零', () => {
+  const a = { ...stats, reference: 1000, billed: 200, revenue: 40 }
+  expect(personal(a, 100, true)).toMatchObject({
+    own: 800,
+    net: 60,
+    rate: 0.075,
+    shared: 20,
+    recovery: 40,
+    grossRate: 0.1,
+  })
+  expect(personal({ ...a, billed: 0, revenue: 0 }, 100, true)).toMatchObject({
+    net: 100,
+    rate: 0.1,
+    shared: 0,
+  })
+  expect(personal({ ...a, billed: 1000 }, 100, true).rate).toBeNull()
+  expect(personal({ ...a, priced: 9, resolved: 1 }, 100, true)).toMatchObject({
+    net: 60,
+    rate: 0.075,
+    shared: 20,
+    pricedOnly: true,
+  })
+  expect(personal(a, 100, false).net).toBeNull()
+  expect(personal({ ...a, priced: 9, resolved: 0 }, 100, true)).toMatchObject({
+    net: null,
+    rate: null,
+  })
+  expect(
+    personal({ ...a, priced: 0, resolved: 10, reference: 0, billed: 0 }, 100, true).rate,
+  ).toBeNull()
+})
+test('总览与自用核算共用读取，重算刷新缓存，不查询上游', async ({ page }) => {
+  await mount(page)
+  await expect(page.getByText('个人使用成本', { exact: true })).toBeVisible()
+  await page.getByRole('radio', { name: '总览', exact: true }).click()
+  const overview = page.locator('.pulse-grid')
+  await expect(overview).toContainText('52.8')
+  await expect(overview).toContainText('¥7.00')
+  const calls = () =>
+    page.evaluate(() => (window as any).calls.filter(([p]: any) => p === 'api/economics').length)
+  expect(await calls()).toBe(1)
+  await page.getByRole('button', { name: '重新计算', exact: true }).click()
+  await expect.poll(calls).toBe(2)
+  expect(
+    await page.evaluate(
+      () => (window as any).calls.filter(([p]: any) => p === 'api/snapshot').length,
+    ),
+  ).toBe(1)
+  await overview.getByRole('button', { name: /共享占比/ }).click()
+  await expect(page.locator('.split-track')).toHaveAccessibleName('共享占比 83.3%')
+  await expect(page.getByText(/停止共享后/)).toContainText('1.05×')
+  expect(await calls()).toBe(2)
+  expect(
+    await page.evaluate(() => (window as any).calls.some(([p]: any) => p === 'api/refresh')),
+  ).toBe(false)
+  await page.getByRole('radio', { name: '总览', exact: true }).click()
+  await page.setViewportSize({ width: 320, height: 860 })
+  await expect(overview).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await page.getByRole('button', { name: '查看趋势' }).click()
+  await choose(page, '趋势时段', '近 30 天')
+  expect(
+    await page.evaluate(() => (window as any).calls.some(([p]: any) => p === 'api/usage')),
+  ).toBe(false)
+  await expect(page.getByRole('slider', { name: '逐小时趋势' })).toHaveAttribute(
+    'aria-valuemax',
+    '719',
+  )
+  await choose(page, '趋势时段', '自定义日期')
+  await expect(page.getByRole('slider', { name: '逐小时趋势' })).toHaveAttribute(
+    'aria-valuemax',
+    '167',
+  )
+})
+test('全池日趋势在无数据时不伪造零，确认后才清空', async ({ page }) => {
+  await mount(page)
+  await page.evaluate(() => {
+    const w = window as any
+    const bridge = w.codexProxyPlugin,
+      request = bridge.request
+    bridge.request = async (p: any) => {
+      const r = await request(p)
+      if (p.path !== 'api/journal') return r
+      const q = JSON.parse(new TextDecoder().decode(p.body))
+      const d = JSON.parse(new TextDecoder().decode(r.body))
+      if (q.action === 'enable') {
+        d.data.enabled = true
+        d.version = 1
+        d.bytes = 1450
+        d.updated = 2
+        for (const i of [1, 3])
+          d.data.days[d.today - i] = {
+            count: 5,
+            priced: 5,
+            resolved: 0,
+            cost: 100,
+            reference: 1000,
+            billed: 200,
+            revenue: 40,
+            version: 1,
+            traffic: { requests: 5, speed: 25, cache: 80 },
+          }
+      }
+      r.body = new TextEncoder().encode(JSON.stringify(d)).buffer
+      return r
+    }
+  })
+  await page.getByRole('radio', { name: '设置', exact: true }).click()
+  await page.getByRole('radio', { name: '数据管理' }).click()
+  await page.getByRole('button', { name: '开启自动补算' }).click()
+  await expect(page.locator('.daily-chart circle')).toHaveCount(2)
+  await expect(page.locator('.daily-chart g path')).toHaveCount(0)
+  await expect(page.locator('table:visible')).toContainText('0.075×')
+  await page.setViewportSize({ width: 320, height: 860 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await page.getByRole('button', { name: '清空每日汇总' }).click()
+  await page.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(page.locator('.daily-chart circle')).toHaveCount(2)
+  await page.getByRole('button', { name: '清空每日汇总' }).click()
+  await page.getByRole('button', { name: '清空', exact: true }).click()
+  await expect(page.locator('.daily-chart')).toHaveCount(0)
+  expect(
+    await page.evaluate(
+      () =>
+        (window as any).calls.filter(([p, q]: any) => p === 'api/journal' && q.action === 'clear')
+          .length,
+    ),
+  ).toBe(1)
 })

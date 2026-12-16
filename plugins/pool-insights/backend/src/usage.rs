@@ -61,17 +61,24 @@ pub struct Page {
     ids: Option<HashSet<String>>,
 }
 
+type Group = (String, String, String, String, u8);
+struct Hit {
+    at: i64,
+    group: usize,
+    input: u64,
+    cached: u64,
+    recovered: bool,
+}
 #[derive(Default)]
 struct Scan {
     ids: HashSet<String>,
     duplicates: u64,
     total: Counts,
     activity: BTreeMap<String, Activity>,
-    groups: BTreeMap<(String, String, String, String, u8), Counts>,
+    groups: BTreeMap<Group, (usize, Counts)>,
     hours: BTreeMap<i64, Counts>,
     page: Page,
-    anomalies: Vec<Value>,
-    anomaly_count: u64,
+    hits: Vec<Hit>,
 }
 
 impl Scan {
@@ -110,7 +117,12 @@ impl Scan {
             account.clone(),
             size,
         );
-        self.groups.entry(group).or_default().add(&r);
+        let index = self.groups.len();
+        let (index, counts) = self
+            .groups
+            .entry(group)
+            .or_insert_with(|| (index, Counts::default()));
+        counts.add(&r);
         self.hours
             .entry((d.started_at_ms - (end - DAY)).div_euclid(HOUR))
             .or_default()
@@ -126,12 +138,34 @@ impl Scan {
                 .is_none_or(|ids| ids.contains(&account))
             && u128::from(c.0) * 2 < u128::from(i.0)
         {
-            self.anomaly_count += 1;
-            if self.anomaly_count > self.page.offset && self.anomalies.len() < 100 {
-                self.anomalies.push(json!({"time":d.started_at_ms,"key":d.client_key_ref,"model":model,"account":account,
-                "transport":d.client_transport,"input":i.0,"cached":c.0,"recovered":r.recovered}));
-            }
+            self.hits.push(Hit {
+                at: d.started_at_ms,
+                group: *index,
+                input: i.0,
+                cached: c.0,
+                recovered: r.recovered,
+            });
         }
+    }
+    fn newest(&mut self) -> Vec<Value> {
+        // CPR 3.65 streams (started_at, id) ascending. Keep the source order for ties
+        // before reversing, so the last matching request is first across page boundaries.
+        if !self.hits.is_sorted_by_key(|h| h.at) {
+            self.hits.sort_by_key(|h| h.at);
+        }
+        let mut groups: Vec<_> = self.groups.iter().collect();
+        groups.sort_unstable_by_key(|(_, (index, _))| *index);
+        self.hits
+            .iter()
+            .rev()
+            .skip(self.page.offset as usize)
+            .take(100)
+            .map(|h| {
+                let (key, model, transport, account, _) = groups[h.group].0;
+                json!({"time":h.at,"key":key,"model":model,"transport":transport,"account":account,
+           "input":h.input,"cached":h.cached,"recovered":h.recovered})
+            })
+            .collect()
     }
 }
 
@@ -282,17 +316,18 @@ pub async fn analyze(
         }
     }
     reader.close().await?;
+    let anomalies = scan.newest();
     if details {
         return Ok(
-            json!({"anomalies":scan.anomalies,"anomalyCount":scan.anomaly_count,"partial":partial,"end":end}),
+            json!({"anomalies":anomalies,"anomalyCount":scan.hits.len(),"partial":partial,"end":end}),
         );
     }
-    let groups:Vec<_>=scan.groups.into_iter().map(|((key,model,transport,account,size),counts)|json!({
+    let groups:Vec<_>=scan.groups.into_iter().map(|((key,model,transport,account,size),(_,counts))|json!({
         "key":key,"model":model,"transport":transport,"account":account,"size":size,"counts":counts
     })).collect();
     Ok(
         json!({"end":end,"partial":partial,"nativeRequests":native,"total":scan.total,"unique":scan.ids.len(),
-        "duplicates":scan.duplicates,"groups":groups,"activity":scan.activity,"hours":scan.hours,"anomalies":scan.anomalies,"anomalyCount":scan.anomaly_count}),
+        "duplicates":scan.duplicates,"groups":groups,"activity":scan.activity,"hours":scan.hours,"anomalies":anomalies,"anomalyCount":scan.hits.len()}),
     )
 }
 
@@ -356,6 +391,7 @@ mod tests {
                 for i in 0..103 {
                     let mut sample = row.clone();
                     sample.id = i.to_string();
+                    sample.data.started_at_ms = 1 + (i * 17) % 103;
                     if i == 0 {
                         sample.data.account_ref = Some("other".into());
                     }
@@ -365,8 +401,21 @@ mod tests {
                     }
                     paged.add(sample, &allowed, DAY);
                 }
-                assert_eq!(paged.anomaly_count, 101);
-                assert_eq!(paged.anomalies.len(), 1);
+                assert_eq!(paged.hits.len(), 101);
+                let oldest = paged.newest();
+                paged.page.offset = 0;
+                let newest = paged.newest();
+                assert_eq!(newest.len(), 100);
+                assert_eq!(newest[0]["time"], 103);
+                assert!(
+                    newest
+                        .windows(2)
+                        .all(|w| w[0]["time"].as_i64() > w[1]["time"].as_i64())
+                );
+                assert!(newest.last().unwrap()["time"].as_i64() > oldest[0]["time"].as_i64());
+                assert_eq!(oldest[0]["time"], 2);
+                paged.page.offset = 100;
+                assert_eq!(paged.newest().len(), 1);
             }
             scan.add(row, &HashSet::from(["visible".to_owned()]), DAY);
         }
@@ -394,6 +443,6 @@ mod tests {
             ),
             (400000, 215000, 185000, 5375)
         );
-        assert_eq!(scan.anomaly_count, 1);
+        assert_eq!(scan.hits.len(), 1);
     }
 }

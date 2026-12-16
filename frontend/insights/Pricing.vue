@@ -89,7 +89,7 @@ const invalid = computed(() => {
   if (props.scoped) return '编辑前请切换到全部账号。'
 
   if (props.disabled) return '账号读取中或不完整，请等待完成或重新读取账号。'
-  if (staleKeys.value.length) return '请先移除已失效的收费 Key。'
+  if (staleKeys.value.length) return '请先移除已失效的共享 Key。'
   if (Object.keys(c.overrides).some((id) => !members.value.some((a) => a.row.id === id)))
     return '请先移除失效的账号采购价。'
   if (
@@ -164,7 +164,7 @@ onMounted(() => sync())
 <template>
   <div class="stack">
     <ZCard
-      title="成本与收费"
+      title="采购与共享"
       description="全实例共享。仅用于分析，保存不会改变 CPR 账单、模型价格或账号状态。"
     >
       <template #actions>
@@ -174,8 +174,8 @@ onMounted(() => sync())
               成本与价格一起保存。采购价按天摊销，风险准备金只计采购价。固定开销在已保存的全部订阅账号间均分，含停用账号。新增账号后需重新保存。
             </p>
             <p>
-              收费 Key 按 API 等价值乘单价计算，其他 Key 仅计成本。自动估算可用 CPR
-              美元金额补算收入。
+              共享 Key 按 API 等价值乘单价计算，其他 Key 仅计成本。自动估算可用 CPR
+              美元金额补算补贴。
             </p>
             <p>
               自定义型号仅使用填写的标准和长输入价格。长输入留空时按标准价，其他服务档留空。后续改价从保存时生效。
@@ -258,9 +258,9 @@ onMounted(() => sync())
               />
             </div>
             <div>
-              <small>收费单价 · 元 / $1</small
+              <small>补贴单价 · 元 / $1</small
               ><ZInputNumber
-                aria-label="收费单价"
+                aria-label="补贴单价"
                 v-model="draft.sale"
                 :min="0"
                 :max="10000"
@@ -270,14 +270,14 @@ onMounted(() => sync())
             </div>
           </div>
           <span>本次保存覆盖 {{ members.length }} 个订阅账号，含停用账号。</span>
-          <h3>收费 Key</h3>
+          <h3>共享 Key</h3>
           <ZSelect
             multiple
             filterable
             clearable
             collapse-tags
             v-model="draft.billed"
-            aria-label="收费 Key"
+            aria-label="共享 Key"
             placeholder="未选择的 Key 计为自用"
             :options="keyNames"
           />
@@ -290,7 +290,7 @@ onMounted(() => sync())
               >{{ '已失效 · ' + id.slice(-6) }}</ZTag
             >
           </div>
-          <small>未选中的 Key 计为自用。</small>
+          <small>仅选择参与共享补贴的 Key，未选中的用量计为自用。</small>
           <h3>单独采购价</h3>
           <div class="controls">
             <ZSelect
@@ -383,7 +383,7 @@ onMounted(() => sync())
         </div>
         <div class="line" v-if="draft.manual.length">
           <small :class="{ warn: !!invalid || failed }">{{
-            invalid || (failed ? '请在上方查看保存失败的原因。' : '同时保存上方成本与收费设置。')
+            invalid || (failed ? '请在上方查看保存失败的原因。' : '同时保存上方采购与共享设置。')
           }}</small>
           <ZButton :disabled="!!invalid || busy" :loading="saving" @click="sync(true)"
             >保存全部设置</ZButton
@@ -409,10 +409,10 @@ onMounted(() => sync())
             {{ version.members.length }} 个账号 · 默认
             {{ amount(version.config.purchase.price, '¥') }} / {{ version.config.purchase.days }} 天
             · 固定 {{ amount(version.config.fixed, '¥') }} / 30 天 · 风险 {{ version.config.risk }}%
-            · 收费 {{ amount(version.config.sale, '¥', 4) }} / $1</small
+            · 补贴 {{ amount(version.config.sale, '¥', 4) }} / $1</small
           >
           <small
-            >收费 Key
+            >共享 Key
             {{
               version.config.billed
                 .map((id) => keyNames.find((k) => k.value === id)?.label || id.slice(-6))

@@ -178,7 +178,7 @@ pub async fn handle(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFa
         "start":start,"end":end,"truncated":last-first>=366,"partial":partial,"quotaPartial":h.read_incomplete,
         "first":service.first,"last":service.last,"active":service.active.len(),"requests":service.requests,
         "success":service.success,"input":service.input,"output":service.output,"tokens":service.tokens,
-        "usd":service.usd,"known":service.known,"usage":service.usage,"cycles":cycles,
+        "usd":service.usd,"known":service.known,"usage":service.usage,"cycles":cycles,"finished":h.finished,
         "gaps":h.gaps,"early":h.early,"rollbacks":h.rollbacks}),
     )
 }

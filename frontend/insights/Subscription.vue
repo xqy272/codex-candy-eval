@@ -1,18 +1,18 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ZCard, ZButton, ZSelect, ZSegmented, ZTable, ZEmpty, ZTag } from '@codex-proxy/ui'
-import { post } from './data'
-import { amount, economics, type Report } from './economics'
+import { costs, recomputation } from './reports'
+import { amount, economics, factor, pct, type Report } from './economics'
 import { num, time, planName, type Account } from './metrics'
 import { useCompactTable } from './layout'
 import Paged from './Paged.vue'
 import Efficiency from './Efficiency.vue'
 import CyclePool from './CyclePool.vue'
 import InfoDialog from './InfoDialog.vue'
-import Pricing from './Pricing.vue'
+
 const props = defineProps<{
   accounts: Account[]
-  directory: Account[]
+  initial: string
   clientKey: string
   keys: { id: string; name: string }[]
   end: number
@@ -20,13 +20,17 @@ const props = defineProps<{
   error: string
   partial: boolean
 }>()
-const emit = defineEmits<{ show: [ids: string[], title: string]; reset: [] }>()
+const emit = defineEmits<{ show: [ids: string[], title: string]; reset: []; settings: [] }>()
 const compact = useCompactTable()
-const page = ref('订阅经济性')
-const dimension = ref('账号')
+const page = ref(props.initial)
+const dimension = ref(props.initial === '共享影响' ? '业务 Key' : '账号')
+watch(page, (p) => {
+  if (p === '共享影响') dimension.value = '业务 Key'
+  else if (p === '使用成本') dimension.value = '账号'
+})
 const days = ref(1)
 const mode = ref('自动估算')
-const estimate = computed(() => mode.value === '自动估算')
+const estimate = computed(() => mode.value !== '仅历史价')
 const windowType = ref('week')
 const report = ref<Report>()
 const busy = ref(false),
@@ -37,18 +41,23 @@ const query = computed(() =>
   JSON.stringify({
     ids: ids.value,
     estimate: estimate.value,
+    current: mode.value === '按现设置',
     clientKeyId: props.clientKey || null,
     days: days.value,
     window: page.value === '资源效率' ? windowType.value : 'summary',
   }),
 )
-const settings = ref(false)
-const reporting = computed(() => ['订阅经济性', '资源效率'].includes(page.value))
-watch(page, (p) => {
-  if (p === '成本设置') settings.value = true
-})
+const reporting = computed(() => page.value !== '账号周期')
 watch(
-  [query, () => props.end, () => props.loading, () => props.error, reporting, reload],
+  [
+    query,
+    () => props.end,
+    () => props.loading,
+    () => props.error,
+    reporting,
+    reload,
+    recomputation,
+  ],
   async (_, __, cleanup) => {
     let cancelled = false
     cleanup(() => (cancelled = true))
@@ -62,11 +71,24 @@ watch(
     }
     busy.value = true
     try {
-      const result = await post<Report>('economics', JSON.parse(query.value))
+      const result = await costs(
+        ids.value,
+        props.clientKey,
+        props.end,
+        days.value,
+        estimate.value,
+        page.value === '资源效率' ? windowType.value : 'summary',
+        reload.value > 0,
+        mode.value === '按现设置',
+      )
       if (!Array.isArray(result.groups) || !Array.isArray(result.samples)) throw Error()
       if (!cancelled) report.value = result
     } catch {
-      if (!cancelled) error.value = '核算读取失败，请重新读取或缩小范围。'
+      if (!cancelled)
+        error.value =
+          mode.value === '按现设置'
+            ? '请先保存成本设置，或切换到自动估算。'
+            : '核算读取失败，请重新读取或缩小范围。'
     } finally {
       if (!cancelled) busy.value = false
     }
@@ -112,7 +134,7 @@ const reasonLabels: Record<string, string> = {
   image: '包含图像用量',
 }
 const currency = (n: number | null) => amount(n, '¥')
-const profit = computed(() => data.value?.profit ?? null)
+
 const visibleCost = computed(() => dimension.value !== '模型' && !props.clientKey)
 const reference = computed(() => data.value?.all.reference ?? 0)
 const charged = computed(() => data.value?.all.billed ?? 0)
@@ -133,6 +155,7 @@ function summary() {
     priced: d.all.priced,
     count: d.all.count,
     estimate: estimate.value,
+    current: mode.value === '按现设置',
     estimatedBefore: r.estimatedBefore ?? null,
     cprUSD: d.all.known ? d.all.hosted : null,
     cprRecords: d.all.known,
@@ -142,6 +165,11 @@ function summary() {
     normalizedUSD: d.all.priced ? d.all.base : null,
     costCNY: d.cost,
     revenueCNY: d.revenueReady && !props.partial ? d.all.revenue : null,
+    netCNY: d.net,
+    ownUSD: d.own,
+    personalRate: d.rate,
+    pricedOnly: d.pricedOnly,
+    sharedPercent: d.shared,
     profitCNY: d.profit,
     ...(page.value === '资源效率' && !props.clientKey
       ? {
@@ -153,7 +181,7 @@ function summary() {
   }
 }
 defineExpose({ summary })
-const views = ['订阅经济性', '资源效率', '账号周期', '成本设置'].map((value) => ({
+const views = ['使用成本', '资源效率', '账号周期', '共享影响'].map((value) => ({
   value,
   label: value,
 }))
@@ -169,6 +197,7 @@ const views = ['订阅经济性', '资源效率', '账号周期', '成本设置'
           :options="[
             { label: '自动估算', value: '自动估算' },
             { label: '仅历史价', value: '仅历史价' },
+            { label: '按现设置', value: '按现设置' },
           ]"
         />
         <ZSelect
@@ -192,16 +221,6 @@ const views = ['订阅经济性', '资源效率', '账号周期', '成本设置'
         />
       </div>
     </div>
-    <Pricing
-      v-if="settings"
-      v-show="page === '成本设置'"
-      :accounts="directory"
-      :keys="keys"
-      :scoped="!!clientKey"
-      :disabled="loading || !!props.error"
-      @saved="reload++"
-      @reset="emit('reset')"
-    />
     <template v-if="page === '账号周期'">
       <div v-if="clientKey" class="line">
         <small>账号周期以整个账号为单位，需使用全部 Key。</small
@@ -228,14 +247,24 @@ const views = ['订阅经济性', '资源效率', '账号周期', '成本设置'
           <div class="controls">
             <span>{{ accountsCount }} / {{ ids.length }} 个账号纳入</span>
             <ZTag>{{ report.version === null ? '目录价预览' : '价格版本 ' + report.version }}</ZTag>
+            <ZTag v-if="report.current" type="warning">按最新设置模拟全时段</ZTag>
+            <ZTag v-if="data.pricedOnly" type="warning">倍率与占比仅按已计价用量</ZTag>
             <ZTag v-if="report.estimatedBefore" type="warning">含首版价格回算</ZTag>
             <ZTag v-if="data.all.fallback" type="warning"
-              >收入含 {{ data.all.fallback }} 条 CPR 估算</ZTag
+              >补贴含 {{ data.all.fallback }} 条 CPR 估算</ZTag
             >
             <ZTag v-if="unpriced" type="warning">{{ num(unpriced) }} 条未按 Token 计价</ZTag>
           </div>
           <div class="controls">
             <InfoDialog title="计价详情">
+              <p>
+                个人净支出 = 期间成本 − 共享补贴。自用倍率 = 净支出 ÷ 自用 API
+                等价值。自用包含未选为共享 Key 的全部用量。倍率按每美元等价值的人民币成本显示。
+              </p>
+              <p>
+                共享占比按 API 等价值估计，无法直接推算每个 Key
+                的额度消耗。补贴按设置估算，未核实实际收款。
+              </p>
               <p>
                 {{ time(report.start) }} – {{ time(report.end) }} · 仅统计有付费套餐的 OAuth
                 账号，包含停用账号。
@@ -244,12 +273,19 @@ const views = ['订阅经济性', '资源效率', '账号周期', '成本设置'
                 API 等价值按已保存的模型单价和 Token 重算。未保存价格时，使用 CPR 目录预览。CPR
                 记录金额单独汇总已知美元记录，可能包含其他费用或倍率。
               </p>
+              <p>
+                「按现设置」使用最近一次保存的采购价、模型价格、共享 Key
+                与单价模拟整个时段。适合比较更改共享范围的影响，不会修改历史。
+              </p>
+              <p v-if="data.pricedOnly">
+                未计价请求不进入自用等价值和共享占比。缺少自用价格可能使倍率偏高。补贴不确定时净支出和自用倍率留空。
+              </p>
               <p v-if="report.estimatedBefore">
-                早于 {{ time(report.estimatedBefore) }} 的时段按首版价格、收费 Key
+                早于 {{ time(report.estimatedBefore) }} 的时段按首版价格、共享 Key
                 和成员回算。切换「仅历史价」可关闭回算。
               </p>
               <p v-if="estimate">
-                收费 Key 无法按 Token 计价时，用 CPR 已知美元金额乘收费单价估算收入。该金额不加入
+                共享 Key 无法按 Token 计价时，用 CPR 已知美元金额乘补贴单价估算补贴。该金额不加入
                 API 等价值和资源效率。
               </p>
               <p v-if="data.all.fallback">
@@ -268,7 +304,7 @@ const views = ['订阅经济性', '资源效率', '账号周期', '成本设置'
                 {{ money(reference - data.all.base, data.all.priced) }}
               </p>
               <p>
-                收费 Key 等价值
+                共享 Key 等价值
                 {{ report.version !== null ? money(charged, data.all.priced) : '—' }} · 每 $1 成本
                 {{
                   data.cost !== null && data.complete && reference
@@ -277,21 +313,21 @@ const views = ['订阅经济性', '资源效率', '账号周期', '成本设置'
                 }}
               </p>
               <p v-if="data.cost !== null && data.complete && charged">
-                保本单价 {{ amount(data.cost / charged, '¥', 4) }} / $1
+                抵扣全部成本所需单价 {{ amount(data.cost / charged, '¥', 4) }} / $1
               </p>
             </InfoDialog>
-            <ZButton v-if="!clientKey && data.cost === null" @click="page = '成本设置'"
+            <ZButton v-if="!clientKey && data.cost === null" @click="emit('settings')"
               >查看成本设置</ZButton
             >
           </div>
         </div>
         <p v-if="report.partial || partial || report.missingProfiles" class="warn">
-          扫描、筛选或账号资料不完整。只显示已读部分，不推算整池毛利。资料缺失
+          扫描、筛选或账号资料不完整。只显示已读部分，不推算个人净支出。资料缺失
           {{ report.missingProfiles }} 个。
         </p>
         <div class="line" v-if="clientKey">
           <small
-            >单个 Key 仅统计自身用量与收入。查看整池成本、Key 分摊和额度效率需使用全部 Key。</small
+            >单个 Key 仅统计自身用量与补贴。查看整池成本、Key 分摊和额度效率需使用全部 Key。</small
           >
           <ZButton @click="emit('reset')">切换到全部账号</ZButton>
         </div>
@@ -306,48 +342,99 @@ const views = ['订阅经济性', '资源效率', '账号周期', '成本设置'
             :report="report"
             @show="(ids, title) => emit('show', ids, title)"
           />
-          <template v-if="page === '订阅经济性'">
-            <ZCard title="订阅收支">
-              <div class="money-grid finance-grid">
-                <div>
-                  <span>CPR 记录金额</span
-                  ><strong>{{ money(data.all.hosted, data.all.known) }}</strong
-                  ><small>{{ num(data.all.known) }} / {{ num(data.all.count) }} 条 USD</small>
+          <template v-if="page === '使用成本' || page === '共享影响'">
+            <ZCard v-if="page === '使用成本'" title="个人使用成本">
+              <template #actions
+                ><ZButton variant="link" @click="emit('settings')">成本设置</ZButton></template
+              >
+              <div class="stack">
+                <div class="money-grid finance-grid">
+                  <div v-if="!clientKey">
+                    <span>个人净支出</span><strong>{{ currency(data.net) }}</strong
+                    ><small>自用倍率 {{ factor(data.rate) }}</small>
+                  </div>
+                  <div v-if="!clientKey">
+                    <span>期间成本</span><strong>{{ currency(data.cost) }}</strong
+                    ><small>{{
+                      data.cost === null
+                        ? report.version === null
+                          ? '待设置采购价'
+                          : '成本记录不全'
+                        : '全池倍率 ' + factor(data.grossRate)
+                    }}</small>
+                  </div>
+                  <div>
+                    <span>{{
+                      !data.revenueReady && data.all.revenue > 0 ? '已知共享补贴' : '共享补贴'
+                    }}</span
+                    ><strong>{{
+                      currency(
+                        !partial && (data.revenueReady || data.all.revenue > 0)
+                          ? data.all.revenue
+                          : null,
+                      )
+                    }}</strong
+                    ><small v-if="!clientKey">抵扣 {{ pct(data.recovery) }}</small>
+                  </div>
+                  <div>
+                    <span>API 等价值</span><strong>{{ money(reference, data.all.priced) }}</strong
+                    ><small>已计价 {{ num(data.all.priced) }} / {{ num(data.all.count) }} 条</small>
+                  </div>
+                  <div>
+                    <span>CPR 记录金额</span
+                    ><strong>{{ money(data.all.hosted, data.all.known) }}</strong
+                    ><small>{{ num(data.all.known) }} / {{ num(data.all.count) }} 条 USD</small>
+                  </div>
                 </div>
-                <div>
-                  <span>API 等价值</span><strong>{{ money(reference, data.all.priced) }}</strong
-                  ><small>已计价 {{ num(data.all.priced) }} / {{ num(data.all.count) }} 条</small>
-                </div>
-                <div v-if="!clientKey">
-                  <span>期间成本</span><strong>{{ currency(data.cost) }}</strong
-                  ><small v-if="data.cost === null">{{
-                    report.version === null ? '待设置采购价' : '成本记录不全'
-                  }}</small>
-                </div>
-                <div>
-                  <span>{{
-                    !data.revenueReady && data.all.revenue > 0 ? '已知收入' : '预计收入'
-                  }}</span
-                  ><strong>{{
-                    currency(
-                      !partial && (data.revenueReady || data.all.revenue > 0)
-                        ? data.all.revenue
-                        : null,
-                    )
-                  }}</strong>
-                </div>
-                <div v-if="!clientKey">
-                  <span>预计毛利</span
-                  ><strong :class="{ warn: profit !== null && profit < 0 }">{{
-                    currency(profit)
-                  }}</strong>
-                  <small v-if="profit !== null && data.all.revenue"
-                    >毛利率 {{ num((profit / data.all.revenue) * 100) }}%</small
-                  >
+                <div v-if="data.net !== null" class="line cost-note">
+                  <span
+                    >{{ currency(data.cost) }} 成本 − {{ currency(data.all.revenue) }} 共享补贴 =
+                    {{ currency(data.net) }} 净支出</span
+                  ><span>自用等价值 {{ amount(data.own) }}</span>
                 </div>
               </div>
             </ZCard>
-            <ZCard title="收支明细">
+            <ZCard v-else title="共享影响">
+              <div class="stack">
+                <div class="money-grid">
+                  <div>
+                    <span>自用等价值</span><strong>{{ amount(data.own) }}</strong>
+                  </div>
+                  <div>
+                    <span>共享等价值</span
+                    ><strong>{{
+                      report.version === null ? '—' : money(charged, data.all.priced)
+                    }}</strong>
+                  </div>
+                  <div>
+                    <span>共享占比</span><strong>{{ pct(data.shared) }}</strong>
+                  </div>
+                  <div>
+                    <span>共享补贴</span
+                    ><strong>{{ currency(data.revenueReady ? data.all.revenue : null) }}</strong>
+                  </div>
+                </div>
+                <div v-if="data.shared !== null">
+                  <div
+                    class="track split-track"
+                    role="img"
+                    :aria-label="'共享占比 ' + pct(data.shared)"
+                  >
+                    <i :style="{ width: 100 - data.shared + '%' }" />
+                  </div>
+                  <div class="line">
+                    <b>自用 {{ pct(100 - data.shared) }}</b
+                    ><span>共享 {{ pct(data.shared) }}</span>
+                  </div>
+                </div>
+                <p v-if="!clientKey && data.cost !== null && data.own">
+                  假设自用量与采购不变，停止共享后自用倍率为
+                  {{ factor(data.cost / data.own) }}，当前 {{ factor(data.rate) }}。
+                </p>
+                <p>占比按 API 等价值计算，周额度由各 Key 共用。</p>
+              </div></ZCard
+            >
+            <ZCard title="用量与成本">
               <template #actions
                 ><ZSegmented
                   aria-label="收支维度"
@@ -382,11 +469,11 @@ const views = ['订阅经济性', '资源效率', '账号周期', '成本设置'
                               minWidth: 124,
                             },
                             { key: 'hosted', label: 'CPR 金额', kind: 'numeric' },
-                            { key: 'revenue', label: '预计收入', kind: 'numeric' },
+                            { key: 'revenue', label: '共享补贴', kind: 'numeric' },
                             ...(visibleCost
                               ? [
                                   { key: 'cost', label: '期间成本', kind: 'numeric' as const },
-                                  { key: 'net', label: '毛利', kind: 'numeric' as const },
+                                  { key: 'net', label: '净支出', kind: 'numeric' as const },
                                 ]
                               : []),
                           ]
@@ -417,13 +504,13 @@ const views = ['订阅经济性', '资源效率', '账号周期', '成本设置'
                           {{ money(row.stats.reference, row.stats.priced) }}</small
                         >
                         <small
-                          >收入 {{ currency(row.income) }}
+                          >补贴 {{ currency(row.income) }}
                           <template v-if="visibleCost">
-                            · 成本 {{ currency(row.cost) }} · 毛利
+                            · 成本 {{ currency(row.cost) }} · 净支出
                             {{
                               currency(
                                 row.cost !== null && row.income !== null
-                                  ? row.income - row.cost
+                                  ? row.cost - row.income
                                   : null,
                               )
                             }}</template
@@ -446,7 +533,7 @@ const views = ['订阅经济性', '资源效率', '账号周期', '成本设置'
                     <template #cost="{ row }">{{ currency(row.cost) }}</template>
                     <template #net="{ row }">{{
                       currency(
-                        row.cost !== null && row.income !== null ? row.income - row.cost : null,
+                        row.cost !== null && row.income !== null ? row.cost - row.income : null,
                       )
                     }}</template>
                   </ZTable>

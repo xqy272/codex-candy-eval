@@ -1,0 +1,151 @@
+<script setup lang="ts">
+import { computed, shallowRef, ref, watch } from 'vue'
+import { ZButton, ZCard, ZTag } from '@codex-proxy/ui'
+import { Activity, Wallet, ChartNoAxesCombined, Gauge, ArrowUpRight } from '@lucide/vue'
+import { amount, economics, factor, pct, type Report } from './economics'
+import { num, type Account } from './metrics'
+import { costs, recomputation } from './reports'
+const props = defineProps<{
+  accounts: Account[]
+  clientKey: string
+  end: number
+  loading: boolean
+  error: string
+  partial: boolean
+}>()
+const emit = defineEmits<{ open: [target: '趋势' | '使用成本' | '共享影响' | '设置'] }>()
+const result = shallowRef<Report>()
+const issue = ref('')
+const ids = computed(() => JSON.stringify(props.accounts.map((a) => a.row.id).sort()))
+watch(
+  [
+    ids,
+    () => props.clientKey,
+    () => props.end,
+    () => props.loading,
+    () => props.error,
+    recomputation,
+  ],
+  async (_, __, cleanup) => {
+    let stale = false
+    cleanup(() => {
+      stale = true
+    })
+    result.value = undefined
+    issue.value = ''
+    if (!props.end || props.loading || props.error || !props.accounts.length) return
+    if (props.accounts.length > 1000) {
+      issue.value = '请筛选到 1,000 个账号以内查看订阅统计'
+      return
+    }
+    try {
+      const r = await costs(JSON.parse(ids.value), props.clientKey, props.end)
+      if (!stale && Array.isArray(r.groups)) result.value = r
+    } catch {
+      if (!stale) issue.value = '订阅统计暂不可用'
+    }
+  },
+  { immediate: true },
+)
+const totals = computed(() =>
+  result.value ? economics(result.value, !!props.clientKey || props.partial) : null,
+)
+const traffic = computed(() => result.value?.traffic)
+const bars = computed(() => {
+  const counts = Array.from({ length: 24 }, (_, i) => result.value?.hourly?.[i]?.requests ?? 0)
+  const peak = Math.max(1, ...counts)
+  return counts.map((n) => n / peak)
+})
+const incomplete = computed(
+  () => props.partial || result.value?.partial || result.value?.missingProfiles,
+)
+</script>
+<template>
+  <div v-if="issue" class="line">
+    <span class="warn">{{ issue }}</span>
+  </div>
+  <section v-if="result && totals?.accounts.length" class="stack pulse" aria-label="订阅概况">
+    <div class="line">
+      <div class="controls">
+        <h3>订阅概况</h3>
+        <ZTag>近 24 小时</ZTag><span>{{ totals.accounts.length }} 个订阅账号</span>
+        <ZTag v-if="totals.pricedOnly" type="warning"
+          >按已计价 {{ num(totals.all.priced) }} / {{ num(totals.all.count) }} 条估算</ZTag
+        >
+        <ZTag v-if="incomplete" type="warning">部分数据</ZTag
+        ><ZTag v-if="result.estimatedBefore || totals.all.fallback" type="warning">含估算</ZTag>
+      </div>
+      <ZButton variant="link" @click="emit('open', '趋势')"
+        >查看趋势<ArrowUpRight :size="15"
+      /></ZButton>
+    </div>
+    <div class="pulse-grid">
+      <ZCard padding="compact"
+        ><div class="tile">
+          <div class="line">
+            <span><Activity :size="17" />请求量</span
+            ><svg
+              v-if="traffic?.requests"
+              viewBox="0 0 96 22"
+              width="92"
+              height="22"
+              aria-label="近 24 小时请求分布"
+            >
+              <rect
+                v-for="(h, i) in bars"
+                :key="i"
+                :x="i * 4"
+                :y="22 - h * 22"
+                width="3"
+                :height="h * 22"
+                rx="1"
+                fill="currentColor"
+              />
+            </svg>
+          </div>
+          <strong>{{ traffic ? num(traffic.requests) : '—' }}</strong>
+          <span
+            >成功率
+            {{ pct(traffic?.requests ? (100 * traffic.success) / traffic.requests : null) }}</span
+          >
+        </div></ZCard
+      >
+      <ZCard padding="compact"
+        ><div class="tile">
+          <span><Gauge :size="17" />输出速度</span>
+          <strong>{{ traffic?.speed != null ? num(traffic.speed) : '—' }} <em>tok/s</em></strong>
+          <span
+            >缓存 {{ pct(traffic?.cache ?? null) }} · P95
+            {{ traffic?.p95 != null ? num(traffic.p95 / 1000) + ' s' : '—' }}</span
+          >
+        </div></ZCard
+      >
+      <ZCard padding="compact"
+        ><div class="tile">
+          <span><ChartNoAxesCombined :size="17" />API 等价值</span>
+          <strong>{{ amount(totals.all.priced ? totals.all.reference : null) }}</strong>
+          <ZButton variant="link" @click="emit('open', '共享影响')"
+            >{{ totals.shared === null ? '查看共享影响' : '共享占比 ' + pct(totals.shared)
+            }}<ArrowUpRight :size="14"
+          /></ZButton></div
+      ></ZCard>
+      <ZCard padding="compact"
+        ><div class="tile highlight">
+          <span><Wallet :size="17" />{{ clientKey ? '共享补贴' : '个人净支出' }}</span>
+          <strong>{{
+            amount(clientKey ? (totals.revenueReady ? totals.all.revenue : null) : totals.net, '¥')
+          }}</strong>
+          <ZButton
+            v-if="result.version === null && !clientKey"
+            variant="link"
+            @click="emit('open', '设置')"
+            >设置采购价<ArrowUpRight :size="14"
+          /></ZButton>
+          <ZButton v-else variant="link" @click="emit('open', '使用成本')"
+            >{{ totals.rate === null ? '查看使用成本' : '自用倍率 ' + factor(totals.rate)
+            }}<ArrowUpRight :size="14"
+          /></ZButton></div
+      ></ZCard>
+    </div>
+  </section>
+</template>

@@ -341,7 +341,14 @@ test('窄屏与焦点返回，对比和读取无消费，失败项单独重试',
   expect(
     await page.evaluate(() =>
       (window as any).calls.every(([p]: string[]) =>
-        ['api/snapshot', 'api/views', 'api/usage', 'api/history'].includes(p),
+        [
+          'api/snapshot',
+          'api/views',
+          'api/usage',
+          'api/history',
+          'api/economics',
+          'api/journal',
+        ].includes(p),
       ),
     ),
   ).toBe(true)
@@ -410,7 +417,8 @@ test('套餐未知仍显示有效读数，排期筛选和翻页保留明细', as
   await expect(page.locator('.stat').filter({ hasText: '周额度 · 平均剩余' })).toContainText('74%')
   const short = page.locator('.stat').filter({ hasText: '5H · 平均剩余' })
   await expect(short).toContainText('6%')
-  await expect(short).toContainText('有效 9 / 适用 10')
+  await expect(short).toContainText('实测 9 / 10')
+  await page.getByRole('button', { name: /重置排期 ·/ }).click()
   await expect(page.locator('.slots tbody button')).toHaveCount(8)
   await page.screenshot({ path: '../.runtime/overview149.png', fullPage: true })
   await page
@@ -443,7 +451,8 @@ test('窗口和低命中明细独立翻页，筛选重置页码', async ({ page 
     .getByRole('group', { name: '低命中请求分页' })
     .getByRole('button', { name: '下一页' })
     .click()
-  await expect(page.getByText('sample-model-8', { exact: true })).toBeVisible()
+  await expect(page.getByText('sample-model-10', { exact: true })).toBeVisible()
+  await expect(page.locator('table tbody tr').first()).toContainText('sample-model-10')
   await page.screenshot({ path: '../.runtime/analysis149.png', fullPage: true })
   for (const width of [1440, 820, 390, 320]) {
     await page.setViewportSize({ width, height: 800 })
@@ -451,12 +460,30 @@ test('窗口和低命中明细独立翻页，筛选重置页码', async ({ page 
       await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
     ).toBeTruthy()
   }
-  await page.getByText('下 100 条').click()
-  await expect(page.getByText('sample-model-100', { exact: true })).toBeVisible()
-  await choose(page, '异常输入规模', '≥ 100k')
+  const pagination = page.getByRole('group', { name: '低命中请求分页' })
+  for (let n = 3; n <= 11; n++) await pagination.getByRole('button', { name: '下一页' }).click()
+  await expect(page.locator('table tbody tr').first()).toContainText('sample-model-100')
+  await expect(page.getByText('101–110 / 132 条')).toBeVisible()
+  await pagination.getByRole('button', { name: '上一页' }).click()
+  await expect(page.locator('table tbody tr').first()).toContainText('sample-model-90')
+  await pagination.getByRole('button', { name: '下一页' }).click()
+  await expect(page.locator('table tbody tr').first()).toContainText('sample-model-100')
+  expect(
+    await page.evaluate(
+      () =>
+        (window as any).calls.filter(
+          ([p, b]: any) => p === 'api/usage' && b.anomalies?.offset === 100,
+        ).length,
+    ),
+  ).toBe(1)
+  await page.getByRole('radio', { name: '≥ 100K' }).click()
   await expect(page.getByText('sample-model-117', { exact: true })).toBeVisible()
   await expect(page.getByText('sample-model-0', { exact: true })).toBeVisible()
-  await expect(page.getByText(/筛选后 2 条/)).toBeVisible()
+  await expect(page.getByText('1–2 / 2 条')).toBeVisible()
+  await expect(page.locator('table tbody tr').first()).toContainText('sample-model-0')
+  await page.getByRole('radio', { name: '≥ 10K' }).click()
+  await expect(page.locator('table tbody tr').first()).toContainText('sample-model-0')
+  await expect(page.getByText(/当前批次|下 100 条|上 100 条/)).toHaveCount(0)
 })
 
 test('历史套餐不放宽额度时效、同刻冲突和 Pro 豁免', () => {
@@ -919,6 +946,7 @@ test('窄屏不用横向滚动就能查看排期、缓存、低命中请求和�
       .toBe(true)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   }
+  await page.getByRole('button', { name: /重置排期 ·/ }).click()
   await check('可能恢复')
   await page.getByRole('radio', { name: '分析', exact: true }).click()
   await check('未缓存')
@@ -940,4 +968,24 @@ test('同一账号不同结束周期各自保留读数', async ({ page }) => {
   await expect(rows.nth(1)).toContainText('已用 ≥ 60%')
   await rows.nth(1).getByRole('button').click()
   await expect(page.getByRole('dialog')).toContainText('账号 ID A')
+})
+
+test('5H 余量区分实测与推算，跨重置后不延用', () => {
+  const rows = Array.from({ length: 10 }, (_, i) => {
+    const row = structuredClone(fixture[0])
+    row.id = String(i)
+    row.quota!.windows[1].used_percent = i < 3 ? 73 : 38
+    if (i >= 3) {
+      row.checkedAt = t
+      row.idle = true
+      row.quota!.observed = t - 45 * 60000
+    }
+    return inspect(row, t)
+  })
+  const s = summarize(rows, 'short', t)
+  expect(s.known).toBe(3)
+  expect(s.references).toBe(7)
+  expect(s.shares).toBeCloseTo(0.81)
+  expect(s.referenceShares).toBeCloseTo(4.34)
+  expect(s.estimatedShares).toBeCloseTo(5.15)
 })

@@ -11,6 +11,8 @@ const props = defineProps<{
   end: number
   mode: string
   horizon: number
+  detail: boolean
+  includeIdle: boolean
 }>()
 const emit = defineEmits<{ show: [ids: string[], title: string] }>()
 const reasons = computed(() => {
@@ -23,6 +25,19 @@ const historical = computed(() =>
 )
 const basis = ref(false)
 const custom = ref(1)
+const target = ref(85)
+const sizing = computed(() => {
+  const week = stats.value[0]
+  if (
+    !props.plan ||
+    !week.samples ||
+    week.covered.size !== props.rows.length ||
+    week.sparse ||
+    !week.total
+  )
+    return null
+  return Math.ceil((7 * week.total) / target.value)
+})
 const stats = computed(() => windows.map((k) => ({ k, ...summarize(props.rows, k, props.end) })))
 const past = computed(() =>
   windows.map((k) =>
@@ -66,7 +81,7 @@ const next = computed(
 )
 </script>
 <template>
-  <ZCard class="capacity" :title="planName(plan)">
+  <ZCard class="capacity" :class="{ brief: !detail }" :title="planName(plan)">
     <template #actions>
       <div class="controls">
         <ZTag size="small">{{ rows.length }} 个启用</ZTag>
@@ -132,15 +147,20 @@ const next = computed(
                 )
               "
             >
-              <span>{{ label[s.k] }} · {{ plan ? '账面余量' : '平均剩余' }}</span></ZButton
+              <span
+                >{{ label[s.k] }} ·
+                {{
+                  plan ? (includeIdle && s.references ? '预计余量' : '实测余量') : '平均剩余'
+                }}</span
+              ></ZButton
             >
             <strong>{{
               !plan && s.average !== null
                 ? num(s.average) + '%'
-                : s.known
-                  ? num(s.shares) + ' 份'
-                  : s.references && plan
-                    ? '参考 ' + num(s.referenceShares) + ' 份'
+                : plan && includeIdle && s.references
+                  ? num(s.estimatedShares) + ' 份'
+                  : s.known
+                    ? num(s.shares) + ' 份'
                     : past[index].length === 1 && s.applicable === 1
                       ? '上次 ' + num(past[index][0].previous!) + '%'
                       : s.applicable || s.unknown
@@ -148,23 +168,50 @@ const next = computed(
                         : '不适用'
             }}</strong>
           </div>
-          <span v-if="s.average !== null" class="track"
-            ><i
-              :style="{ width: (plan ? (100 * s.shares) / (s.applicable || 1) : s.average) + '%' }"
-            ></i
-          ></span>
-          <small
-            >有效 {{ s.known }} / 适用 {{ s.applicable
-            }}<template v-if="s.unknown"> · 适用性未知 {{ s.unknown }}</template></small
+          <span
+            v-if="s.average !== null || (plan && includeIdle && s.references)"
+            class="track quota-track"
           >
-          <small v-if="s.references" class="reference-amount"
-            >{{ s.references }} 个账号未见新请求{{
-              plan && s.known ? ' · 参考余量 ' + num(s.referenceShares) + ' 份' : ''
-            }}，未计入实测 ·
-            {{
-              s.references === 1 ? rows.find((a) => a[s.k].reference)?.[s.k].age : '点此查看时间'
-            }}</small
-          >
+            <i
+              :style="{
+                width: (plan ? (100 * s.shares) / (s.applicable || 1) : (s.average ?? 0)) + '%',
+              }"
+            />
+            <i
+              v-if="plan && includeIdle && s.references"
+              class="inferred"
+              :style="{ width: (100 * s.referenceShares) / (s.applicable || 1) + '%' }"
+            />
+          </span>
+          <div class="line compact-caption">
+            <span
+              >实测 {{ s.known }} / {{ s.applicable
+              }}<template v-if="s.unknown"> · 未知 {{ s.unknown }}</template></span
+            >
+            <span v-if="plan">24h 消耗 {{ s.samples ? num(s.total / 100) + ' 份' : '—' }}</span>
+          </div>
+          <div v-if="s.references" class="compact-caption">
+            <template v-if="plan && s.known && includeIdle"
+              >实测 {{ num(s.shares) }} 份 +
+            </template>
+            <ZButton
+              variant="link"
+              @click="
+                emit(
+                  'show',
+                  rows.filter((a) => a[s.k].reference).map((a) => a.row.id),
+                  '闲置推算 · 未见新请求',
+                )
+              "
+              >{{ s.references }} 个闲置账号{{
+                plan ? ' · 参考 ' + num(s.referenceShares) + ' 份' : ''
+              }}</ZButton
+            >
+            <span v-if="s.references === 1">
+              · {{ rows.find((a) => a[s.k].reference)?.[s.k].age }}</span
+            >
+            <span v-if="!includeIdle">（未计入）</span>
+          </div>
           <small v-if="past[index].length" class="reference-amount"
             >{{
               past[index].length === 1
@@ -173,9 +220,8 @@ const next = computed(
             }}
             · 未计入实测</small
           >
-          <small v-if="plan"
-            ><template v-if="s.frozen">受限账号余量 {{ num(s.frozen) }} 份 · </template>24h 增量
-            {{ s.samples ? num(s.total / 100) + ' 份' : '未知' }}（{{ s.samples }} 号）</small
+          <span class="compact-caption" v-if="plan && s.frozen"
+            >含受限账号余量 {{ num(s.frozen) }} 份</span
           >
         </div>
       </div>
@@ -189,7 +235,7 @@ const next = computed(
           :horizon="horizon"
           @show="(ids, t) => emit('show', ids, t)"
         />
-        <div class="line notes">
+        <div v-if="detail" class="line notes">
           <small>斜纹为缺测 · 绿虚线为{{ short ? '5H' : '周' }}重置 · 橙色为缺口</small>
           <small v-if="projection.sparse && mode !== 'custom'" class="warn"
             >{{ projection.sparse }} 个账号观测不足 12h，{{
@@ -209,7 +255,23 @@ const next = computed(
             {{ reason }} · {{ ids.length }} 个
           </ZButton>
         </div>
+        <div v-if="detail" class="line cost-note">
+          <div class="controls">
+            目标周利用率
+            <ZInputNumber
+              class="daily"
+              aria-label="目标周利用率"
+              unit="%"
+              v-model="target"
+              :min="1"
+              :max="100"
+            />
+          </div>
+          <b v-if="sizing">按近 24 小时用量折算约需 {{ sizing }} 个 {{ planName(plan) }} 账号</b
+          ><span v-else>观测不足，暂不估算所需账号数</span>
+        </div>
         <ZButton
+          v-if="detail"
           class="basis"
           size="small"
           variant="text"
@@ -217,7 +279,7 @@ const next = computed(
           @click="basis = !basis"
           >{{ basis ? '收起依据' : '预测依据与覆盖' }}</ZButton
         >
-        <div v-if="basis" class="stack">
+        <div v-if="detail && basis" class="stack">
           <p>
             左侧用独立刻度表示已观测的小时增量。右侧只推算纳入账号，按周重置先后消耗。每个窗口仅计最近一次已知重置，重置后需新观测确认。周份额等于同档单号完整周额度。
           </p>
@@ -228,7 +290,10 @@ const next = computed(
             小时同套餐增量。自定义输入每天的周份额。
           </p>
           <p>
-            双窗需要每个账号两窗均满足条件，且至少 3 段同时正增。短窗只约束前 5
+            账号数按近 24 小时已观测周消耗乘
+            7，再除以目标利用率并向上取整。包含共享用量，未模拟并发和 5H
+            峰值。闲置推算只计入余量展示。 双窗需要每个账号两窗均满足条件，且至少 3
+            段同时正增。短窗只约束前 5
             小时。仅周窗时，短期受限可能更早出现。不同档位、不同窗口分别计算。
           </p>
         </div>

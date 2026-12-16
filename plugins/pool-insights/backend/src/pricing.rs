@@ -214,6 +214,13 @@ impl Ledger {
         let v = self.versions.first_mut().filter(|v| v.at > start)?;
         Some(std::mem::replace(&mut v.at, start))
     }
+    pub fn current_preview(&mut self, start: i64) -> Result<(), PluginFault> {
+        let mut latest = self.versions.pop().ok_or_else(invalid)?;
+        self.versions.clear();
+        latest.at = start;
+        self.versions.push(latest);
+        Ok(())
+    }
     fn version(&self, d: &UsageRecordData) -> Option<&Version> {
         self.versions.iter().rev().find(|v| v.at <= d.started_at_ms)
     }
@@ -512,6 +519,27 @@ pub(crate) mod tests {
         assert!(l.quote(&d).is_none());
         d.tokens.cached_input_tokens = None;
         assert!(l.quote(&d).is_none());
+    }
+    #[test]
+    fn simulate_current_shared_keys_for_the_whole_period() {
+        let mut l = Ledger::default();
+        assert!(l.current_preview(0).is_err());
+        let mut initial = config();
+        initial.billed.clear();
+        l.append(DAY, DAY, initial, vec!["a".into()], Book::new())
+            .unwrap();
+        l.append(
+            DAY + 13000,
+            DAY + 13000,
+            config(),
+            vec!["a".into()],
+            Book::new(),
+        )
+        .unwrap();
+        l.extend_preview(0);
+        assert_eq!(l.quote(&request(1)).unwrap().revenue, 0.);
+        l.current_preview(0).unwrap();
+        assert!(l.quote(&request(1)).unwrap().revenue > 0.);
     }
     #[test]
     fn preview_is_local_and_preserves_prices_and_members() {

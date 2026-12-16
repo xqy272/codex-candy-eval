@@ -71,7 +71,7 @@ pub async fn scan(
 }
 
 #[derive(Default)]
-struct Traffic {
+pub(crate) struct Traffic {
     requests: usize,
     success: usize,
     delays: Vec<i64>,
@@ -82,7 +82,7 @@ struct Traffic {
     measured: usize,
 }
 impl Traffic {
-    fn record(&mut self, d: &UsageRecordData) {
+    pub(crate) fn record(&mut self, d: &UsageRecordData) {
         self.requests += 1;
         if d.outcome != UsageOutcome::Succeeded {
             return;
@@ -108,7 +108,7 @@ impl Traffic {
             }
         }
     }
-    fn finish(mut self) -> Value {
+    pub(crate) fn finish(mut self) -> Value {
         self.delays.sort_unstable();
         let percentile = |p: usize| {
             self.delays
@@ -190,9 +190,9 @@ pub async fn report(
     model: Option<String>,
 ) -> Result<Value, PluginFault> {
     let quota = window != "traffic";
-    if !matches!(days, 1 | 7)
+    if !(1..=30).contains(&days)
         || !matches!(window, "week" | "short" | "traffic")
-        || quota && (key.is_some() || model.is_some())
+        || quota && key.is_some()
     {
         return Err(invalid());
     }
@@ -234,12 +234,12 @@ pub async fn report(
             return;
         };
         let Some(plan) = plans.get(id) else { return };
+        if let Some(m) = &d.model
+            && models.len() < 500
+        {
+            models.insert(m.clone());
+        }
         if !quota && r.request_counted {
-            if let Some(m) = &d.model
-                && models.len() < 500
-            {
-                models.insert(m.clone());
-            }
             if model.is_some() && model != d.model {
                 return;
             }
@@ -260,7 +260,7 @@ pub async fn report(
         {
             completions.entry(id.clone()).or_default().push(Completion {
                 at,
-                model: String::new(),
+                model: d.model.clone().unwrap_or_default(),
                 quote: ledger.quote(d),
             });
         }
@@ -306,6 +306,13 @@ pub async fn report(
                 start,
                 &mut coverage,
                 |span, matched| {
+                    // Attribute only complete blocks to a model. Never split a mixed quota jump.
+                    if model
+                        .as_ref()
+                        .is_some_and(|m| matched.iter().any(|v| &v.model != m))
+                    {
+                        return;
+                    }
                     let mut value = ValueSample {
                         points: span.delta,
                         ..Default::default()

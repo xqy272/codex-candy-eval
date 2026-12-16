@@ -49,7 +49,17 @@ export type Sample = {
     duration: number
   }
 }
+export type Performance = {
+  requests: number
+  success: number
+  speed: number | null
+  p50: number | null
+  p95: number | null
+  cache: number | null
+}
 export type Report = {
+  traffic?: Performance
+  hourly?: Record<number, Performance>
   start: number
   end: number
   days: number
@@ -57,6 +67,7 @@ export type Report = {
   version: number | null
   partial: boolean
   missingProfiles: number
+  current?: boolean
   estimatedBefore?: number | null
   reasons?: Record<string, number>
   duplicates: number
@@ -116,6 +127,26 @@ export function byGroup<T>(list: T[], field: (r: T) => string) {
   }
   return groups
 }
+export function personal(a: Amounts, cost: number | null, configured: boolean, full = true) {
+  const valued = full && configured && (a.priced > 0 || a.count === 0)
+  const credited = full && configured && a.priced + a.resolved === a.count
+  const own = valued ? Math.max(0, a.reference - a.billed) : null
+  const net = credited && cost !== null ? cost - a.revenue : null
+  return {
+    own,
+    pricedOnly: valued && a.priced < a.count,
+    net,
+    rate: net !== null && own ? net / own : null,
+    grossRate: valued && cost !== null && a.reference ? cost / a.reference : null,
+    shared: valued && a.reference ? (100 * a.billed) / a.reference : null,
+    recovery: credited && cost ? (100 * a.revenue) / cost : null,
+  }
+}
+export const factor = (n: number | null) =>
+  n === null
+    ? '—'
+    : Number(n.toFixed(4)).toLocaleString('zh-CN', { maximumFractionDigits: 4 }) + '×'
+export const pct = (n: number | null) => (n === null ? '—' : Number(n.toFixed(1)) + '%')
 export function economics(r: Report, scoped: boolean) {
   const all = total(r.groups.map((g) => g.stats))
   const complete = !r.partial && !r.missingProfiles && all.count === all.priced
@@ -157,7 +188,18 @@ export function economics(r: Report, scoped: boolean) {
     stats: total(list.map((g) => g.stats)),
     cost: null,
   }))
-  return { all, complete, revenueReady, cost, profit, idle, accounts, keys, models }
+  return {
+    ...personal(all, cost, r.version !== null, !r.partial && !r.missingProfiles),
+    all,
+    complete,
+    revenueReady,
+    cost,
+    profit,
+    idle,
+    accounts,
+    keys,
+    models,
+  }
 }
 export function efficiency(r: Report, utilization: number) {
   const groups = byGroup(r.samples, (s) => JSON.stringify([s.plan, s.model]))

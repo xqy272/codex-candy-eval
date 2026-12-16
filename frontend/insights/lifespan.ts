@@ -32,6 +32,7 @@ export type LifeReport = {
   known: number
   usd: number
   usage: number
+  finished?: [string, number][]
   cycles: { reset: number; plan: string; points: number }[]
   gaps: number
   early: number
@@ -59,6 +60,10 @@ export function lifeStats(r: LifeReport) {
   return {
     start,
     observed,
+    utilization:
+      !r.quotaPartial && r.finished?.length && new Set(r.finished.map(([plan]) => plan)).size === 1
+        ? r.finished.reduce((sum, [, used]) => sum + used, 0) / r.finished.length
+        : null,
     elapsed,
     work,
     days,
