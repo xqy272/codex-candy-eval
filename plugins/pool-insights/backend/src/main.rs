@@ -1,6 +1,8 @@
 #[path = "../../../../shared/accounts.rs"]
 mod accounts;
+mod economics;
 mod history;
+mod pricing;
 mod usage;
 mod views;
 
@@ -22,14 +24,22 @@ const MANIFEST: &[u8] = include_bytes!("../../plugin.json");
 
 fn registration() -> ManagementRegistration {
     ManagementRegistration {
-        routes: ["snapshot", "history", "usage", "refresh", "views"]
-            .map(|path| ManagementRoute {
-                method: "POST".into(),
-                path: format!("api/{path}"),
-                request_content_types: vec!["application/json".into()],
-                response_content_types: vec!["application/json".into()],
-            })
-            .into(),
+        routes: [
+            "snapshot",
+            "history",
+            "usage",
+            "refresh",
+            "views",
+            "economics",
+            "rates",
+        ]
+        .map(|path| ManagementRoute {
+            method: "POST".into(),
+            path: format!("api/{path}"),
+            request_content_types: vec!["application/json".into()],
+            response_content_types: vec!["application/json".into()],
+        })
+        .into(),
         resources: ["web/index.html", "web/app.js", "web/app.css"]
             .map(|path| ManagementResource {
                 path: path.into(),
@@ -39,7 +49,7 @@ fn registration() -> ManagementRegistration {
         pages: vec![ManagementPage {
             id: "codex-pool-insights".into(),
             title: "账号池分析".into(),
-            description: Some("额度与缓存趋势".into()),
+            description: Some("额度、缓存与订阅成本".into()),
             entry: "web/index.html".into(),
             icon: None,
         }],
@@ -54,12 +64,14 @@ struct Query {
     after: Option<String>,
     ids: Option<Vec<String>>,
     anomalies: Option<usage::Page>,
+    days: Option<u8>,
+    window: Option<String>,
 }
 
 fn invalid() -> PluginFault {
     PluginFault::new(ErrorCode::InvalidInput, "无效范围")
 }
-// The runtime projection has no credential material. Send only the plan and state to the page.
+// The runtime projection has no credential material. Send only the auth kind, plan and state to the page.
 async fn profile(client: &HostClient, id: &str) -> Option<Value> {
     let request = AuthGetRequest {
         account_id: id.into(),
@@ -74,7 +86,7 @@ async fn profile(client: &HostClient, id: &str) -> Option<Value> {
         .ok()?;
     let account: AuthRuntimeAccount = serde_json::from_slice(&reply.payload).ok()?;
     (account.account_id == id && account.provider_id == "openai")
-        .then(|| json!({"plan":account.plan_type,"state":account.credential_state}))
+        .then(|| json!({"plan":account.plan_type,"state":account.credential_state,"auth":account.authentication_kind}))
 }
 
 async fn dispatch(
@@ -85,7 +97,7 @@ async fn dispatch(
     let path = call.request.path.as_str();
     if call.request.method != "POST"
         || call.payload.len()
-            > if path == "api/views" {
+            > if matches!(path, "api/views" | "api/rates" | "api/economics") {
                 131072
             } else if path == "api/usage" {
                 1_048_576
@@ -97,6 +109,9 @@ async fn dispatch(
     }
     if path == "api/views" {
         return views::handle(host, &call.payload).await;
+    }
+    if path == "api/rates" {
+        return pricing::handle(host, &call.payload).await;
     }
     if path == "api/refresh" {
         let mut request: accounts::RefreshRequest =
@@ -124,6 +139,22 @@ async fn dispatch(
     let mut bindings = None;
     let mut next = None;
     match path {
+        "api/economics" => {
+            let ids = q.ids.ok_or_else(invalid)?;
+            rows.retain(|a| ids.contains(&a.account_id));
+            if rows.len() != ids.len() || ids.len() > 1000 {
+                return Err(invalid());
+            }
+            return economics::report(
+                host,
+                ids,
+                q.client_key_id,
+                end,
+                q.days.unwrap_or(1),
+                q.window.as_deref().unwrap_or("summary"),
+            )
+            .await;
+        }
         "api/usage" => {
             return usage::analyze(
                 host,

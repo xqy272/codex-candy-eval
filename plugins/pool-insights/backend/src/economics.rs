@@ -1,0 +1,458 @@
+//! Join two host projections in memory. No prompts, request IDs or raw samples in the response.
+use crate::{
+    history::{self, DAY, Span},
+    invalid,
+    pricing::{self, Ledger, Quote},
+};
+use gateway_plugin_sdk::{PluginFault, call::services::usage::*, client::HostClient};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashSet};
+
+pub async fn profiles(
+    host: &HostClient,
+    ids: &[String],
+) -> Result<BTreeMap<String, Value>, PluginFault> {
+    let mut out = BTreeMap::new();
+    for chunk in ids.chunks(8) {
+        let mut tasks = tokio::task::JoinSet::new();
+        for id in chunk {
+            let host = host.clone();
+            let id = id.clone();
+            tasks.spawn(async move {
+                let p = crate::profile(&host, &id).await;
+                (id, p)
+            });
+        }
+        while let Some(value) = tasks.join_next().await {
+            let (id, p) = value.map_err(|_| invalid())?;
+            if let Some(profile) = p {
+                out.insert(id, profile);
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Default, Serialize)]
+struct Amounts {
+    count: u64,
+    priced: u64,
+    long: u64,
+    reference: f64,
+    base: f64,
+    billed: f64,
+    revenue: f64,
+    input: u128,
+    cached: u128,
+    output: u128,
+    hosted: f64,
+    known: u64,
+}
+impl Amounts {
+    fn add(&mut self, d: &UsageRecordData, q: Option<&Quote>) {
+        self.count += 1;
+        if let UsageCost::Known {
+            currency, amount, ..
+        } = &d.cost
+            && currency == "USD"
+            && let Ok(n) = amount.parse::<f64>()
+            && n.is_finite()
+            && n >= 0.
+        {
+            self.hosted += n;
+            self.known += 1;
+        }
+        if let Some(q) = q {
+            self.priced += 1;
+            self.long += u64::from(q.long);
+            self.reference += q.reference;
+            self.base += q.base;
+            self.revenue += q.revenue;
+            if q.billed {
+                self.billed += q.reference
+            }
+            self.input += u128::from(d.tokens.input_tokens.unwrap_or_default().0);
+            self.cached += u128::from(d.tokens.cached_input_tokens.unwrap_or_default().0);
+            self.output += u128::from(d.tokens.output_tokens.unwrap_or_default().0);
+        }
+    }
+}
+struct Completion {
+    at: i64,
+    model: String,
+    quote: Option<Quote>,
+}
+#[derive(Default, Serialize)]
+struct Sample {
+    points: f64,
+    reference: f64,
+    base: f64,
+    records: usize,
+    intervals: usize,
+    duration: i64,
+}
+type Series = BTreeMap<(String, String, Option<String>, i64), Sample>;
+#[derive(Default, Serialize)]
+struct Coverage {
+    incomplete: usize,
+    unmatched: usize,
+    unpriced: usize,
+    empty: usize,
+    unallocated: f64,
+}
+// Group contiguous readings before assigning a model: a rounded 1% jump may pay for
+// several preceding completions. Never merge across a gap, plan, cycle or daily cut.
+fn observation_blocks(spans: Vec<Span>, start: i64) -> Vec<Span> {
+    let mut blocks = Vec::<Span>::new();
+    for span in spans.into_iter().filter(|s| s.start >= start) {
+        if let Some(last) = blocks.last_mut()
+            && last.end == span.start
+            && last.plan == span.plan
+            && last.reset == span.reset
+            && (last.end - start) / 600_000 == (span.end - start) / 600_000
+        {
+            last.end = span.end;
+            last.delta += span.delta;
+        } else {
+            blocks.push(span);
+        }
+    }
+    blocks
+}
+fn align(
+    id: &str,
+    plan: &str,
+    spans: Vec<Span>,
+    mut facts: Vec<Completion>,
+    start: i64,
+    out: &mut Series,
+    coverage: &mut Coverage,
+) {
+    facts.sort_by_key(|f| f.at);
+    let mut pos = 0;
+    for span in observation_blocks(spans, start) {
+        if span.plan != plan {
+            continue;
+        }
+        // Host quota history uses completion time. The left observation already includes that request.
+        while pos < facts.len() && facts[pos].at <= span.start {
+            coverage.unmatched += 1;
+            pos += 1;
+        }
+        let first = pos;
+        while pos < facts.len() && facts[pos].at <= span.end {
+            pos += 1;
+        }
+        let matched = &facts[first..pos];
+        if matched.is_empty() || matched.iter().any(|r| r.quote.is_none()) {
+            coverage.unallocated += span.delta;
+            if matched.is_empty() {
+                coverage.empty += 1
+            } else {
+                coverage.unpriced += matched.len()
+            }
+            continue;
+        }
+        let model = matched
+            .iter()
+            .all(|r| r.model == matched[0].model)
+            .then(|| matched[0].model.clone());
+        let day = (span.end - start) / DAY;
+        let s = out
+            .entry((id.to_owned(), plan.to_owned(), model, day))
+            .or_default();
+        s.points += span.delta;
+        s.records += matched.len();
+        s.duration += span.end - span.start;
+        s.intervals += 1;
+        for q in matched.iter().filter_map(|r| r.quote.as_ref()) {
+            s.reference += q.reference;
+            s.base += q.base;
+        }
+    }
+    coverage.unmatched += facts.len() - pos;
+}
+
+#[derive(Default)]
+struct Scan {
+    seen: HashSet<String>,
+    duplicates: u64,
+    partial: bool,
+    groups: BTreeMap<(String, String, String), Amounts>,
+    completions: BTreeMap<String, Vec<Completion>>,
+    coverage: Coverage,
+}
+impl Scan {
+    fn add(
+        &mut self,
+        r: UsageRecordFact,
+        plans: &BTreeMap<String, String>,
+        ledger: &Ledger,
+        end: i64,
+        collect: bool,
+    ) {
+        if !self.seen.insert(r.id) {
+            self.duplicates += 1;
+            return;
+        }
+        let d = r.data;
+        let Some(id) = d.account_ref.as_ref().filter(|id| plans.contains_key(*id)) else {
+            return;
+        };
+        if !r.usage_counted {
+            return;
+        }
+        let model = d.model.clone().unwrap_or_default();
+        let quote = ledger.quote(&d);
+        self.groups
+            .entry((id.clone(), d.client_key_ref.clone(), model.clone()))
+            .or_default()
+            .add(&d, quote.as_ref());
+        if !collect {
+            return;
+        }
+        if let Some(at) = d
+            .completed_at_ms
+            .filter(|t| *t >= d.started_at_ms && *t < end)
+        {
+            self.completions
+                .entry(id.clone())
+                .or_default()
+                .push(Completion { at, model, quote });
+        } else {
+            self.coverage.unmatched += 1;
+        }
+    }
+}
+
+pub async fn report(
+    host: &HostClient,
+    ids: Vec<String>,
+    key: Option<String>,
+    end: i64,
+    days: u8,
+    window: &str,
+) -> Result<Value, PluginFault> {
+    if !matches!(days, 1 | 7) || !matches!(window, "summary" | "week" | "short") {
+        return Err(invalid());
+    }
+    let start = end - i64::from(days) * DAY;
+    let (version, mut ledger) = pricing::read(host).await?;
+    ledger.preview(host).await;
+    let profiles = profiles(host, &ids).await?;
+    let plans: BTreeMap<_, _> = profiles
+        .iter()
+        .filter(|(_, p)| pricing::paid(p))
+        .map(|(id, p)| {
+            (
+                id.clone(),
+                p["plan"].as_str().unwrap_or_default().trim().to_lowercase(),
+            )
+        })
+        .collect();
+    let costs = if key.is_some() {
+        BTreeMap::new()
+    } else {
+        ledger.costs(&plans.keys().cloned().collect::<Vec<_>>(), start, end)
+    };
+    let mut scan = Scan::default();
+    if !plans.is_empty() {
+        let mut reader = host
+            .scan_usage_records(ScanUsageRecords {
+                filter: UsageReadFilter {
+                    routing_group_ref: None,
+                    records: UsageRecordFilter {
+                        start_ms: start,
+                        end_ms: end,
+                        provider: Some("openai".into()),
+                        model: None,
+                        account_ref: None,
+                        client_key_ref: key.clone(),
+                    },
+                },
+                batch_size: Some(512),
+            })
+            .await?;
+        'pages: loop {
+            match reader.next_batch().await {
+                Ok(None) => break,
+                Err(_) => {
+                    scan.partial = true;
+                    break;
+                }
+                Ok(Some(batch)) => {
+                    for item in batch.items {
+                        let UsageReadItem::Record(r) = item else {
+                            scan.partial = true;
+                            break 'pages;
+                        };
+                        if key.as_ref().is_some_and(|k| k != &r.data.client_key_ref)
+                            || !(start..end).contains(&r.data.started_at_ms)
+                            || r.data.provider.as_deref() != Some("openai")
+                        {
+                            scan.partial = true;
+                            continue;
+                        }
+                        scan.add(
+                            *r,
+                            &plans,
+                            &ledger,
+                            end,
+                            window != "summary" && key.is_none(),
+                        );
+                        if scan.seen.len() >= 200_000 || scan.groups.len() >= 1500 {
+                            scan.partial = true;
+                            break 'pages;
+                        }
+                    }
+                }
+            }
+        }
+        reader.close().await?;
+    }
+    let mut series = Series::new();
+    if window != "summary" && key.is_none() && !scan.partial {
+        let bucket = if window == "week" {
+            history::WEEK
+        } else {
+            history::SHORT
+        };
+        let active: Vec<_> = scan.completions.keys().cloned().collect();
+        for chunk in active.chunks(8) {
+            let mut tasks = tokio::task::JoinSet::new();
+            for id in chunk {
+                let host = host.clone();
+                let id = id.clone();
+                tasks.spawn(async move {
+                    let h = history::load(&host, &id, bucket, end).await;
+                    (id, h)
+                });
+            }
+            while let Some(r) = tasks.join_next().await {
+                let (id, h) = r.map_err(|_| invalid())?;
+                let facts = scan.completions.remove(&id).unwrap_or_default();
+                if h.read_incomplete {
+                    scan.coverage.incomplete += 1;
+                    scan.coverage.unmatched += facts.len();
+                } else {
+                    align(
+                        &id,
+                        &plans[&id],
+                        h.spans,
+                        facts,
+                        start,
+                        &mut series,
+                        &mut scan.coverage,
+                    );
+                }
+            }
+            if series.len() > 4000 {
+                scan.partial = true;
+                series.clear();
+                break;
+            }
+        }
+    }
+    let samples:Vec<_>=series.into_iter().map(|((id,plan,model,day),stats)|{
+        json!({"id":id,"plan":plan,"model":model,"day":day,"stats":stats})
+    }).collect();
+    let groups: Vec<_> = scan
+        .groups
+        .into_iter()
+        .map(|((id, key, model), stats)| json!({"id":id,"key":key,"model":model,"stats":stats}))
+        .collect();
+    Ok(
+        json!({"version":version,"start":start,"end":end,"days":days,"window":window,"plans":plans,
+        "missingProfiles":ids.len()-profiles.len(),"costs":costs,"groups":groups,"samples":samples,
+        "coverage":scan.coverage,"partial":scan.partial,"duplicates":scan.duplicates}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn span(start: i64, end: i64, delta: f64) -> Span {
+        Span {
+            start,
+            end,
+            plan: "plus".into(),
+            reset: 1000,
+            delta,
+        }
+    }
+    fn fact(at: i64, model: &str) -> Completion {
+        Completion {
+            at,
+            model: model.into(),
+            quote: (!model.is_empty()).then_some(Quote {
+                reference: 3.,
+                base: 2.,
+                long: true,
+                billed: false,
+                revenue: 0.,
+            }),
+        }
+    }
+    #[test]
+    fn matched_interval_includes_right_boundary_and_retains_zero_deltas() {
+        let mut out = Series::new();
+        let mut coverage = Coverage::default();
+        align(
+            "a",
+            "plus",
+            vec![span(10, 20, 0.), span(20, 30, 3.), span(30, 600_000, 2.)],
+            vec![
+                fact(40, "x"),
+                fact(30, "x"),
+                fact(10, "x"),
+                fact(20, "x"),
+                fact(33, "y"),
+            ],
+            0,
+            &mut out,
+            &mut coverage,
+        );
+        let x = &out[&("a".into(), "plus".into(), Some("x".into()), 0)];
+        assert_eq!((x.points, x.records, x.reference, x.base), (3., 2, 6., 4.));
+        let mixed = &out[&("a".into(), "plus".into(), None, 0)];
+        assert_eq!((mixed.points, mixed.records), (2., 2));
+        assert_eq!(coverage.unmatched, 1);
+    }
+    #[test]
+    fn integer_steps_are_grouped_before_model_attribution() {
+        let mut out = Series::new();
+        let mut c = Coverage::default();
+        align(
+            "a",
+            "plus",
+            vec![span(0, 10, 0.), span(10, 20, 1.)],
+            vec![fact(5, "x"), fact(20, "y")],
+            0,
+            &mut out,
+            &mut c,
+        );
+        assert_eq!(out.len(), 1);
+        let mixed = &out[&("a".into(), "plus".into(), None, 0)];
+        assert_eq!((mixed.points, mixed.records, mixed.intervals), (1., 2, 1));
+    }
+    #[test]
+    fn missing_price_excludes_entire_span_and_gaps_do_not_bridge() {
+        let mut out = Series::new();
+        let mut c = Coverage::default();
+        align(
+            "a",
+            "plus",
+            vec![span(5, 10, 1.), span(10, 20, 3.), span(30, 40, 1.)],
+            vec![fact(6, "x"), fact(11, "x"), fact(20, ""), fact(21, "y")],
+            7,
+            &mut out,
+            &mut c,
+        );
+        assert!(out.is_empty());
+        assert_eq!(
+            (c.unmatched, c.unpriced, c.empty, c.unallocated),
+            (2, 2, 1, 4.)
+        );
+    }
+}

@@ -45,7 +45,7 @@ export type Row = {
   id: string
   name: string
   groups?: string[]
-  profile?: { plan: string | null; state: string } | null
+  profile?: { auth?: string; plan: string | null; state: string } | null
   enabled: boolean
   quota: { observed: number | null; limited: boolean; windows: Raw[] } | null
   short?: History

@@ -1,4 +1,4 @@
-"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.18."""
+"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.19."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 import hashlib
@@ -14,7 +14,7 @@ state = json.loads(state_path.read_text())
 plugin = "cloudops.codex-pool-insights"
 prefix = "/api/admin/plugins/"
 target = "x86_64-unknown-linux-gnu"
-old = ROOT / f"dist/{plugin}-1.4.18-{target}.tar.gz"
+old = ROOT / f"dist/{plugin}-1.4.19-{target}.tar.gz"
 version = json.loads((ROOT / "plugins/pool-insights/plugin.json").read_text())["version"]
 archive = ROOT / f"dist/{plugin}-{version}-{target}.tar.gz"
 payload = archive.read_bytes()
@@ -113,3 +113,41 @@ for _ in range(2):
     assert row["quota"]["observed"] == receipt["observed"]
 assert ledger() == (before[0], before[1]+2)
 print("PASS two explicit refreshes advanced the shared snapshot with exactly two quota reads")
+
+# Price the synthetic model independently from CPR's unchanged billing settings.
+code, rates = client.route("api/rates", {})
+assert code == 200 and rates["version"] is None and not rates["versions"], (code, list(rates))
+ids = [r["id"] for r in snapshot["rows"]]
+print("catalog models", len(rates["catalog"] or {}), "auth kinds", [r["profile"]["auth"] for r in snapshot["rows"]], flush=True)
+assert rates["catalog"] and "gpt-6.3-astra" in rates["catalog"]
+assert client.route("api/economics", {**scope, "ids": [outside]})[0] == 409
+assert client.route("api/economics", {"ids": ids, "days": 8})[0] == 409
+models = sorted({g["model"] for g in usage["groups"]})
+config = dict(purchase=dict(price=60, days=30), overrides={ids[0]: dict(price=90, days=30)},
+              fixed=30, risk=0, sale=0.15, billed=[state["poolSourceId"]],
+              manual=[dict(model=m, standard=[10, 1, 20, 0], long=[20, 2, 30, 0]) for m in models])
+request = dict(config=config, version=None, backfill=True)
+assert client.route("api/rates", {**request, "config": dict(config, risk=-1)})[0] == 409
+code, saved = client.route("api/rates", request)
+assert code == 200 and saved["version"] and saved["versions"][0]["config"] == config, (code, list(saved))
+assert client.route("api/rates", request)[0] == 409
+assert client.route("api/rates", {})[1] == saved
+code, specific = client.route("api/economics", {**scope, "ids": ids, "days": 7})
+assert code == 200 and not specific["partial"] and not specific["samples"], (code, list(specific))
+assert all(g["key"] == scope["clientKeyId"] for g in specific["groups"])
+print("scoped subscriptions", len(specific["plans"]), "models", models, "priced",
+      sum(g["stats"]["priced"] for g in specific["groups"]), flush=True)
+assert len(specific["plans"]) == 3
+assert sum(g["stats"]["priced"] for g in specific["groups"]) == 3
+assert sum(g["stats"]["revenue"] for g in specific["groups"]) > 0
+for window in ["week", "short"]:
+    code, report = client.route("api/economics", {"ids": ids + [outside], "window": window})
+    assert code == 200 and not report["partial"] and outside not in report["plans"]
+    assert len(report["plans"]) == 3 and abs(sum(report["costs"].values()) - 8) < 0.00001
+    assert report["samples"] and report["coverage"]["unmatched"]>0
+    matched = [row["stats"] for row in report["samples"] if row["id"] == account]
+    assert len(matched) == 1 and matched[0]["points"] == (10 if window == "week" else 20), matched
+    assert abs(matched[0]["reference"] - 3.84015) < 1e-8 and abs(matched[0]["base"] - 1.9201) < 1e-8
+    print("matched", window, len(report["samples"]), "coverage", report["coverage"], flush=True)
+assert ledger() == (before[0], before[1]+2)
+print("PASS isolated cost history, catalog, scoped revenue and no extra traffic")

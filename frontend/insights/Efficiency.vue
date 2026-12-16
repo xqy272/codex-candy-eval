@@ -1,0 +1,174 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { ZCard, ZButton, ZEmpty, ZInputNumber, ZTag, ZTable } from '@codex-proxy/ui'
+import { amount, efficiency, type Report } from './economics'
+import { num, planName, time, hour } from './metrics'
+import { useCompactTable } from './layout'
+import Paged from './Paged.vue'
+const props = defineProps<{ report: Report }>()
+const emit = defineEmits<{ show: [ids: string[], heading: string] }>()
+const compact = useCompactTable()
+const utilization = ref(85)
+const rows = computed(() => efficiency(props.report, utilization.value))
+const active = ref(0)
+watch(
+  () => props.report,
+  () => (active.value = 0),
+)
+const current = computed(() => rows.value[active.value])
+const weekly = computed(() => props.report.window === 'week')
+const name = (model: string | null) => model ?? '混合模型'
+const percent = (n: number | null) => (n === null ? '—' : (n > 0 ? '+' : '') + num(n) + '%')
+</script>
+<template>
+  <ZCard
+    title="资源效率"
+    :description="weekly ? '按每 100 个周额度百分点折算' : '按每 100 个 5H 额度百分点折算'"
+  >
+    <template #actions v-if="weekly">
+      <div class="controls">
+        假设利用率
+        <ZInputNumber
+          class="daily"
+          v-model="utilization"
+          aria-label="假设利用率"
+          :min="1"
+          :max="100"
+          unit="%"
+        />
+      </div>
+    </template>
+    <div class="stack">
+      <small
+        >同一账号在 10 分钟内的连续观测合并后再按模型归类。同套餐、同窗口内累计至少 5
+        个百分点后才折算。已计价的零增量区间一并累计，混合模型单列。外部使用和整数读数会影响估算。</small
+      >
+      <ZEmpty
+        v-if="!rows.length"
+        title="尚无匹配的额度区间"
+        description="需要同套餐、同重置周期内间隔不超过 4 小时的两次观测，以及区间内可计价的用量。可切换到近 7 天。"
+      />
+      <Paged v-else :items="rows" label="模型效率" v-slot="{ rows: batch }">
+        <ZTable
+          :data="batch"
+          :columns="
+            compact
+              ? [{ key: 'model', kind: 'custom', label: '模型与额度', minWidth: 185 }]
+              : [
+                  { key: 'model', label: '实际模型 / 套餐', minWidth: 190 },
+                  { key: 'points', label: '消耗百分点', kind: 'numeric', minWidth: 120 },
+                  { key: 'ref', label: weekly ? '等效周额度' : '等效 5H', kind: 'numeric' },
+                  { key: 'base', label: '去加价', kind: 'numeric' },
+                  { key: 'change', label: '近 24h 变化', kind: 'numeric', minWidth: 120 },
+                  ...(weekly
+                    ? [
+                        {
+                          key: 'unit',
+                          label: '每 $1 成本',
+                          kind: 'numeric' as const,
+                          minWidth: 124,
+                        },
+                      ]
+                    : []),
+                ]
+          "
+        >
+          <template #model="{ row }">
+            <ZButton
+              class="account-link"
+              variant="link"
+              type="primary"
+              @click="active = rows.indexOf(row)"
+              :title="name(row.model)"
+              ><span class="ellipsis">{{ name(row.model) }}</span></ZButton
+            >
+            <small
+              >{{ planName(row.plan) }} · {{ row.stats.records }} 条 ·
+              {{ row.stats.intervals }} 段</small
+            >
+            <template v-if="compact"
+              ><small
+                >{{ num(row.stats.points) }} 个百分点 · 折算 {{ amount(row.ref) }} · 去加价
+                {{ amount(row.base) }}</small
+              >
+              <small
+                >近 24h 变化 {{ percent(row.change) }}
+                <template v-if="weekly"
+                  >· 每 $1 成本 {{ amount(row.unit, '¥', 4) }}</template
+                ></small
+              ></template
+            >
+          </template>
+          <template #points="{ row }">{{ num(row.stats.points) }}</template>
+          <template #ref="{ row }">{{ amount(row.ref) }}</template>
+          <template #base="{ row }">{{ amount(row.base) }}</template>
+          <template #change="{ row }">{{ percent(row.change) }}</template>
+          <template #unit="{ row }">{{ amount(row.unit, '¥', 4) }}</template>
+        </ZTable>
+      </Paged>
+      <small v-if="report.days === 1"
+        >切换到近 7 天，可比较最近 24 小时与此前 6 天去加价后的单位额度价值。</small
+      >
+      <small v-else
+        >变化按去加价后的单位额度价值计算，比较最近 24 小时与此前 6 天。两段都需达到 5
+        个百分点。变化可能来自缓存、档位或价格调整，不能单独证明上游变更额度。</small
+      >
+      <small v-if="weekly"
+        >每 $1
+        成本按参与账号的期间日均成本折算一周，结合消耗百分点和假设利用率计算。修改假设不改变期间收支。</small
+      >
+    </div>
+  </ZCard>
+  <ZCard
+    v-if="current"
+    :title="name(current.model)"
+    :description="planName(current.plan) + ' · 按区间结束时间分组'"
+  >
+    <template #actions
+      ><ZButton size="small" @click="emit('show', current.ids, '参与核算的账号')"
+        >查看 {{ current.ids.length }} 个账号</ZButton
+      ></template
+    >
+    <div class="stack">
+      <div class="money-grid">
+        <div>
+          <small>匹配用量</small><strong>{{ amount(current.stats.reference) }}</strong
+          ><small>去加价 {{ amount(current.stats.base) }}</small>
+        </div>
+        <div>
+          <small>有效区间</small><strong>{{ current.stats.intervals }} 段</strong
+          ><small>合计 {{ num(current.stats.duration / hour) }} 账号小时</small>
+        </div>
+        <div>
+          <small>每 1% 等价值</small
+          ><strong>{{ amount(current.ref === null ? null : current.ref / 100, '$', 4) }}</strong
+          ><small>{{ num(current.stats.points) }} 个百分点</small>
+        </div>
+        <div>
+          <small>每 1% 去加价</small
+          ><strong>{{ amount(current.base === null ? null : current.base / 100, '$', 4) }}</strong
+          ><ZTag v-if="current.ref === null" type="warning" size="small">累计不足 5 个百分点</ZTag>
+        </div>
+      </div>
+      <template v-if="report.days === 7">
+        <div v-for="d in current.daily" :key="d.day" class="eff-day">
+          <span>{{ time(report.start + d.day * 24 * hour) }} 起</span>
+          <span class="track"
+            ><i
+              :style="{
+                width: (100 * d.points) / Math.max(1, ...current.daily.map((v) => v.points)) + '%',
+              }"
+          /></span>
+          <small>{{ d.intervals ? num(d.points) + ' 点' : '缺测' }}</small>
+          <span>折算 {{ amount(d.ref) }} · 去加价 {{ amount(d.normalized) }}</span>
+        </div>
+      </template>
+    </div>
+  </ZCard>
+  <small
+    >未匹配请求 {{ report.coverage.unmatched }} 条 · 缺价区间涉及 {{ report.coverage.unpriced }} 条
+    · 无用量区间 {{ report.coverage.empty }} 段 · 未分配
+    {{ num(report.coverage.unallocated) }} 个百分点 · 历史不完整
+    {{ report.coverage.incomplete }} 个账号</small
+  >
+</template>

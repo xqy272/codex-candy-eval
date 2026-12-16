@@ -177,6 +177,10 @@ elif sys.argv[1:] in (['business'], ['baseline']):
         return value if value['members'] == [accounts['G']] and value['outcome'] == 'applied' else None
 
     changed = until(rotated, 120)
+    if client.control.get('cache_fixture'):
+        # Same cycle as the first model fixture. Only the second G completion pays this delta.
+        fixture['G'].update(weekly=75, short=40)
+        write(fixture_path, fixture)
     complete_with_key(key)
     until(lambda: (data if len(data['timeline']) > len(before['timeline']) and data['timeline'][-1]['account'] == 'G' else None)
           if (data := read(ledger_path))['timeline'] else None)

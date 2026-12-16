@@ -21,6 +21,7 @@ import {
   Users,
   LayoutDashboard,
   CloudDownload,
+  Calculator,
 } from '@lucide/vue'
 import { ref, computed, watch, onUnmounted } from 'vue'
 import { trackDialogViewport } from '../src/dialogViewport'
@@ -41,6 +42,7 @@ import { useCompactTable } from './layout'
 import Paged from './Paged.vue'
 import Capacity from './Capacity.vue'
 import Analysis from './Analysis.vue'
+import Subscription from './Subscription.vue'
 import Accounts from './Accounts.vue'
 import Views from './Views.vue'
 import { profiles, subset, type View } from './portfolio'
@@ -66,6 +68,7 @@ const pages = [
   { label: '总览', value: '总览', icon: LayoutDashboard },
   { label: '账号', value: '账号', icon: Users },
   { label: '分析', value: '分析', icon: ChartNoAxesCombined },
+  { label: '订阅', value: '订阅', icon: Calculator },
 ]
 const scenarios = [
   { value: 'normal', label: '常态' },
@@ -239,7 +242,9 @@ function reason(a: Account) {
 }
 watch([tab, status, end, activity, mode], () => {
   if (
-    (tab.value !== '总览' || activity.value !== 'all' || mode.value === 'rhythm') &&
+    (['账号', '分析'].includes(tab.value) ||
+      activity.value !== 'all' ||
+      (tab.value === '总览' && mode.value === 'rhythm')) &&
     !status.value
   )
     void loadUsage()
@@ -308,11 +313,13 @@ function observedRate(id: string) {
       : '预计重置前仍有余量')
   )
 }
+const subscription = ref<InstanceType<typeof Subscription>>()
 const exported = ref('')
 function exportSummary() {
   exported.value = JSON.stringify(
     {
       asOf: time(end.value),
+      subscription: subscription.value?.summary(),
       counts: counts.value.map((c) => [c.state, c.ids.length]),
       plans: groups.value.map((g) => ({
         plan: planName(g.plan),
@@ -344,7 +351,12 @@ const compact = useCompactTable()
 <template>
   <main>
     <header class="line">
-      <ZSegmented aria-label="账号池页面" v-model="tab" :options="pages" />
+      <ZSegmented
+        :size="compact ? 'small' : 'default'"
+        aria-label="账号池页面"
+        v-model="tab"
+        :options="pages"
+      />
       <div class="controls">
         <small role="status"
           >{{ time(end) }} · 历史覆盖 {{ rows.filter((a) => a.week && a.short).length }} /
@@ -681,6 +693,20 @@ const compact = useCompactTable()
         <small v-if="schedule.length">重置后以新观测为准。</small>
       </ZCard>
     </template>
+    <Subscription
+      ref="subscription"
+      v-else-if="tab === '订阅'"
+      :accounts="filtered"
+      :directory="accounts"
+      :client-key="key"
+      :keys="keys"
+      :end="end"
+      :loading="!!status || busy || (activity !== 'all' && !usage && !usageError)"
+      :error="error || (activity !== 'all' ? usageError : '')"
+      :partial="activity !== 'all' && !!usage?.partial"
+      @show="show"
+      @reset="apply({ name: '', key: '', plan: '*', group: '', activity: 'all', ids: [] })"
+    />
     <Analysis
       v-else-if="tab === '分析'"
       :accounts="filtered"

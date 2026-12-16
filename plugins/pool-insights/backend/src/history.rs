@@ -14,7 +14,9 @@ pub const SHORT: &str = "codex:18000s";
 #[serde(rename_all = "camelCase")]
 pub struct History {
     partial: bool,
-    read_incomplete: bool,
+    pub read_incomplete: bool,
+    #[serde(skip)]
+    pub spans: Vec<Span>,
     omitted_ends: usize,
     omitted_increases: usize,
     merged_resets: usize,
@@ -31,6 +33,15 @@ pub struct History {
     hourly: Vec<(i64, f64, i64, String, usize, usize)>,
     // Reset timestamp, distance from last observation, upper bound, plan, exclusion reason.
     ends: Vec<(i64, i64, Option<f64>, String, &'static str)>,
+}
+
+#[derive(Debug)]
+pub struct Span {
+    pub start: i64,
+    pub end: i64,
+    pub delta: f64,
+    pub plan: String,
+    pub reset: i64,
 }
 
 #[derive(Default)]
@@ -122,6 +133,13 @@ fn summarize(mut samples: Vec<Sample>, end: i64, partial: bool) -> History {
                 out.gaps += 1;
             } else {
                 let delta = s.used_percent - c.high;
+                out.spans.push(Span {
+                    start: c.last,
+                    end: t,
+                    delta,
+                    plan: plan.clone(),
+                    reset: anchor,
+                });
                 *out.observed_7d.get_or_insert(0.) += delta;
                 if c.last >= end - DAY {
                     out.increases.push((t, delta, duration, plan.clone()));
@@ -139,6 +157,12 @@ fn summarize(mut samples: Vec<Sample>, end: i64, partial: bool) -> History {
         c.last = t;
         previous = Some(anchor);
     }
+    // A rollback or an unexpected reset invalidates the cycle for value attribution.
+    out.spans.retain(|s| {
+        cycles
+            .get(&s.reset)
+            .is_some_and(|c| c.issue.is_empty() && !c.early)
+    });
     for c in cycles.into_values() {
         if (end - 7 * DAY..end).contains(&c.reset) || c.early {
             let reason = if c.early {
@@ -253,6 +277,22 @@ mod tests {
             used_percent: v.into(),
             plan_type: Some("plus".into()),
         }
+    }
+    #[test]
+    fn attribution_discards_rollbacks_and_reset_edges() {
+        let h = summarize(
+            vec![
+                point(-180, -120, 20),
+                point(-150, -120, 30),
+                point(-140, -120, 25),
+                point(-110, 100, 10),
+                point(-30, 100, 15),
+            ],
+            END,
+            false,
+        );
+        assert_eq!(h.spans.len(), 1);
+        assert_eq!(h.spans[0].delta, 5.);
     }
     #[test]
     fn unknown_plan_still_has_observed_deltas() {
