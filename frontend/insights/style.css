@@ -929,3 +929,14 @@ body .z-modal-panel {
   margin-top: 5px;
   color: var(--muted);
 }
+
+.estimate-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  padding: 12px 16px;
+  border-radius: 8px;
+  background: var(--tint);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}

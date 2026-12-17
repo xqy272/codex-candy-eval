@@ -35,6 +35,10 @@ export type Amounts = {
   output: number
   long: number
 }
+export type ModelUsage = Pick<
+  Amounts,
+  'count' | 'reference' | 'base' | 'input' | 'cached' | 'output'
+>
 export type Sample = {
   id: string
   plan: string
@@ -45,6 +49,9 @@ export type Sample = {
     reference: number
     base: number
     records: number
+    cost?: number
+    costGap?: boolean
+    parts?: Record<string, ModelUsage>
     intervals: number
     duration: number
   }
@@ -214,6 +221,49 @@ export function economics(r: Report, scoped: boolean) {
     models,
   }
 }
+export function distribution(r: Report, mixedPlan?: string) {
+  const independent = new Map<string, number>()
+  const models = new Map<string, ModelUsage & { priced: number }>()
+  function add(model: string, v: ModelUsage, priced: number) {
+    const a = models.get(model) ?? {
+      count: 0,
+      priced: 0,
+      input: 0,
+      cached: 0,
+      output: 0,
+      reference: 0,
+      base: 0,
+    }
+    for (const k of ['count', 'input', 'cached', 'output', 'reference', 'base'] as const)
+      a[k] += v[k]
+    a.priced += priced
+    models.set(model, a)
+  }
+  for (const s of r.samples) {
+    if (s.model !== null)
+      independent.set(s.model, (independent.get(s.model) ?? 0) + s.stats.records)
+    else if (s.plan === mixedPlan)
+      for (const [model, v] of Object.entries(s.stats.parts ?? {})) add(model, v, v.count)
+  }
+  if (mixedPlan === undefined) for (const g of r.groups) add(g.model, g.stats, g.stats.priced)
+  const rows = [...models]
+  const sum = rows.reduce((v, [, m]) => v + m.reference, 0)
+  const count = rows.reduce((v, [, m]) => v + m.count, 0)
+  return rows
+    .map(([model, m]) => ({
+      ...m,
+      model,
+      share: sum && m.priced ? (100 * m.reference) / sum : null,
+      records: count ? (100 * m.count) / count : null,
+      cache: m.input ? (100 * m.cached) / m.input : null,
+      coverage:
+        m.count && !r.partial && mixedPlan === undefined
+          ? (100 * (independent.get(model) ?? 0)) / m.count
+          : null,
+    }))
+    .sort((a, b) => b.reference - a.reference || b.count - a.count)
+}
+
 export function efficiency(r: Report, utilization: number) {
   const groups = byGroup(r.samples, (s) => JSON.stringify([s.plan, s.model]))
   return [...groups.values()]
@@ -245,7 +295,13 @@ export function efficiency(r: Report, utilization: number) {
       const change = prior && recent !== null ? (recent / prior - 1) * 100 : null
       const consumed =
         r.window === 'week' && ids.every((id) => r.costs[id] != null)
-          ? samples.reduce((n, s) => n + (r.costs[s.id]! * (7 / r.days) * s.stats.points) / 100, 0)
+          ? samples.reduce<number | null>((n, s) => {
+              if (n === null || s.stats.costGap) return null
+              // Prefer interval pricing. Older reports only have the participation total.
+              if (s.stats.cost != null) return n + s.stats.cost
+              const days = (r.participation?.[s.id]?.[1] ?? r.days * 86400000) / 86400000
+              return days > 0 ? n + (r.costs[s.id]! * 7 * s.stats.points) / (days * 100) : null
+            }, 0)
           : null
       const unit =
         consumed !== null && ref !== null && stats.reference > 0 && utilization > 0
@@ -255,7 +311,7 @@ export function efficiency(r: Report, utilization: number) {
         const s = sum(samples.filter((v) => v.day === day))
         return { ...s, ref: equivalent(s, 'reference'), normalized: equivalent(s, 'base'), day }
       })
-      return { plan, model, ids, stats, ref, base, change, unit, daily }
+      return { plan, model, ids, stats, ref, base, change, unit, consumed, daily }
     })
     .sort((a, b) => b.stats.points - a.stats.points)
 }

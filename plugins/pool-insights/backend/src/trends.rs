@@ -262,6 +262,7 @@ pub async fn report(
                 at,
                 model: d.model.clone().unwrap_or_default(),
                 quote: ledger.quote(d),
+                tokens: [0; 3],
             });
         }
     })

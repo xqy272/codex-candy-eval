@@ -72,9 +72,18 @@ struct Service {
     usd: f64,
     known: usize,
     usage: usize,
+    priced: usize,
+    reference: f64,
 }
 impl Service {
-    fn add(&mut self, d: &UsageRecordData, request: bool, usage: bool, offset: i64) {
+    fn add(
+        &mut self,
+        d: &UsageRecordData,
+        request: bool,
+        usage: bool,
+        offset: i64,
+        ledger: &pricing::Ledger,
+    ) {
         if request {
             self.requests += 1;
             if d.outcome == UsageOutcome::Succeeded {
@@ -87,6 +96,10 @@ impl Service {
         }
         if usage {
             self.usage += 1;
+            if let Some(q) = ledger.quote(d) {
+                self.priced += 1;
+                self.reference += q.reference;
+            }
             if let (Some(i), Some(o)) = (d.tokens.input_tokens, d.tokens.output_tokens) {
                 self.input += u128::from(i.0);
                 self.output += u128::from(o.0);
@@ -106,39 +119,25 @@ impl Service {
         }
     }
 }
-pub async fn handle(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFault> {
-    let req: Request = serde_json::from_slice(payload).map_err(|_| invalid())?;
-    let id = req.id;
-    if !(-720..=840).contains(&req.offset) || id.is_empty() || id.len() > 160 {
-        return Err(invalid());
-    }
-    let p = crate::profile(host, &id).await.ok_or_else(invalid)?;
-    if p["auth"] != "oauth" {
-        return Err(invalid());
-    }
-    let now = accounts::now_ms();
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Batch {
+    ids: Vec<String>,
+    offset: i64,
+}
+struct Period {
+    version: Option<u64>,
+    purchase: Option<Purchase>,
+    offset: i64,
+    start: i64,
+    end: i64,
+    service: Service,
+}
+async fn period(host: &HostClient, id: &str, offset: i64, now: i64) -> Result<Period, PluginFault> {
     let namespace = "lifespan".to_owned();
-    if let Some(purchase) = req.purchase {
-        if !purchase.valid(now) {
-            return Err(invalid());
-        }
-        let put = StatePutRequest {
-            namespace,
-            key: id,
-            expected_version: req.version,
-            value: json!(purchase),
-        };
-        let reply = host
-            .call(host::STATE_PUT, json!(put), vec![])
-            .await
-            .map_err(SessionError::into_plugin_fault)?;
-        let result: StatePutResult = serde_json::from_value(reply.result).map_err(|_| invalid())?;
-        // Reads of potentially large histories must never cause a purchase write to be replayed.
-        return Ok(json!({"saved":result.version}));
-    }
     let get = StateGetRequest {
         namespace,
-        key: id.clone(),
+        key: id.to_owned(),
     };
     let reply = host
         .call(host::STATE_GET, json!(get), vec![])
@@ -152,35 +151,155 @@ pub async fn handle(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFa
         ),
         None => (None, None),
     };
-    let offset = purchase.as_ref().map_or(req.offset, |p| p.offset);
+    let offset = purchase.as_ref().map_or(offset, |p| p.offset);
     let today = day(now, offset);
     let last = purchase.as_ref().and_then(|p| p.last).unwrap_or(today);
     let first = purchase.as_ref().map_or(today - 44, |p| p.start);
     let start = midnight(first.max(last - 365), offset);
     let end = now.min(midnight(last + 1, offset));
-    let mut service = Service::default();
-    let partial = trends::scan(host, start, end, None, Some(id.clone()), |r| {
-        service.add(&r.data, r.request_counted, r.usage_counted, offset);
+    Ok(Period {
+        version,
+        purchase,
+        offset,
+        start,
+        end,
+        service: Service::default(),
+    })
+}
+async fn read(host: &HostClient, ids: Vec<String>, offset: i64) -> Result<Vec<Value>, PluginFault> {
+    let now = accounts::now_ms();
+    let mut periods = BTreeMap::new();
+    for id in ids {
+        let p = period(host, &id, offset, now).await?;
+        periods.insert(id, p);
+    }
+    let start = periods
+        .values()
+        .map(|p| p.start)
+        .min()
+        .ok_or_else(invalid)?;
+    let end = periods.values().map(|p| p.end).max().ok_or_else(invalid)?;
+    let (version, mut ledger) = pricing::read(host).await?;
+    if version.is_some() {
+        ledger.current_preview(start)?;
+    } else {
+        ledger.preview(host).await;
+    }
+    // A single-account read keeps the host filter. Batched reads share the scan,
+    // but each account retains its own purchase dates, offset and quota history.
+    let filter = if periods.len() == 1 {
+        periods.keys().next().cloned()
+    } else {
+        None
+    };
+    let partial = trends::scan(host, start, end, None, filter, |r| {
+        let d = &r.data;
+        if let Some(p) = d.account_ref.as_ref().and_then(|id| periods.get_mut(id))
+            && (p.start..p.end).contains(&d.started_at_ms)
+        {
+            p.service
+                .add(d, r.request_counted, r.usage_counted, p.offset, &ledger);
+        }
     })
     .await?;
-    let h = history::range(host, &id, history::WEEK, start, end, true).await;
-    let mut periods = BTreeMap::<(i64, String), f64>::new();
-    for span in h.spans {
-        *periods.entry((span.reset, span.plan)).or_default() += span.delta;
+    if partial && periods.len() > 1 {
+        return Err(invalid());
     }
-    let cycles: Vec<_> = periods
-        .into_iter()
-        .map(|((reset, plan), points)| json!({"reset":reset,"plan":plan,"points":points}))
-        .collect();
-    let defaults = pricing::read(host).await?.1.defaults(&id);
-    Ok(
-        json!({"id":id,"version":version,"purchase":purchase,"defaults":defaults,"today":today,"offset":offset,
+    let mut rows = Vec::new();
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut inputs = periods.into_iter();
+    loop {
+        while tasks.len() < 4
+            && let Some((id, p)) = inputs.next()
+        {
+            let host = host.clone();
+            tasks.spawn(async move {
+                let h = history::range(&host, &id, history::WEEK, p.start, p.end, true).await;
+                (id, p, h)
+            });
+        }
+        let Some(result) = tasks.join_next().await else {
+            break;
+        };
+        let (
+            id,
+            Period {
+                version,
+                purchase,
+                offset,
+                start,
+                end,
+                service,
+            },
+            h,
+        ) = result.map_err(|_| invalid())?;
+        let today = day(now, offset);
+        let last = purchase.as_ref().and_then(|p| p.last).unwrap_or(today);
+        let first = purchase.as_ref().map_or(today - 44, |p| p.start);
+        let mut periods = BTreeMap::<(i64, String), f64>::new();
+        for span in h.spans {
+            *periods.entry((span.reset, span.plan)).or_default() += span.delta;
+        }
+        let cycles: Vec<_> = periods
+            .into_iter()
+            .map(|((reset, plan), points)| json!({"reset":reset,"plan":plan,"points":points}))
+            .collect();
+        let defaults = ledger.defaults(&id);
+        rows.push(json!({"id":id,"version":version,"purchase":purchase,"defaults":defaults,"today":today,"offset":offset,
         "start":start,"end":end,"truncated":last-first>=366,"partial":partial,"quotaPartial":h.read_incomplete,
         "first":service.first,"last":service.last,"active":service.active.len(),"requests":service.requests,
         "success":service.success,"input":service.input,"output":service.output,"tokens":service.tokens,
-        "usd":service.usd,"known":service.known,"usage":service.usage,"cycles":cycles,"finished":h.finished,
-        "gaps":h.gaps,"early":h.early,"rollbacks":h.rollbacks}),
-    )
+        "priced":service.priced,"reference":service.reference,"usd":service.usd,"known":service.known,"usage":service.usage,"cycles":cycles,"finished":h.finished,
+        "gaps":h.gaps,"early":h.early,"rollbacks":h.rollbacks}));
+    }
+    Ok(rows)
+}
+pub async fn handle(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFault> {
+    if let Ok(batch) = serde_json::from_slice::<Batch>(payload) {
+        if !(2..=16).contains(&batch.ids.len())
+            || !(-720..=840).contains(&batch.offset)
+            || batch.ids.iter().any(|id| id.is_empty() || id.len() > 160)
+        {
+            return Err(invalid());
+        }
+        let profiles = crate::economics::profiles(host, &batch.ids).await?;
+        if profiles.len() != batch.ids.len() || !profiles.values().all(pricing::paid) {
+            return Err(invalid());
+        }
+        return Ok(json!({"rows":read(host, batch.ids, batch.offset).await?}));
+    }
+    let req: Request = serde_json::from_slice(payload).map_err(|_| invalid())?;
+    let id = req.id;
+    if !(-720..=840).contains(&req.offset) || id.is_empty() || id.len() > 160 {
+        return Err(invalid());
+    }
+    let p = crate::profile(host, &id).await.ok_or_else(invalid)?;
+    if p["auth"] != "oauth" {
+        return Err(invalid());
+    }
+
+    if let Some(purchase) = req.purchase {
+        if !purchase.valid(accounts::now_ms()) {
+            return Err(invalid());
+        }
+        let put = StatePutRequest {
+            namespace: "lifespan".into(),
+            key: id,
+            expected_version: req.version,
+            value: json!(purchase),
+        };
+        let reply = host
+            .call(host::STATE_PUT, json!(put), vec![])
+            .await
+            .map_err(SessionError::into_plugin_fault)?;
+        let result: StatePutResult = serde_json::from_value(reply.result).map_err(|_| invalid())?;
+        // Reads of potentially large histories must never cause a purchase write to be replayed.
+        return Ok(json!({"saved":result.version}));
+    }
+    read(host, vec![id], req.offset)
+        .await?
+        .pop()
+        .ok_or_else(invalid)
 }
 #[cfg(test)]
 mod tests {

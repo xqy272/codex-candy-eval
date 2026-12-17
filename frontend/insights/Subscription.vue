@@ -22,12 +22,8 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ show: [ids: string[], title: string]; reset: []; settings: [] }>()
 const compact = useCompactTable()
-const page = ref(props.initial)
+const page = ref('成本与收支')
 const dimension = ref(props.initial === '共享影响' ? '业务 Key' : '账号')
-watch(page, (p) => {
-  if (p === '共享影响') dimension.value = '业务 Key'
-  else if (p === '使用成本') dimension.value = '账号'
-})
 const days = ref(1)
 const mode = ref('自动估算')
 const estimate = computed(() => mode.value !== '仅历史价')
@@ -44,10 +40,10 @@ const query = computed(() =>
     current: mode.value === '按现设置',
     clientKeyId: props.clientKey || null,
     days: days.value,
-    window: page.value === '资源效率' ? windowType.value : 'summary',
+    window: page.value === '额度效率' ? windowType.value : 'summary',
   }),
 )
-const reporting = computed(() => page.value !== '账号周期')
+const reporting = computed(() => page.value !== '账号交付')
 watch(
   [
     query,
@@ -77,8 +73,8 @@ watch(
         props.end,
         days.value,
         estimate.value,
-        page.value === '资源效率' ? windowType.value : 'summary',
-        reload.value > 0,
+        page.value === '额度效率' ? windowType.value : 'summary',
+        false,
         mode.value === '按现设置',
       )
       if (!Array.isArray(result.groups) || !Array.isArray(result.samples)) throw Error()
@@ -172,7 +168,7 @@ function summary() {
     pricedOnly: d.pricedOnly,
     sharedPercent: d.shared,
     profitCNY: d.profit,
-    ...(page.value === '资源效率' && !props.clientKey
+    ...(page.value === '额度效率' && !props.clientKey
       ? {
           window: r.window,
           coverage: r.coverage,
@@ -182,7 +178,7 @@ function summary() {
   }
 }
 defineExpose({ summary })
-const views = ['使用成本', '资源效率', '账号周期', '共享影响'].map((value) => ({
+const views = ['成本与收支', '额度效率', '账号交付'].map((value) => ({
   value,
   label: value,
 }))
@@ -203,7 +199,7 @@ const views = ['使用成本', '资源效率', '账号周期', '共享影响'].m
         />
         <ZSelect
           class="filter"
-          v-if="page === '资源效率'"
+          v-if="page === '额度效率'"
           aria-label="额度窗口"
           v-model="windowType"
           :options="[
@@ -222,7 +218,7 @@ const views = ['使用成本', '资源效率', '账号周期', '共享影响'].m
         />
       </div>
     </div>
-    <template v-if="page === '账号周期'">
+    <template v-if="page === '账号交付'">
       <div v-if="clientKey" class="line">
         <small>账号周期以整个账号为单位，需使用全部 Key。</small
         ><ZButton @click="emit('reset')">切换到全部账号</ZButton>
@@ -287,7 +283,7 @@ const views = ['使用成本', '资源效率', '账号周期', '共享影响'].m
               </p>
               <p v-if="estimate">
                 共享 Key 无法按 Token 计价时，用 CPR 已知美元金额乘补贴单价估算补贴。该金额不加入
-                API 等价值和资源效率。
+                API 等价值和额度效率。
               </p>
               <p v-if="data.all.fallback">
                 替代计价 {{ data.all.fallback }} 条，合计 {{ amount(data.all.substitute) }}。
@@ -339,12 +335,12 @@ const views = ['使用成本', '资源效率', '账号周期', '共享影响'].m
         />
         <template v-else>
           <Efficiency
-            v-if="page === '资源效率' && !clientKey && !partial"
+            v-if="page === '额度效率' && !clientKey && !partial"
             :report="report"
             @show="(ids, title) => emit('show', ids, title)"
           />
-          <template v-if="page === '使用成本' || page === '共享影响'">
-            <ZCard v-if="page === '使用成本'" title="个人使用成本">
+          <template v-if="page === '成本与收支'">
+            <ZCard title="个人使用成本">
               <template #actions
                 ><ZButton variant="link" @click="emit('settings')">成本设置</ZButton></template
               >
@@ -421,27 +417,14 @@ const views = ['使用成本', '资源效率', '账号周期', '共享影响'].m
                 </div>
               </div>
             </ZCard>
-            <ZCard v-else title="共享影响">
+            <ZCard v-if="!clientKey && data.shared !== null" title="共享影响">
+              <template #actions
+                ><ZButton variant="link" @click="dimension = '业务 Key'"
+                  >按 Key 查看</ZButton
+                ></template
+              >
               <div class="stack">
-                <div class="money-grid">
-                  <div>
-                    <span>自用等价值</span><strong>{{ amount(data.own) }}</strong>
-                  </div>
-                  <div>
-                    <span>共享等价值</span
-                    ><strong>{{
-                      report.version === null ? '—' : money(charged, data.all.priced)
-                    }}</strong>
-                  </div>
-                  <div>
-                    <span>共享占比</span><strong>{{ pct(data.shared) }}</strong>
-                  </div>
-                  <div>
-                    <span>共享补贴</span
-                    ><strong>{{ currency(data.revenueReady ? data.all.revenue : null) }}</strong>
-                  </div>
-                </div>
-                <div v-if="data.shared !== null">
+                <div>
                   <div
                     class="track split-track"
                     role="img"
@@ -450,11 +433,11 @@ const views = ['使用成本', '资源效率', '账号周期', '共享影响'].m
                     <i :style="{ width: 100 - data.shared + '%' }" />
                   </div>
                   <div class="line">
-                    <b>自用 {{ pct(100 - data.shared) }}</b
-                    ><span>共享 {{ pct(data.shared) }}</span>
+                    <b>自用 {{ amount(data.own) }} · {{ pct(100 - data.shared) }}</b
+                    ><span>共享 {{ amount(charged) }} · {{ pct(data.shared) }}</span>
                   </div>
                 </div>
-                <p v-if="!clientKey && data.cost !== null && data.own">
+                <p v-if="data.cost !== null && data.own && data.rate !== null">
                   假设自用量与采购不变，停止共享后自用倍率为
                   {{ factor(data.cost / data.own) }}，当前 {{ factor(data.rate) }}。
                 </p>

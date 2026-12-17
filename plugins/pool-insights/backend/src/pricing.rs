@@ -341,26 +341,32 @@ impl Ledger {
         end: i64,
     ) -> BTreeMap<String, (f64, i64)> {
         ids.iter()
-            .map(|id| {
-                let mut amount = 0.;
-                let mut covered = 0;
-                for (i, v) in self.versions.iter().enumerate() {
-                    let stop = self.versions.get(i + 1).map_or(end, |n| n.at.min(end));
-                    let length = stop - v.at.max(start);
-                    if length <= 0 || v.members.binary_search(id).is_err() {
-                        continue;
-                    }
-                    let c = &v.config;
-                    let p = c.overrides.get(id).unwrap_or(&c.purchase);
-                    amount += (p.price / f64::from(p.days) * (1. + c.risk / 100.)
-                        + c.fixed / 30. / v.members.len() as f64)
-                        * length as f64
-                        / DAY as f64;
-                    covered += length;
-                }
-                (id.clone(), (amount, covered))
-            })
+            .map(|id| (id.clone(), self.member_cost(id, start, end)))
             .collect()
+    }
+    pub fn member_cost(&self, id: &str, start: i64, end: i64) -> (f64, i64) {
+        let mut amount = 0.;
+        let mut covered = 0;
+        for (i, v) in self.versions.iter().enumerate() {
+            let stop = self.versions.get(i + 1).map_or(end, |n| n.at.min(end));
+            let length = stop - v.at.max(start);
+            if length <= 0 || v.members.binary_search_by(|m| m.as_str().cmp(id)).is_err() {
+                continue;
+            }
+            let c = &v.config;
+            let p = c.overrides.get(id).unwrap_or(&c.purchase);
+            amount += (p.price / f64::from(p.days) * (1. + c.risk / 100.)
+                + c.fixed / 30. / v.members.len() as f64)
+                * length as f64
+                / DAY as f64;
+            covered += length;
+        }
+        (amount, covered)
+    }
+    // Only the membership overlap contributes to the daily rate, including at price changes.
+    pub fn weekly_rate(&self, id: &str, start: i64, end: i64) -> Option<f64> {
+        let (amount, covered) = self.member_cost(id, start, end);
+        (covered > 0).then(|| amount * (7 * DAY) as f64 / covered as f64)
     }
 }
 #[derive(Clone)]
@@ -513,6 +519,13 @@ pub(crate) mod tests {
         assert!((old.revenue - 0.405).abs() < 1e-8 && (new.revenue - 0.7).abs() < 1e-8);
         assert_eq!(l.costs(&ids, 0, DAY)["a"], None);
         let cost = l.costs(&ids, DAY, 3 * DAY);
+        assert_eq!(l.weekly_rate("a", 0, DAY), None);
+        assert_eq!(
+            l.weekly_rate("a", 0, 2 * DAY),
+            l.weekly_rate("a", DAY, 2 * DAY)
+        );
+        assert!((l.weekly_rate("a", 0, 3 * DAY).unwrap() - 3.8 * 7.).abs() < 1e-8);
+        assert!(l.weekly_rate("a", 2 * DAY, 3 * DAY) > l.weekly_rate("a", DAY, 2 * DAY));
         assert!((cost["a"].unwrap() - 7.6).abs() < 1e-8);
         assert!((cost["b"].unwrap() - 7.6).abs() < 1e-8);
         assert_eq!(l.costs(&ids[..1], DAY, 3 * DAY)["a"], cost["a"]);

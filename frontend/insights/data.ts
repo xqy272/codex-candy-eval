@@ -74,6 +74,7 @@ export async function post<T>(path: string, data: unknown): Promise<T> {
 }
 export function usePool() {
   const rows = shallowRef<Row[]>([]),
+    instance = ref(''),
     keys = ref<Snapshot['keys']>([]),
     key = ref(''),
     end = ref(0),
@@ -134,6 +135,7 @@ export function usePool() {
         }
         const page: Snapshot = await post<Snapshot>('snapshot', { clientKeyId, after, end: at })
         if (id !== revision) return
+        instance.value = page.instance
         at = page.end
         keys.value = page.keys
         if (!after) bindings.value = page.bindings ?? null
@@ -273,6 +275,7 @@ export function usePool() {
   })
   return {
     rows,
+    instance,
     keys,
     key,
     end,

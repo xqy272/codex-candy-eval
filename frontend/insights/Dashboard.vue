@@ -13,7 +13,7 @@ const props = defineProps<{
   error: string
   partial: boolean
 }>()
-const emit = defineEmits<{ open: [target: '趋势' | '使用成本' | '共享影响' | '设置'] }>()
+const emit = defineEmits<{ open: [target: '趋势' | '成本与收支' | '共享影响' | '设置'] }>()
 const result = shallowRef<Report>()
 const issue = ref('')
 const ids = computed(() => JSON.stringify(props.accounts.map((a) => a.row.id).sort()))
@@ -141,12 +141,12 @@ const incomplete = computed(
             @click="emit('open', '设置')"
             >设置采购价<ArrowUpRight :size="14"
           /></ZButton>
-          <ZButton v-else variant="link" @click="emit('open', '使用成本')"
+          <ZButton v-else variant="link" @click="emit('open', '成本与收支')"
             >{{
               !clientKey && totals.cost === null && totals.knownCost !== null
                 ? '已知成本 ' + amount(totals.knownCost, '¥')
                 : totals.rate === null
-                  ? '查看使用成本'
+                  ? '查看成本与收支'
                   : '自用倍率 ' + factor(totals.rate)
             }}<ArrowUpRight :size="14"
           /></ZButton></div

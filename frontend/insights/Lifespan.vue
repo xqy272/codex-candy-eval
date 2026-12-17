@@ -5,7 +5,7 @@ import { num, planName } from './metrics'
 import { amount } from './economics'
 import { type LifeReport, type Purchase, lifeStats, ordinal, dateText } from './lifespan'
 import { post } from './data'
-import { clearReports } from './reports'
+import { updateDelivery } from './reports'
 import Paged from './Paged.vue'
 import { useCompactTable } from './layout'
 const props = defineProps<{ initial: LifeReport }>()
@@ -31,6 +31,7 @@ watch(reload, async () => {
   try {
     const r = await post<LifeReport>('lifespan', { id: id.value, offset })
     if (r.id !== id.value || !Array.isArray(r.cycles)) throw Error()
+    updateDelivery(r.id, offset, r)
     report.value = r
     emit('updated', r)
   } catch {
@@ -92,7 +93,7 @@ async function save() {
         last: to.value ? ordinal(to.value) : null,
       },
     })
-    clearReports()
+    updateDelivery(account, offset)
     if (!result.saved) throw Error()
     if (id.value !== account) return
     editing.value = false
@@ -258,7 +259,11 @@ const zone = computed(() => {
           </div>
           <div>
             <small>CPR 记录金额</small><strong>{{ report.known ? amount(report.usd) : '—' }}</strong
-            ><small>美元记录 {{ report.known }} / {{ report.usage }} 条</small>
+            ><small>美元记录 {{ report.known }} / {{ report.usage }} 条</small
+            ><small
+              >现价 API 等价值 {{ report.priced ? amount(report.reference ?? null) : '—' }} ·
+              {{ report.priced ?? 0 }} / {{ report.usage }} 条</small
+            >
           </div>
         </div>
         <div class="line">

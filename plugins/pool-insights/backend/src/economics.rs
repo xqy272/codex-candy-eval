@@ -101,6 +101,16 @@ pub struct Completion {
     pub at: i64,
     pub model: String,
     pub quote: Option<Quote>,
+    pub tokens: [u64; 3],
+}
+#[derive(Default, Serialize)]
+struct ModelUsage {
+    count: usize,
+    input: u128,
+    cached: u128,
+    output: u128,
+    reference: f64,
+    base: f64,
 }
 #[derive(Default, Serialize)]
 struct Sample {
@@ -110,6 +120,11 @@ struct Sample {
     records: usize,
     intervals: usize,
     duration: i64,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    parts: BTreeMap<String, ModelUsage>,
+    cost: f64,
+    #[serde(rename = "costGap")]
+    cost_gap: bool,
 }
 type Series = BTreeMap<(String, String, Option<String>, i64), Sample>;
 #[derive(Default, Serialize)]
@@ -140,7 +155,7 @@ fn observation_blocks(spans: Vec<Span>, start: i64) -> Vec<Span> {
     blocks
 }
 fn align(
-    id: &str,
+    (id, ledger): (&str, &Ledger),
     plan: &str,
     spans: Vec<Span>,
     facts: Vec<Completion>,
@@ -153,6 +168,7 @@ fn align(
             .iter()
             .all(|r| r.model == matched[0].model)
             .then(|| matched[0].model.clone());
+        let mixed = model.is_none();
         let day = (span.end - start) / DAY;
         let s = out
             .entry((id.to_owned(), plan.to_owned(), model, day))
@@ -161,7 +177,24 @@ fn align(
         s.records += matched.len();
         s.duration += span.end - span.start;
         s.intervals += 1;
-        for q in matched.iter().filter_map(|r| r.quote.as_ref()) {
+        if span.delta > 0. {
+            if let Some(rate) = ledger.weekly_rate(id, span.start, span.end) {
+                s.cost += rate * span.delta / 100.;
+            } else {
+                s.cost_gap = true;
+            }
+        }
+        for r in matched {
+            let Some(q) = &r.quote else { continue };
+            if mixed {
+                let part = s.parts.entry(r.model.clone()).or_default();
+                part.count += 1;
+                part.input += u128::from(r.tokens[0]);
+                part.cached += u128::from(r.tokens[1]);
+                part.output += u128::from(r.tokens[2]);
+                part.reference += q.reference;
+                part.base += q.base;
+            }
             s.reference += q.reference;
             s.base += q.base;
         }
@@ -281,7 +314,16 @@ impl Scan {
             self.completions
                 .entry(id.clone())
                 .or_default()
-                .push(Completion { at, model, quote });
+                .push(Completion {
+                    at,
+                    model,
+                    quote,
+                    tokens: [
+                        d.tokens.input_tokens.unwrap_or_default().0,
+                        d.tokens.cached_input_tokens.unwrap_or_default().0,
+                        d.tokens.output_tokens.unwrap_or_default().0,
+                    ],
+                });
         } else {
             self.coverage.unmatched += 1;
         }
@@ -507,7 +549,7 @@ pub async fn report(
                     scan.coverage.unmatched += facts.len();
                 } else {
                     align(
-                        &id,
+                        (&id, &ledger),
                         &plans[&id],
                         h.spans,
                         facts,
@@ -598,6 +640,7 @@ mod tests {
         Completion {
             at,
             model: model.into(),
+            tokens: [10, 7, 3],
             quote: (!model.is_empty()).then_some(Quote {
                 reference: 3.,
                 base: 2.,
@@ -612,7 +655,7 @@ mod tests {
         let mut out = Series::new();
         let mut coverage = Coverage::default();
         align(
-            "a",
+            ("a", &Ledger::default()),
             "plus",
             vec![span(10, 20, 0.), span(20, 30, 3.), span(30, 600_000, 2.)],
             vec![
@@ -630,6 +673,14 @@ mod tests {
         assert_eq!((x.points, x.records, x.reference, x.base), (3., 2, 6., 4.));
         let mixed = &out[&("a".into(), "plus".into(), None, 0)];
         assert_eq!((mixed.points, mixed.records), (2., 2));
+        assert!(x.parts.is_empty());
+        assert_eq!(mixed.parts["x"].count, 1);
+        assert_eq!(mixed.parts["y"].cached, 7);
+        assert_eq!(
+            mixed.parts.values().map(|p| p.reference).sum::<f64>(),
+            mixed.reference
+        );
+        assert!(mixed.cost_gap);
         assert_eq!(coverage.unmatched, 1);
     }
     #[test]
@@ -637,7 +688,7 @@ mod tests {
         let mut out = Series::new();
         let mut c = Coverage::default();
         align(
-            "a",
+            ("a", &Ledger::default()),
             "plus",
             vec![span(0, 10, 0.), span(10, 20, 1.)],
             vec![fact(5, "x"), fact(20, "y")],
@@ -654,7 +705,7 @@ mod tests {
         let mut out = Series::new();
         let mut c = Coverage::default();
         align(
-            "a",
+            ("a", &Ledger::default()),
             "plus",
             vec![span(5, 10, 1.), span(10, 20, 3.), span(30, 40, 1.)],
             vec![fact(6, "x"), fact(11, "x"), fact(20, ""), fact(21, "y")],

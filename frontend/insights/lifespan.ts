@@ -31,6 +31,8 @@ export type LifeReport = {
   tokens: number
   known: number
   usd: number
+  priced?: number
+  reference?: number
   usage: number
   finished?: [string, number][]
   cycles: { reset: number; plan: string; points: number }[]

@@ -165,12 +165,12 @@ try {
       await page.waitForTimeout(350)
       await navigation.evaluate((e) => e.scrollIntoView({ block: 'center' }))
       await shot('economics')
-      await view('共享影响')
+      await view('成本与收支')
       await frame.locator('.split-track').waitFor()
       await shot('sharing')
       await view('业务 Key')
       await frame.getByText(/按同一账号去加价/).waitFor()
-      await view('资源效率')
+      await view('额度效率')
       await choose('核算时段', '近 7 天')
       await frame.locator('.eff-day').first().waitFor()
       await frame.getByText('$39.85', { exact: true }).first().waitFor()
@@ -181,7 +181,7 @@ try {
       await frame.getByText('$39.85', { exact: true }).first().waitFor()
       await page.waitForTimeout(350)
       await shot('efficiency')
-      await view('账号周期')
+      await view('账号交付')
       await frame.getByText('已登记 1 个', { exact: true }).waitFor()
       await frame.getByText('自动观测 2 个', { exact: true }).waitFor()
       await page.waitForTimeout(350)
@@ -228,11 +228,11 @@ try {
       await frame.locator('.money-grid').getByText('¥0.76', { exact: true }).waitFor()
       await view('自动估算')
       await frame.locator('.money-grid').getByText('¥0.60', { exact: true }).waitFor()
-      for (const name of ['设置', '订阅', '资源效率']) {
+      for (const name of ['设置', '订阅', '额度效率']) {
         await page.setViewportSize({ width: 320, height: 880 })
         await view(name)
         if (name === '订阅') await frame.getByText('个人使用成本', { exact: true }).waitFor()
-        if (name === '资源效率') await frame.locator('.money-grid').first().waitFor()
+        if (name === '额度效率') await frame.locator('.money-grid').first().waitFor()
         assert(await frame.locator('html').evaluate((e) => e.scrollWidth <= innerWidth + 1))
       }
     }

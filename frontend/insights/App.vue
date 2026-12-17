@@ -57,6 +57,7 @@ const {
   rows,
   key,
   keys,
+  instance,
   end,
   status,
   error,
@@ -88,7 +89,7 @@ const scenarios = [
 const accountPage = ref('账号列表'),
   settingsPage = ref('成本设置'),
   pricingMounted = ref(false)
-const subscriptionStart = ref('使用成本'),
+const subscriptionStart = ref('成本与收支'),
   analysisStart = ref('缓存分布')
 const includeIdle = ref('含闲置推算'),
   autoSummary = ref('显示概况')
@@ -112,13 +113,14 @@ const tab = ref('总览'),
 watch(tab, (v, last) => {
   if (v === '设置') pricingMounted.value = true
   if (last === '分析') analysisStart.value = '缓存分布'
-  if (last === '订阅') subscriptionStart.value = '使用成本'
+  if (last === '订阅') subscriptionStart.value = '成本与收支'
   if (last === '账号') accountPage.value = '账号列表'
 })
 let checkedDay = -1
+watch([key, instance, error], () => clearReports())
 watch([end, status, key], () => {
   if (status.value) {
-    clearReports()
+    clearReports(true)
     return
   }
   const day = Math.floor(end.value / 86400000)
@@ -128,6 +130,10 @@ watch([end, status, key], () => {
   }
 })
 const cacheCleared = ref(false)
+function reloadSnapshot() {
+  clearReports()
+  void load()
+}
 function dropCache() {
   clearReports()
   cacheCleared.value = true
@@ -522,7 +528,7 @@ const compact = useCompactTable()
             >
             <ZButton
               type="primary"
-              @click="load()"
+              @click="reloadSnapshot"
               title="仅读取 CPR 已有观测"
               :loading="!!status && !busy"
               :disabled="busy"
@@ -881,7 +887,7 @@ const compact = useCompactTable()
       :keys="keys"
       :scoped="!!key"
       :disabled="!!status || busy || !!error"
-      @saved="clearReports"
+      @saved="clearReports()"
       @reset="apply({ name: '', key: '', plan: '*', group: '', activity: 'all', ids: [] })"
     />
     <ZCard v-if="tab === '设置' && settingsPage === '统计偏好'" title="本次浏览偏好">
@@ -908,7 +914,7 @@ const compact = useCompactTable()
     <template v-if="tab === '设置' && settingsPage === '数据管理'">
       <ZCard
         title="报表缓存"
-        description="仅在本页复用最近 32 份报表。重新读取将更新快照并清除缓存，重新计算仅重算当前报表。"
+        description="本页复用最近 32 份报表。账号交付单独保留最多 1,000 个账号，10 分钟后后台更新。重新读取将更新快照并清除缓存，重新计算仅重算当前报表。"
       >
         <template #actions
           ><ZButton :disabled="busy || !!status || !!activeReports" @click="dropCache">{{

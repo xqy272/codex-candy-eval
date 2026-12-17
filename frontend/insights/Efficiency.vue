@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ModelDistribution from './ModelDistribution.vue'
 import InfoDialog from './InfoDialog.vue'
 import { computed, ref, watch } from 'vue'
 import { ZCard, ZButton, ZEmpty, ZInputNumber, ZTag, ZTable } from '@codex-proxy/ui'
@@ -23,14 +24,15 @@ const percent = (n: number | null) => (n === null ? '—' : (n > 0 ? '+' : '') +
 </script>
 <template>
   <ZCard
-    title="资源效率"
+    title="额度效率"
     :description="weekly ? '按每 100 个周额度百分点折算' : '按每 100 个 5H 额度百分点折算'"
   >
     <template #actions>
       <div class="controls">
         <InfoDialog title="折算说明">
           <p>
-            同一账号在 10 分钟内的连续观测合并后再按模型归类。同套餐、同窗口内累计至少 5
+            同一账号的相邻观测按结束时间落入的 10
+            分钟时间段合并，再按记录中的模型归类。同套餐、同窗口内累计至少 5
             个百分点后才折算。已计价的零增量区间一并累计，混合模型单列。外部使用和整数读数会影响估算。
           </p>
           <p v-if="report.days === 1">
@@ -42,7 +44,7 @@ const percent = (n: number | null) => (n === null ? '—' : (n > 0 ? '+' : '') +
           </p>
           <p v-if="weekly">
             每 $1
-            成本按参与账号的期间日均成本折算一周，结合消耗百分点和假设利用率计算。修改假设不改变期间收支。
+            成本按各观测段内的参与时长和生效价格折算周成本，再按消耗百分点加权，除以匹配金额及假设利用率。修改假设不改变期间收支。
           </p> </InfoDialog
         ><template v-if="weekly"
           >假设利用率
@@ -100,6 +102,7 @@ const percent = (n: number | null) => (n === null ? '—' : (n > 0 ? '+' : '') +
               >{{ planName(row.plan) }} · {{ row.stats.records }} 条 ·
               {{ row.stats.intervals }} 段</small
             >
+            <small v-if="row.model === null">点选查看模型组成</small>
             <template v-if="compact"
               ><small
                 >{{ num(row.stats.points) }} 个百分点 · 折算 {{ amount(row.ref) }} · 去加价
@@ -133,6 +136,12 @@ const percent = (n: number | null) => (n === null ? '—' : (n > 0 ? '+' : '') +
       ></template
     >
     <div class="stack">
+      <ModelDistribution
+        v-if="current.model === null"
+        :key="current.plan"
+        :report="report"
+        :mixed-plan="current.plan"
+      />
       <div class="money-grid">
         <div>
           <small>匹配用量</small><strong>{{ amount(current.stats.reference) }}</strong
@@ -153,6 +162,20 @@ const percent = (n: number | null) => (n === null ? '—' : (n > 0 ? '+' : '') +
           ><ZTag v-if="current.ref === null" type="warning" size="small">累计不足 5 个百分点</ZTag>
         </div>
       </div>
+      <div class="estimate-note" v-if="current.ref !== null">
+        <span
+          >{{ amount(current.stats.reference, '$', 4) }} × {{ num(100 / current.stats.points) }} ≈
+          <b>{{ amount(current.ref) }}</b> / 满窗</span
+        >
+        <span v-if="weekly && current.unit !== null">
+          折算成本 {{ amount(current.consumed, '¥', 4) }} ÷ 匹配金额 ÷ {{ utilization }}% ≈
+          <b>{{ amount(current.unit, '¥', 4) }}</b> / $1
+        </span>
+        <span v-else-if="weekly && current.consumed === null">成本覆盖不全，暂不折算单位成本</span>
+        <span v-if="current.stats.points < 10" class="warn"
+          >样本较少，单个读数变化 1 点就会影响超过 10% 的累计百分点。</span
+        >
+      </div>
       <template v-if="report.days === 7">
         <div v-for="d in current.daily" :key="d.day" class="eff-day">
           <span>{{ time(report.start + d.day * 24 * hour) }} 起</span>
@@ -167,6 +190,9 @@ const percent = (n: number | null) => (n === null ? '—' : (n > 0 ? '+' : '') +
         </div>
       </template>
     </div>
+  </ZCard>
+  <ZCard title="模型使用分布" description="全部用量，含混合和未匹配记录">
+    <ModelDistribution :report="report" />
   </ZCard>
   <small
     >未匹配请求 {{ report.coverage.unmatched }} 条 · 缺价区间涉及 {{ report.coverage.unpriced }} 条

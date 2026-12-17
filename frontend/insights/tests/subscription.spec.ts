@@ -1,6 +1,13 @@
 import { lifeStats, type LifeReport } from '../lifespan'
 import { test, expect, type Page } from '@playwright/test'
-import { personal, economics, efficiency, type Report, type Amounts } from '../economics'
+import {
+  personal,
+  economics,
+  efficiency,
+  distribution,
+  type Report,
+  type Amounts,
+} from '../economics'
 const t = Date.now()
 const stats: Amounts = {
   count: 10,
@@ -172,8 +179,11 @@ async function mount(page: Page, fixture = report) {
                 return respond({ saved: 1 })
               }
               const today = Math.floor((t + body.offset * 60000) / 86400000)
-              return respond({
-                id: body.id,
+              if (body.ids && (window as any).failBatch) return respond({}, 409)
+              const row = (id: string) => ({
+                id,
+                priced: 452,
+                reference: 520,
                 offset: body.offset,
                 today,
                 version: period ? 1 : null,
@@ -204,6 +214,7 @@ async function mount(page: Page, fixture = report) {
                 gaps: 1,
                 rollbacks: 0,
               })
+              return respond(body.ids ? { rows: body.ids.map(row) } : row(body.id))
             }
             case 'api/trends': {
               const lines: any = {}
@@ -311,7 +322,7 @@ test('按账号、Key 与模型切换，改时段后只展示最新核算', asyn
   await expect(page.locator('table')).toContainText('¥11.20')
   await page.getByRole('radio', { name: '模型', exact: true }).click()
   await expect(page.locator('table')).toContainText('astra')
-  await page.getByRole('radio', { name: '资源效率' }).click()
+  await page.getByRole('radio', { name: '额度效率' }).click()
   await expect(page.locator('table')).toContainText('混合模型')
   await expect(page.locator('table')).toContainText('-20%')
   await expect(page.locator('.eff-day')).toHaveCount(7)
@@ -378,8 +389,8 @@ test('订阅三个视图明暗窄屏不溢出', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 860 })
   await mount(page)
   for (const [name, wait] of [
-    ['使用成本', '个人使用成本'],
-    ['资源效率', '查看 1 个账号'],
+    ['成本与收支', '个人使用成本'],
+    ['额度效率', '查看 1 个账号'],
     ['设置', '保存并冻结价格'],
   ]) {
     await page.getByRole('radio', { name, exact: true }).click()
@@ -443,7 +454,7 @@ test('成本卡顶部能直接保存，价格目录读取失败仍可保存采�
 })
 test('账号周期编辑、实际消耗和窄屏', async ({ page }) => {
   await mount(page)
-  await page.getByRole('radio', { name: '账号周期' }).click()
+  await page.getByRole('radio', { name: '账号交付' }).click()
   await expect(page.getByText('Plus · 2.5 份')).toBeVisible()
   await expect(page.getByText('36', { exact: true })).toBeVisible()
   await expect(page.getByText('自动观测 2 个')).toBeVisible()
@@ -459,7 +470,7 @@ test('账号周期编辑、实际消耗和窄屏', async ({ page }) => {
     await page.evaluate(
       () => (window as any).calls.filter(([path]: any) => path === 'api/lifespan').length,
     ),
-  ).toBe(2)
+  ).toBe(1)
   await page.getByRole('button', { name: 'West', exact: true }).click()
   await expect(page.getByRole('dialog')).toContainText('1.25 份')
   await page.getByText('登记周期', { exact: true }).click()
@@ -711,4 +722,84 @@ test('不完整成本显示已知小计和缺口账号，不虚算净额', async
   await page.getByText('检查成本缺口').click()
   await expect(page.locator('details[open]')).toContainText('West · 已覆盖 1 小时')
   await page.screenshot({ path: '../.runtime/cost24.png', fullPage: true })
+})
+
+test('一天参与成本在 24 小时和七天视图保持一致，观测时段价格优先', () => {
+  const sample = {
+    ...report.samples[3],
+    stats: { ...report.samples[3].stats, points: 5, reference: 12.7675 },
+  }
+  const r: Report = {
+    ...report,
+    costs: { b: 2 },
+    participation: { b: [2, 86400000] },
+    samples: [sample],
+  }
+  for (const days of [1, 7]) expect(efficiency({ ...r, days }, 85)[0].unit).toBeCloseTo(0.064502, 6)
+  expect(efficiency({ ...r, participation: { b: [2, 0] } }, 85)[0].unit).toBeNull()
+  sample.stats.cost = 1.4
+  expect(efficiency(r, 85)[0].unit).toBeCloseTo(0.129004, 6)
+  sample.stats.costGap = true
+  expect(efficiency(r, 85)[0].unit).toBeNull()
+})
+test('混合区间组成与已计价金额对齐，未匹配记录仅计入全部分布', async ({ page }) => {
+  const r = structuredClone(report)
+  r.groups[0].stats.count = r.groups[0].stats.priced = 150
+  r.groups[1].stats.count = r.groups[1].stats.priced = 40
+  r.samples[3].stats = {
+    ...r.samples[3].stats,
+    parts: {
+      astra: { count: 10, input: 30000, cached: 25000, output: 8000, reference: 8, base: 6 },
+      sol: { count: 5, input: 6000, cached: 3000, output: 900, reference: 2, base: 1 },
+    },
+  }
+  expect(distribution(r, 'plus').map((m) => m.share)).toEqual([80, 20])
+  expect(distribution(r)[0].coverage).toBeCloseTo((100 * 130) / 150)
+  expect(distribution(r, 'pro')).toEqual([])
+  r.costs = { a: 2, b: 1 }
+  r.participation = { a: [2, 86400000], b: [1, 86400000] }
+  r.samples[3].stats.cost = 0.42
+  await mount(page, r)
+  await page.getByRole('radio', { name: '额度效率' }).click()
+  await page.getByRole('button', { name: '混合模型' }).click()
+  const details = page.locator('.distribution').first()
+  await expect(details).toContainText('10 条 · 66.7%')
+  await expect(details).toContainText('$8.00 · 80%')
+  await expect(page.locator('.distribution').last()).toContainText('86.7%')
+  await expect(page.locator('.estimate-note')).toContainText('样本较少')
+  await page.screenshot({ path: '../.runtime/mixed25.png', fullPage: true })
+  await page.setViewportSize({ width: 320, height: 850 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.reload()
+  await page.getByRole('radio', { name: '订阅', exact: true }).click()
+  await page.getByRole('radio', { name: '额度效率' }).click()
+  await page.getByRole('button', { name: '混合模型' }).click()
+  await expect(details).toContainText('$8.00')
+  await page.screenshot({ path: '../.runtime/mobile25.png', fullPage: true })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
+test('交付按批获取，切换和自动快照复用，重算强制更新，批量失败退回逐号', async ({ page }) => {
+  await page.clock.install()
+  await mount(page)
+  const delivery = page.getByRole('radio', { name: '账号交付' })
+  const calls = () =>
+    page.evaluate(() => (window as any).calls.filter(([p]: any) => p === 'api/lifespan').length)
+  await delivery.click()
+  await expect(page.getByText('$1,040.00')).toBeVisible()
+  await page.getByRole('radio', { name: '成本与收支' }).click()
+  await expect(page.locator('.split-track')).toBeVisible()
+  await page.screenshot({ path: '../.runtime/finance25.png', fullPage: true })
+  await delivery.click()
+  await page.clock.fastForward(185000)
+  await expect(page.getByText('自动观测 2 个')).toBeVisible()
+  expect(await calls()).toBe(1)
+  await page.clock.fastForward(610000)
+  await expect.poll(calls).toBe(2)
+  await page.evaluate(() => {
+    ;(window as any).failBatch = true
+  })
+  await page.getByRole('button', { name: '重新计算', exact: true }).click()
+  await expect.poll(calls).toBe(5)
+  await expect(page.getByText('自动观测 2 个')).toBeVisible()
+  await page.screenshot({ path: '../.runtime/delivery25.png', fullPage: true })
 })
