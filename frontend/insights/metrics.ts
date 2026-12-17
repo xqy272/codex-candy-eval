@@ -320,6 +320,9 @@ export function observedRate(a: Account) {
   return duration >= hour ? (h.increases.reduce((n, d) => n + d[1], 0) * hour) / duration : null
 }
 
+function windowRatio(limit?: import('./limits').Limit) {
+  return limit?.week.full && limit.short.full ? limit.week.full / limit.short.full : null
+}
 // Both rates stay in their own units. Simulate the same workload fraction on each account.
 export function forecast(
   rows: Account[],
@@ -328,6 +331,7 @@ export function forecast(
   mode: string,
   custom: number,
   requests?: Record<string, { hours: number[] }>,
+  estimates?: import('./limits').Limits,
 ) {
   const enabled = rows.filter((a) => a.row.enabled)
   const eligible = summarize(enabled, 'week', end)
@@ -400,6 +404,7 @@ export function forecast(
     .map((a) => ({
       week: a.week.limited ? 0 : a.week.left! / 100,
       short: a.short.limited ? 0 : (a.short.left ?? 0) / 100,
+      ratio: windowRatio(estimates?.get(a.row.id)) ?? ratio,
       wr: a.week.reset!,
       sr: a.short.reset!,
       id: a.row.id,
@@ -461,14 +466,14 @@ export function forecast(
     for (const a of pool) {
       const take = Math.max(
         0,
-        Math.min(demand, a.week, dual && prev < end + 5 * hour ? a.short / ratio : Infinity),
+        Math.min(demand, a.week, dual && prev < end + 5 * hour ? a.short / a.ratio : Infinity),
       )
       a.week -= take
-      if (dual && prev < end + 5 * hour) a.short -= take * ratio
+      if (dual && prev < end + 5 * hour) a.short = Math.max(0, a.short - take * a.ratio)
       demand -= take
       if (take > 0 || (!due && a.week)) ids.push(a.id)
       before += a.week
-      beforeShort += a.short
+      beforeShort += dual ? Math.min(a.short, a.week * a.ratio) : a.short
       const wr = a.wr <= t,
         sr = dual && a.sr <= t && t <= end + 5 * hour
       if (wr) resets.push(a.id)
@@ -482,7 +487,7 @@ export function forecast(
         a.sr = Infinity
       }
       left += a.week
-      available += a.short
+      available += dual ? Math.min(a.short, a.week * a.ratio) : a.short
     }
     const gapAt = demand > 1e-8 ? prev + (t - prev) * (1 - demand / due) : null
     gap += demand

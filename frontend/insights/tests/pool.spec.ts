@@ -1,3 +1,4 @@
+import { limits, effectiveTotals } from '../limits'
 import { reconcile, deferredCheck, needsCheck } from '../refresh'
 import { test, expect, type Page } from '@playwright/test'
 import { series, profiles } from '../portfolio'
@@ -182,6 +183,10 @@ async function mount(page: Page, n = 9, large = false, realistic = false) {
           rows[i] = a
         }
       }
+      if (realistic && n === 6) {
+        rows[2].quota!.windows[0].used_percent = 97
+        rows[2].quota!.windows[1].used_percent = 0
+      }
       let views: any = { items: [], version: null }
       const calls: any[] = []
       ;(window as any).calls = calls
@@ -196,6 +201,25 @@ async function mount(page: Page, n = 9, large = false, realistic = false) {
           if (input.path === 'api/views') {
             if (body.items) views = { items: body.items, version: 1 }
             return response(views)
+          }
+          if (input.path === 'api/economics' && body.window === 'capacity') {
+            const balances: any = {},
+              plans: any = {}
+            for (const row of rows) {
+              plans[row.id] = 'plus'
+              const sample = (i: number, value: number) => {
+                const w = row.quota?.windows[i]
+                return {
+                  reset: w?.reset_at_ms,
+                  used: ((w?.used_percent ?? 0) * value) / 100,
+                  missing: 0,
+                  points: 100,
+                  value,
+                }
+              }
+              balances[row.id] = { week: sample(0, 300), short: sample(1, 50) }
+            }
+            return response({ balances, plans, partial: false, unmatched: 0 })
           }
           if (input.path === 'api/usage') {
             const total = {
@@ -988,4 +1012,49 @@ test('5H 余量区分实测与推算，跨重置后不延用', () => {
   expect(s.shares).toBeCloseTo(0.81)
   expect(s.referenceShares).toBeCloseTo(4.34)
   expect(s.estimatedShares).toBeCloseTo(5.15)
+})
+
+test('周窗余 3% 时满 5H 仅可用 9 美元，账面值和有效份数分开', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 930 })
+  await mount(page, 6, false, true)
+  await expect(page.locator('.limit-summary').first()).toContainText('有效 5H 余量')
+  await page.getByRole('radio', { name: '账号', exact: true }).click()
+  const row = page.locator('.profiles tbody tr').filter({ hasText: 'workspace-03' })
+  await expect(row.locator('.limit-amount')).toContainText('$9.00')
+  await expect(row.locator('.restricted')).toHaveCount(1)
+  await expect(row).toContainText('周窗限制')
+  await expect(row).toContainText('$291.00')
+  await page.screenshot({ path: '../.runtime/accounts24.png', fullPage: true })
+  await page.setViewportSize({ width: 320, height: 860 })
+  await expect(row).toContainText('预计可用 $9.00')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await page.screenshot({ path: '../.runtime/mobile24.png', fullPage: true })
+  await page.setViewportSize({ width: 1080, height: 920 })
+  expect(await page.locator('.profiles table').evaluate(el => el.getBoundingClientRect().right <= innerWidth)).toBe(true)
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.setViewportSize({ width: 1280, height: 960 })
+  await page.reload()
+  await page.getByRole('radio', { name: '账号', exact: true }).click()
+  await expect(row.locator('.limit-amount')).toContainText('$9.00')
+  await page.screenshot({ path: '../.runtime/dark24.png', fullPage: true })
+})
+
+test('同套餐回退、窗口错位、缺测及周窗限制', () => {
+  const row = structuredClone(fixture[0])
+  row.quota!.windows[0].used_percent = 97
+  row.quota!.windows[1].used_percent = 0
+  const a = inspect(row, t)
+  const sample = { points: 10, value: 5, missing: 0, used: 1, reset: t + 1 }
+  const data = {
+    plans: { A: 'plus', B: 'plus' },
+    balances: { B: { short: sample, week: { ...sample, value: 30 } } },
+    partial: false,
+    unmatched: 0,
+  }
+  const result = limits([a], data)
+  expect(result.get('A')?.short.source).toContain('同套餐')
+  expect(effectiveTotals([a], result).shares.value).toBeCloseTo(0.18)
+  expect(limits([a], { ...data, plans: { A: 'plus', B: 'pro' } }).get('A')?.available).toBeNull()
+  expect(limits([a], { ...data, partial: true }).size).toBe(0)
+  expect(limits([a], { ...data, balances: { A: data.balances.B } }).get('A')?.week.used).toBeNull()
 })

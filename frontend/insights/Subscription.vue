@@ -164,6 +164,7 @@ function summary() {
     apiUSD: d.all.priced ? d.all.reference : null,
     normalizedUSD: d.all.priced ? d.all.base : null,
     costCNY: d.cost,
+    knownCostCNY: d.knownCost,
     revenueCNY: d.revenueReady && !props.partial ? d.all.revenue : null,
     netCNY: d.net,
     ownUSD: d.own,
@@ -296,7 +297,7 @@ const views = ['使用成本', '资源效率', '账号周期', '共享影响'].m
                 ><b>{{ num(n) }} 条</b>
               </div>
               <p v-if="!clientKey && data.cost === null">
-                期间成本需价格和成员覆盖完整时段。新增订阅账号后请重新保存价格。
+                按各版价格生效期间的名单累计成本。账号没有登记、名单外有请求或价格缺失时，只展示已知部分。成员变更后请重新保存价格。
               </p>
               <p>
                 长输入 {{ num(data.all.long) }} 条 · 去加价
@@ -348,18 +349,44 @@ const views = ['使用成本', '资源效率', '账号周期', '共享影响'].m
                 ><ZButton variant="link" @click="emit('settings')">成本设置</ZButton></template
               >
               <div class="stack">
+                <details
+                  v-if="
+                    !clientKey &&
+                    !partial &&
+                    !report.partial &&
+                    !report.missingProfiles &&
+                    report.version !== null &&
+                    data.cost === null
+                  "
+                >
+                  <summary>检查成本缺口</summary>
+                  <p>
+                    成本按每版保存的账号名单分段累计。请核对以下账号的加入时间和采购价，名单变更后重新保存成本设置。覆盖不全时暂不计算净支出。
+                  </p>
+                  <div v-for="a in data.accounts.filter((a) => a.cost === null)" :key="a.id">
+                    {{ accounts.find((item) => item.row.id === a.id)?.row.name || a.id }} · 已覆盖
+                    {{ num((report.participation?.[a.id]?.[1] ?? 0) / 3600000) }} 小时
+                  </div>
+                </details>
                 <div class="money-grid finance-grid">
                   <div v-if="!clientKey">
                     <span>个人净支出</span><strong>{{ currency(data.net) }}</strong
                     ><small>自用倍率 {{ factor(data.rate) }}</small>
                   </div>
                   <div v-if="!clientKey">
-                    <span>期间成本</span><strong>{{ currency(data.cost) }}</strong
+                    <span>{{
+                      data.cost === null && data.knownCost !== null ? '已知期间成本' : '期间成本'
+                    }}</span
+                    ><strong>{{ currency(data.cost ?? data.knownCost) }}</strong
                     ><small>{{
                       data.cost === null
-                        ? report.version === null
-                          ? '待设置采购价'
-                          : '成本记录不全'
+                        ? report.partial || partial || report.missingProfiles
+                          ? '资料不完整'
+                          : report.version === null
+                            ? '待设置采购价'
+                            : '成本记录不全 · ' +
+                              data.accounts.filter((a) => a.cost === null).length +
+                              ' 个账号'
                         : '全池倍率 ' + factor(data.grossRate)
                     }}</small>
                   </div>

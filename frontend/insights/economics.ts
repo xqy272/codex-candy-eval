@@ -73,6 +73,7 @@ export type Report = {
   duplicates: number
   plans: Record<string, string>
   groups: { id: string; model: string; key: string; stats: Amounts }[]
+  participation?: Record<string, [number, number]>
   costs: Record<string, number | null>
   samples: Sample[]
   coverage: {
@@ -161,6 +162,17 @@ export function economics(r: Report, scoped: boolean) {
     accounts.length && !r.missingProfiles && accounts.every((a) => a.cost !== null)
       ? accounts.reduce((s, a) => s + a.cost!, 0)
       : null
+  const recorded = accounts.flatMap((a) => {
+    const part = r.participation?.[a.id]
+    return scoped || r.partial
+      ? []
+      : part && part[1] > 0
+        ? [part[0]]
+        : a.cost === null
+          ? []
+          : [a.cost]
+  })
+  const knownCost = recorded.length ? recorded.reduce((s, n) => s + n, 0) : null
   const revenueReady =
     r.version !== null &&
     !r.partial &&
@@ -192,6 +204,7 @@ export function economics(r: Report, scoped: boolean) {
     ...personal(all, cost, r.version !== null, !r.partial && !r.missingProfiles),
     all,
     complete,
+    knownCost,
     revenueReady,
     cost,
     profit,

@@ -1,4 +1,4 @@
-"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.22."""
+"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.23."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 import hashlib
@@ -14,7 +14,7 @@ state = json.loads(state_path.read_text())
 plugin = "cloudops.codex-pool-insights"
 prefix = "/api/admin/plugins/"
 target = "x86_64-unknown-linux-gnu"
-old = ROOT / f"dist/{plugin}-1.4.22-{target}.tar.gz"
+old = ROOT / f"dist/{plugin}-1.4.23-{target}.tar.gz"
 version = json.loads((ROOT / "plugins/pool-insights/plugin.json").read_text())["version"]
 archive = ROOT / f"dist/{plugin}-{version}-{target}.tar.gz"
 payload = archive.read_bytes()
@@ -53,7 +53,7 @@ filters = {"items": [{"name": "Fixture", "key": scope["clientKeyId"], "plan": "*
                        "group": snapshot["bindings"][0], "ids": [snapshot["rows"][0]["id"]]}], "version": None}
 code, result = client.route("api/views", filters)
 assert code == 200 and result["items"] == filters["items"]
-# Create the original v1.4.22 price record before the same-instance switch.
+# Create the original v1.4.23 price record before the same-instance switch.
 ids = [r["id"] for r in snapshot["rows"]]
 code, usage = client.route("api/usage", scope)
 assert code == 200
@@ -152,6 +152,12 @@ print("scoped subscriptions", len(specific["plans"]), "models", models, "priced"
 assert len(specific["plans"]) == 3
 assert sum(g["stats"]["priced"] for g in specific["groups"]) == 3
 assert sum(g["stats"]["revenue"] for g in specific["groups"]) > 0
+code, capacity = client.route("api/economics", {"ids": ids, "days": 7, "window": "capacity", "estimate": True})
+assert code == 200 and not capacity["partial"]
+pair = capacity["balances"][account]
+assert pair["week"]["points"] == 10 and pair["short"]["points"] == 20, pair
+assert abs(pair["short"]["value"] - 3.84015) < 1e-8
+print("PASS paired quota estimates", flush=True)
 for window in ["week", "short"]:
     code, report = client.route("api/economics", {"ids": ids + [outside], "window": window, "estimate": True})
     assert code == 200 and not report["partial"] and outside not in report["plans"]

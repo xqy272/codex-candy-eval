@@ -96,6 +96,7 @@ impl Amounts {
         self.output += u128::from(d.tokens.output_tokens.unwrap_or_default().0);
     }
 }
+#[derive(Clone)]
 pub struct Completion {
     pub at: i64,
     pub model: String,
@@ -206,6 +207,7 @@ pub fn matched_blocks(
 
 #[derive(Default)]
 struct Scan {
+    outside: HashSet<String>,
     seen: HashSet<String>,
     duplicates: u64,
     partial: bool,
@@ -234,6 +236,9 @@ impl Scan {
         let Some(id) = d.account_ref.as_ref().filter(|id| plans.contains_key(*id)) else {
             return;
         };
+        if !ledger.has_member(&d, id) {
+            self.outside.insert(id.clone());
+        }
         if r.request_counted && !collect {
             self.traffic.record(&d);
             if d.started_at_ms >= end - DAY {
@@ -283,6 +288,54 @@ impl Scan {
     }
 }
 
+// Only return aggregates. Never attribute a completion to the window before a reset.
+fn window_stats(
+    h: history::History,
+    facts: Vec<Completion>,
+    plan: &str,
+    start: i64,
+    end: i64,
+    length: i64,
+) -> Value {
+    if h.read_incomplete {
+        return Value::Null;
+    }
+    let reset = h
+        .latest
+        .and_then(|s| s.reset_at_ms)
+        .filter(|r| *r > end && *r <= end + length);
+    let mut used = 0.;
+    let mut missing = 0;
+    for fact in facts
+        .iter()
+        .filter(|f| reset.is_some_and(|r| f.at >= r - length))
+    {
+        if let Some(q) = &fact.quote {
+            used += q.reference;
+        } else {
+            missing += 1;
+        }
+    }
+    let mut points = 0.;
+    let mut value = 0.;
+    matched_blocks(
+        plan,
+        h.spans,
+        facts,
+        start,
+        &mut Coverage::default(),
+        |span, matched| {
+            points += span.delta;
+            value += matched
+                .iter()
+                .filter_map(|f| f.quote.as_ref())
+                .map(|q| q.reference)
+                .sum::<f64>();
+        },
+    );
+    json!({"reset":reset,"used":used,"missing":missing,"points":points,"value":value})
+}
+
 pub enum Basis {
     History,
     Estimate,
@@ -297,7 +350,7 @@ pub async fn report(
     window: &str,
     basis: Basis,
 ) -> Result<Value, PluginFault> {
-    if !matches!(days, 1 | 7) || !matches!(window, "summary" | "week" | "short") {
+    if !matches!(days, 1 | 7) || !matches!(window, "summary" | "week" | "short" | "capacity") {
         return Err(invalid());
     }
     let start = end - i64::from(days) * DAY;
@@ -324,10 +377,10 @@ pub async fn report(
             )
         })
         .collect();
-    let costs = if key.is_some() {
+    let participation = if key.is_some() {
         BTreeMap::new()
     } else {
-        ledger.costs(&plans.keys().cloned().collect::<Vec<_>>(), start, end)
+        ledger.participation(&plans.keys().cloned().collect::<Vec<_>>(), start, end)
     };
     let mut scan = Scan {
         estimate,
@@ -387,6 +440,47 @@ pub async fn report(
         }
         reader.close().await?;
     }
+    if window == "capacity" {
+        if days != 7 || key.is_some() {
+            return Err(invalid());
+        }
+        let mut balances = BTreeMap::new();
+        if !scan.partial {
+            let active: Vec<_> = scan.completions.keys().cloned().collect();
+            for chunk in active.chunks(8) {
+                let mut tasks = tokio::task::JoinSet::new();
+                for id in chunk {
+                    let host = host.clone();
+                    let id = id.clone();
+                    tasks.spawn(async move {
+                        let short = history::load(&host, &id, history::SHORT, end).await;
+                        let week = history::load(&host, &id, history::WEEK, end).await;
+                        (id, short, week)
+                    });
+                }
+                while let Some(result) = tasks.join_next().await {
+                    let (id, short, week) = result.map_err(|_| invalid())?;
+                    let facts = scan.completions.remove(&id).unwrap_or_default();
+                    let plan = &plans[&id];
+                    let short =
+                        window_stats(short, facts.clone(), plan, start, end, 5 * history::HOUR);
+                    let week = window_stats(week, facts, plan, start, end, 7 * DAY);
+                    balances.insert(id, json!({"short":short,"week":week}));
+                }
+            }
+        }
+        return Ok(
+            json!({"plans":plans,"balances":balances,"partial":scan.partial,"unmatched":scan.coverage.unmatched}),
+        );
+    }
+    let costs: BTreeMap<_, _> = participation
+        .iter()
+        .map(|(id, &(amount, duration))| {
+            let valid = duration == end - start
+                || (duration > 0 && ledger.covers_start(start) && !scan.outside.contains(id));
+            (id, valid.then_some(amount))
+        })
+        .collect();
     let mut series = Series::new();
     if window != "summary" && key.is_none() && !scan.partial {
         let bucket = if window == "week" {
@@ -445,7 +539,7 @@ pub async fn report(
         .collect();
     Ok(
         json!({"version":version,"start":start,"end":end,"days":days,"window":window,"plans":plans,
-        "missingProfiles":ids.len()-profiles.len(),"costs":costs,"groups":groups,"samples":samples,
+        "missingProfiles":ids.len()-profiles.len(),"costs":costs,"participation":participation,"groups":groups,"samples":samples,
         "current":current,"traffic":scan.traffic.finish(),"hourly":hourly,"estimatedBefore":estimated_before,"reasons":scan.reasons,"coverage":scan.coverage,"partial":scan.partial,"duplicates":scan.duplicates}),
     )
 }
@@ -453,6 +547,12 @@ pub async fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn incomplete_history_cannot_supply_window_estimates() {
+        let mut h = history::History::default();
+        h.read_incomplete = true;
+        assert_eq!(window_stats(h, vec![], "plus", 0, DAY, DAY), Value::Null);
+    }
     #[test]
     fn known_usd_never_becomes_token_value_or_double_sales() {
         let mut d = crate::pricing::tests::request(1);

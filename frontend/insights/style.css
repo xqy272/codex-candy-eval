@@ -837,3 +837,95 @@ body .z-modal-panel {
     font-size: 13px;
   }
 }
+
+.window-balance {
+  display: grid;
+  gap: 6px;
+  padding: 5px 0;
+  text-align: left;
+  line-height: 1.35;
+}
+.window-head,
+.limit-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.window-head b,
+.limit-amount strong {
+  font-size: 15px;
+  font-weight: 650;
+}
+.window-balance small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.window-balance > small {
+  color: var(--fg);
+  cursor: help;
+  white-space: normal;
+}
+.window-balance small span {
+  color: var(--muted);
+}
+.limit-bar {
+  justify-content: flex-start;
+  height: 6px;
+  background: var(--edge);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.limit-bar i {
+  height: 100%;
+  background: var(--teal);
+}
+.limit-bar.low i {
+  background: var(--signal);
+}
+.limit-bar .restricted,
+.limit-bar.low .restricted {
+  background: repeating-linear-gradient(125deg, transparent 0 3px, var(--signal) 3px 5px);
+}
+.limit-amount {
+  color: var(--teal);
+}
+.limit-amount.unavailable {
+  color: var(--muted);
+}
+.limit-amount.warn {
+  color: var(--signal);
+}
+.limit-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr));
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: linear-gradient(
+    110deg,
+    color-mix(in srgb, var(--accent) 6%, var(--panel)),
+    var(--tint)
+  );
+}
+.limit-summary div {
+  display: grid;
+  gap: 3px;
+}
+.limit-summary strong {
+  font-size: 22px;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+.limit-summary div:first-child strong {
+  color: var(--accent);
+}
+.mobile-usage .window-balance {
+  margin: 4px 0;
+}
+
+.heat-caption {
+  display: block;
+  margin-top: 5px;
+  color: var(--muted);
+}

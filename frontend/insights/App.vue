@@ -48,6 +48,7 @@ import Pricing from './Pricing.vue'
 import Journal from './Journal.vue'
 import Dashboard from './Dashboard.vue'
 import { updateJournal } from './journal'
+import { useLimits, effectiveTotals } from './limits'
 import { clearReports, recompute, activeReports } from './reports'
 import Accounts from './Accounts.vue'
 import Views from './Views.vue'
@@ -206,6 +207,18 @@ const currentView = computed(() => ({
   ids: only.value ? picked.value : [],
 }))
 const active = computed(() => filtered.value.filter((a) => a.row.enabled))
+const { estimates, issue: limitIssue } = useLimits(
+  filtered,
+  computed(() =>
+    !key.value &&
+    !busy.value &&
+    !status.value &&
+    !error.value &&
+    ((tab.value === '总览' && autoSummary.value === '显示概况') || tab.value === '账号')
+      ? end.value
+      : 0,
+  ),
+)
 const groups = computed(() => {
   const result = new Map<string, Account[]>()
   for (const a of active.value) {
@@ -398,6 +411,11 @@ function exportSummary() {
       plans: groups.value.map((g) => ({
         plan: planName(g.plan),
         accounts: g.rows.length,
+        effective: estimates.value.size
+          ? (({ usd, shares, week }) => ({ usd, shares, week }))(
+              effectiveTotals(g.rows, estimates.value),
+            )
+          : undefined,
         historicalPlans: g.rows.filter((a) => a.classified && a.origin === '额度历史' && !a.current)
           .length,
         windows: windows.map((k) => {
@@ -445,6 +463,7 @@ const compact = useCompactTable()
         <ZButton
           v-if="
             (tab === '总览' && autoSummary === '显示概况') ||
+            tab === '账号' ||
             tab === '订阅' ||
             (tab === '分析' && analysisStart === '趋势')
           "
@@ -621,6 +640,7 @@ const compact = useCompactTable()
       v-model="accountPage"
       :options="['账号列表', '需求推演', '重置排期'].map((value) => ({ label: value, value }))"
     />
+    <small v-if="tab === '总览' && limitIssue">{{ limitIssue }}</small>
     <Dashboard
       v-if="tab === '总览' && autoSummary === '显示概况'"
       :end="end"
@@ -694,6 +714,7 @@ const compact = useCompactTable()
           :mode="mode"
           :horizon="horizon"
           :detail="tab === '账号'"
+          :estimates="estimates"
           :include-idle="includeIdle === '含闲置推算'"
           @show="show"
         />
@@ -834,6 +855,8 @@ const compact = useCompactTable()
     />
     <Accounts
       v-else-if="tab === '账号'"
+      :estimates="estimates"
+      :issue="key ? '切换至全部 Key 查看账号窗口估值' : limitIssue"
       :items="shown"
       :key="key + selected + group + activity + only"
       :selected="picked"

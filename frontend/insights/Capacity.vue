@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { ZCard, ZInputNumber, ZButton, ZTag } from '@codex-proxy/ui'
 import { computed, ref } from 'vue'
+import type { Limits } from './limits'
+import { amount } from './economics'
 import Timeline from './Timeline.vue'
 import type { Usage } from './data'
 import { forecast, label, num, planName, summarize, time, windows, type Account } from './metrics'
 const props = defineProps<{
+  estimates: Limits
   usage?: Usage
   rows: Account[]
   plan: string
@@ -15,6 +18,8 @@ const props = defineProps<{
   includeIdle: boolean
 }>()
 const emit = defineEmits<{ show: [ids: string[], title: string] }>()
+import { effectiveTotals } from './limits'
+const effective = computed(() => effectiveTotals(props.rows, props.estimates))
 const reasons = computed(() => {
   const counts = new Map<string, number>()
   for (const { planReason } of props.rows) counts.set(planReason, (counts.get(planReason) ?? 0) + 1)
@@ -52,6 +57,7 @@ const projection = computed(() =>
     props.mode,
     custom.value,
     props.usage?.partial ? undefined : props.usage?.activity,
+    props.estimates,
   ),
 )
 const risk = computed(() => projection.value.points.find((p) => p.gapAt !== null))
@@ -133,6 +139,29 @@ const next = computed(
         <span v-if="last && risk" class="warn">累计缺口 {{ num(last.gap) }} 周份额</span>
         <span v-else-if="last">期末周余量 {{ num(last.left) }} 份</span>
       </div>
+      <div v-if="estimates.size && plan" class="limit-summary">
+        <div>
+          <small>预计当前可用</small><strong>{{ amount(effective.usd.value) }}</strong>
+          <small>覆盖 {{ effective.usd.count }} / {{ effective.total }} 个启用账号</small>
+        </div>
+        <div>
+          <small>有效 5H 余量</small
+          ><strong>{{
+            effective.shares.value == null ? '—' : num(effective.shares.value) + ' 份'
+          }}</strong>
+          <small>双窗取小 · {{ effective.shares.count }} 个账号</small>
+        </div>
+        <div>
+          <small>预计周剩余</small><strong>{{ amount(effective.week.value) }}</strong>
+          <small>覆盖 {{ effective.week.count }} 个账号</small>
+        </div>
+        <ZButton
+          v-if="effective.capped.length"
+          variant="link"
+          @click="emit('show', effective.capped, '周窗限制')"
+          >周窗限制 {{ effective.capped.length }} 个</ZButton
+        >
+      </div>
       <div class="pair balances">
         <div class="stat" v-for="(s, index) in stats" :key="s.k">
           <div class="line">
@@ -150,7 +179,10 @@ const next = computed(
               <span
                 >{{ label[s.k] }} ·
                 {{
-                  plan ? (includeIdle && s.references ? '预计余量' : '实测余量') : '平均剩余'
+                  plan
+                    ? (s.k === 'short' ? '账面' : '') +
+                      (includeIdle && s.references ? '预计余量' : '实测余量')
+                    : '平均剩余'
                 }}</span
               ></ZButton
             >

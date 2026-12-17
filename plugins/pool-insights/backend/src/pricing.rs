@@ -321,7 +321,25 @@ impl Ledger {
             revenue,
         })
     }
+    pub fn has_member(&self, d: &UsageRecordData, id: &String) -> bool {
+        self.version(d)
+            .is_some_and(|v| v.members.binary_search(id).is_ok())
+    }
     pub fn costs(&self, ids: &[String], start: i64, end: i64) -> BTreeMap<String, Option<f64>> {
+        self.participation(ids, start, end)
+            .into_iter()
+            .map(|(id, (amount, covered))| (id, (covered == end - start).then_some(amount)))
+            .collect()
+    }
+    pub fn covers_start(&self, start: i64) -> bool {
+        self.versions.first().is_some_and(|v| v.at <= start)
+    }
+    pub fn participation(
+        &self,
+        ids: &[String],
+        start: i64,
+        end: i64,
+    ) -> BTreeMap<String, (f64, i64)> {
         ids.iter()
             .map(|id| {
                 let mut amount = 0.;
@@ -340,11 +358,12 @@ impl Ledger {
                         / DAY as f64;
                     covered += length;
                 }
-                (id.clone(), (covered == end - start).then_some(amount))
+                (id.clone(), (amount, covered))
             })
             .collect()
     }
 }
+#[derive(Clone)]
 pub struct Quote {
     pub reference: f64,
     pub base: f64,
@@ -540,6 +559,19 @@ pub(crate) mod tests {
         assert_eq!(l.quote(&request(1)).unwrap().revenue, 0.);
         l.current_preview(0).unwrap();
         assert!(l.quote(&request(1)).unwrap().revenue > 0.);
+    }
+    #[test]
+    fn saved_membership_splits_cost_by_time() {
+        let mut l = Ledger::default();
+        l.append(DAY, DAY, config(), vec!["a".into()], Book::new())
+            .unwrap();
+        l.append(2 * DAY, 2 * DAY, config(), vec!["b".into()], Book::new())
+            .unwrap();
+        let parts = l.participation(&["a".into(), "b".into(), "c".into()], DAY, 3 * DAY);
+        assert_eq!(parts["a"], (3.2, DAY));
+        assert_eq!(parts["b"], (3.2, DAY));
+        assert_eq!(parts["c"], (0., 0));
+        assert!(!l.covers_start(0));
     }
     #[test]
     fn preview_is_local_and_preserves_prices_and_members() {

@@ -15,9 +15,15 @@ import { num, time, planName, hour } from './metrics'
 import { series, compare, type Profile, type Series } from './portfolio'
 import type { Usage } from './data'
 import { useCompactTable } from './layout'
+import InfoDialog from './InfoDialog.vue'
+import WindowBalance from './WindowBalance.vue'
+import type { Limits } from './limits'
+import { amount } from './economics'
 import HourCells from './HourCells.vue'
 import Paged from './Paged.vue'
 const props = defineProps<{
+  estimates: Limits
+  issue: string
   items: Profile[]
   end: number
   usage?: Usage
@@ -33,6 +39,7 @@ const term = ref(''),
   status = ref(''),
   chart = ref<Series>('requests')
 const fields = {
+  available: '预计可用',
   requests: '请求量',
   last: '最近请求',
   share: '请求占比',
@@ -51,6 +58,7 @@ const selected = computed(() => new Set(props.selected))
 const visible = computed(() => {
   const q = term.value.trim().toLowerCase()
   return props.items
+    .map((p) => ({ ...p, available: props.estimates.get(p.id)?.available ?? null }))
     .filter(
       (p) =>
         (!status.value || p.a.state === status.value) &&
@@ -93,20 +101,18 @@ const descCell = (p: Profile, i: number, n: number | null, reset: boolean) =>
   ' 起 · ' +
   (n === null ? '缺测' : num(n) + unit.value) +
   (reset ? ' · 重置' : '')
-const compact = useCompactTable()
+const compact = useCompactTable(1070)
 const compactColumns: TableColumn[] = [
   { key: 'account', kind: 'custom', label: '账号与近 24 小时用量', minWidth: 210 },
 ]
 const columns: TableColumn[] = [
   { key: 'account', label: '账号 / 套餐', minWidth: 175 },
   { key: 'pattern', label: '过去 24 小时', minWidth: 190 },
-  { key: 'short', label: '5H 剩余', minWidth: 92 },
-  { key: 'week', label: '周剩余', minWidth: 88 },
-  { key: 'reset', label: '周重置', minWidth: 113 },
-  { key: 'delta', label: '周增量', minWidth: 101 },
+  { key: 'short', label: '5H 剩余', minWidth: 157 },
+  { key: 'week', label: '周剩余', minWidth: 157 },
+  { key: 'available', label: '预计可用', minWidth: 108 },
   { key: 'requests', label: '请求 / 占比', minWidth: 108 },
-  { key: 'success', label: '成功率', minWidth: 88 },
-  { key: 'hit', label: '缓存命中', minWidth: 98 },
+  { key: 'success', label: '成功 / 命中', minWidth: 111 },
 ].map(
   (c): TableColumn =>
     c.key in fields ? { ...c, kind: 'numeric', sortable: true } : { ...c, kind: 'custom' },
@@ -182,6 +188,24 @@ const pageKey = computed(() => [term.value, status.value, order.value, desc.valu
           }}{{ unit }}</span
         >
       </div>
+      <small v-if="issue">{{ issue }}</small>
+      <div v-else class="controls">
+        <small>本窗已计价 / 预计满额 · 斜纹为受限余量</small>
+        <InfoDialog title="额度估算说明">
+          <p>
+            右上角为快照时距重置的时间。下方是本窗口已计价的 API
+            等价值和满窗估值，单位为美元。仅包含可匹配的 CPR
+            记录，外部使用、模型组合和缓存会影响结果。
+          </p>
+          <p>
+            按近 7 天匹配的用量折算，至少 5
+            个百分点，优先本账号，再用同套餐。悬停金额查看依据。窗口重置时间不匹配时隐藏本窗金额。
+          </p>
+          <p>
+            预计可用取 5H 和周窗剩余金额中较小者，停用或受限时为零。未启用 5H 限额的套餐只看周窗。
+          </p>
+        </InfoDialog>
+      </div>
       <div v-if="selected.size" class="pair compare">
         <div class="stat" v-for="(g, i) in both" :key="i">
           <b>{{ i ? '其余' : '已选' }} · {{ g.size }} 个</b>
@@ -232,19 +256,18 @@ const pageKey = computed(() => [term.value, status.value, order.value, desc.valu
               </div>
             </div>
             <div v-if="compact" class="mobile-usage">
-              <div class="line">
-                <span v-for="k in ['short', 'week'] as const" :key="k">
-                  {{ fields[k] }}
-                  <b>{{
-                    p[k] !== null
-                      ? pct(p[k])
-                      : p.a[k].previous !== null
-                        ? (p.a[k].reference ? '参考 ' : '上次 ') + pct(p.a[k].previous)
-                        : p.a[k].reason || '—'
-                  }}</b>
-                  <small v-if="p[k] === null && p.a[k].previous !== null">{{ p.a[k].age }}</small>
-                </span>
-              </div>
+              <WindowBalance
+                v-for="k in ['short', 'week'] as const"
+                :key="k"
+                :account="p.a"
+                :period="k"
+                :end="end"
+                :limit="estimates.get(p.id)"
+                mobile
+              />
+              <b v-if="estimates.has(p.id)"
+                >预计可用 {{ amount(p.available) }} · {{ estimates.get(p.id)?.reason }}</b
+              >
               <HourCells
                 :p="p"
                 :cells="cells"
@@ -275,26 +298,31 @@ const pageKey = computed(() => [term.value, status.value, order.value, desc.valu
               @describe="focus = $event"
               @open="emit('show', [p.id], $event)"
             />
+            <small class="heat-caption">周增量 {{ format(p.delta) }} / {{ format(p.seven) }}</small>
           </template>
           <template v-for="k in ['short', 'week'] as const" :key="k" #[k]="{ row: { p } }">
-            <template v-if="p[k] !== null"
-              ><b>{{ pct(p[k]) }}</b
-              ><span class="track"><i :style="{ width: p[k] + '%' }"></i></span
-            ></template>
-            <template v-else-if="p.a[k].previous !== null"
-              ><b>{{ p.a[k].reference ? '参考' : '上次' }} {{ pct(p.a[k].previous) }}</b
-              ><small>{{ p.a[k].age }}</small></template
-            >
-            <small v-else>{{ p.a[k].reason }}</small>
+            <WindowBalance :account="p.a" :period="k" :end="end" :limit="estimates.get(p.id)" />
           </template>
-          <template #reset="{ row: { p } }">{{ p.reset ? time(p.reset) : '—' }}</template>
-          <template #delta="{ row: { p } }">{{ format(p.delta) }} / {{ format(p.seven) }}</template>
+          <template #available="{ row: { p } }">
+            <div
+              class="limit-amount"
+              :class="{
+                warn: estimates.get(p.id)?.reason === '周窗限制',
+                unavailable: !p.available,
+              }"
+            >
+              <strong>{{ amount(p.available) }}</strong>
+              <small>{{ estimates.get(p.id)?.reason ?? '—' }}</small>
+            </div>
+          </template>
           <template #requests="{ row: { p } }"
             ><b>{{ format(p.requests) }}</b
             ><small>{{ pct(p.share) }}</small></template
           >
-          <template #success="{ row: { p } }">{{ pct(p.success) }}</template>
-          <template #hit="{ row: { p } }">{{ pct(p.hit) }}</template>
+          <template #success="{ row: { p } }">
+            <b title="成功率">{{ pct(p.success) }}</b>
+            <small title="缓存命中率">{{ pct(p.hit) }}</small>
+          </template>
         </ZTable>
       </Paged>
       <small

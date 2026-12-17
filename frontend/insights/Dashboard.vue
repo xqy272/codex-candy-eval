@@ -142,7 +142,12 @@ const incomplete = computed(
             >设置采购价<ArrowUpRight :size="14"
           /></ZButton>
           <ZButton v-else variant="link" @click="emit('open', '使用成本')"
-            >{{ totals.rate === null ? '查看使用成本' : '自用倍率 ' + factor(totals.rate)
+            >{{
+              !clientKey && totals.cost === null && totals.knownCost !== null
+                ? '已知成本 ' + amount(totals.knownCost, '¥')
+                : totals.rate === null
+                  ? '查看使用成本'
+                  : '自用倍率 ' + factor(totals.rate)
             }}<ArrowUpRight :size="14"
           /></ZButton></div
       ></ZCard>

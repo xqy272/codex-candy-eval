@@ -85,6 +85,10 @@ test('自用与收费共用成本，闲置账号仍计整池开销', () => {
   expect(d.profit).toBe(-7)
   expect(d.keys.map((k) => k.cost)).toEqual([11.2, 2.8])
   expect(d.all.billed).toBe(100)
+  const partialCost = { ...report, costs: { a: 14, b: null } }
+  expect(economics(partialCost, false).knownCost).toBe(14)
+  expect(economics(partialCost, false).net).toBeNull()
+  expect(economics(partialCost, true).knownCost).toBeNull()
   expect(economics(report, true).profit).toBeNull()
   expect(economics({ ...report, partial: true }, false).cost).toBeNull()
   const missing = structuredClone(report)
@@ -103,7 +107,7 @@ test('按额度增量合并，低样本、5H 和混合模型不误推周成本',
   expect(efficiency({ ...report, window: 'short' }, 100)[0].unit).toBeNull()
   expect(efficiency({ ...report, partial: true }, 85)[0].ref).toBeNull()
 })
-async function mount(page: Page) {
+async function mount(page: Page, fixture = report) {
   await page.addInitScript(
     ({ report, t }) => {
       const calls: any[] = []
@@ -275,7 +279,7 @@ async function mount(page: Page) {
         },
       }
     },
-    { report, t },
+    { report: fixture, t },
   )
   await page.goto('/')
   await page.getByRole('radio', { name: '订阅', exact: true }).click()
@@ -600,7 +604,12 @@ test('总览与自用核算共用读取，重算刷新缓存，不查询上游',
   await expect(overview).toContainText('52.8')
   await expect(overview).toContainText('¥7.00')
   const calls = () =>
-    page.evaluate(() => (window as any).calls.filter(([p]: any) => p === 'api/economics').length)
+    page.evaluate(
+      () =>
+        (window as any).calls.filter(
+          ([p, b]: any) => p === 'api/economics' && b.window === 'summary',
+        ).length,
+    )
   expect(await calls()).toBe(1)
   await page.getByRole('button', { name: '重新计算', exact: true }).click()
   await expect.poll(calls).toBe(2)
@@ -689,4 +698,17 @@ test('全池日趋势在无数据时不伪造零，确认后才清空', async ({
           .length,
     ),
   ).toBe(1)
+})
+
+test('不完整成本显示已知小计和缺口账号，不虚算净额', async ({ page }) => {
+  await mount(page, {
+    ...report,
+    costs: { a: 14, b: null },
+    participation: { a: [14, 86400000], b: [2, 3600000] },
+  })
+  await expect(page.locator('.finance-grid')).toContainText('¥16.00')
+  await expect(page.locator('.finance-grid')).toContainText('已知期间成本')
+  await page.getByText('检查成本缺口').click()
+  await expect(page.locator('details[open]')).toContainText('West · 已覆盖 1 小时')
+  await page.screenshot({ path: '../.runtime/cost24.png', fullPage: true })
 })
