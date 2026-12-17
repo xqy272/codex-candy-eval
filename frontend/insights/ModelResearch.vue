@@ -202,6 +202,7 @@ const breakdown = computed(() =>
               ]"
             />
             <ZSelect
+              size="small"
               class="filter"
               aria-label="对比时段"
               v-model="days"
@@ -217,14 +218,22 @@ const breakdown = computed(() =>
           <template v-if="report">
             <div class="line">
               <div class="controls">
-                <ZSelect class="filter" aria-label="容量指标" v-model="metric" :options="metrics" />
                 <ZSelect
+                  size="small"
+                  class="filter"
+                  aria-label="容量指标"
+                  v-model="metric"
+                  :options="metrics"
+                />
+                <ZSelect
+                  size="small"
                   class="filter"
                   aria-label="对比套餐"
                   v-model="plan"
                   :options="options('plan')"
                 />
                 <ZSelect
+                  size="small"
                   class="filter"
                   aria-label="对比服务档"
                   v-model="tier"

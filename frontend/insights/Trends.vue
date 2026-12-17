@@ -225,6 +225,7 @@ const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
     <template #actions>
       <div class="controls trend-options">
         <ZSelect
+          size="small"
           aria-label="趋势类别"
           class="filter"
           v-model="kind"
@@ -234,8 +235,15 @@ const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
             { value: 'traffic', label: '请求性能' },
           ]"
         />
-        <ZSelect aria-label="趋势指标" class="filter" v-model="metric" :options="options" />
         <ZSelect
+          size="small"
+          aria-label="趋势指标"
+          class="filter"
+          v-model="metric"
+          :options="options"
+        />
+        <ZSelect
+          size="small"
           aria-label="趋势时段"
           class="filter"
           v-model="period"
@@ -280,6 +288,7 @@ const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
                 : '价格版本 ' + result.version
           }}</ZTag>
           <ZSelect
+            size="small"
             aria-label="趋势模型"
             class="wide-field"
             filterable

@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { ZCard, ZButton, ZSelect, ZSegmented, ZTable, ZEmpty, ZTag } from '@codex-proxy/ui'
 import { ScopeError } from './data'
-import { costs, recomputation } from './reports'
+import { costs, recomputation, purchaseRevision } from './reports'
 import { amount, economics, factor, pct, type Report } from './economics'
 import { num, time, planName, type Account } from './metrics'
 import { useCompactTable } from './layout'
@@ -57,6 +57,7 @@ watch(
     reporting,
     reload,
     recomputation,
+    purchaseRevision,
   ],
   async (values, previous, cleanup) => {
     let cancelled = false
@@ -195,6 +196,7 @@ const views = ['成本与收支', '额度效率', '账号交付'].map((value) =>
       <ZSegmented size="small" v-model="page" aria-label="订阅视图" :options="views" />
       <div class="controls" v-if="reporting">
         <ZSegmented
+          size="small"
           v-model="mode"
           aria-label="估算方式"
           :options="[
@@ -204,6 +206,7 @@ const views = ['成本与收支', '额度效率', '账号交付'].map((value) =>
           ]"
         />
         <ZSelect
+          size="small"
           class="filter"
           v-if="page === '额度效率'"
           aria-label="额度窗口"
@@ -214,6 +217,7 @@ const views = ['成本与收支', '额度效率', '账号交付'].map((value) =>
           ]"
         />
         <ZSelect
+          size="small"
           class="filter"
           aria-label="核算时段"
           v-model="days"
@@ -264,6 +268,9 @@ const views = ['成本与收支', '额度效率', '账号交付'].map((value) =>
           </div>
           <div class="controls">
             <InfoDialog title="计价详情">
+              <p v-if="!clientKey && mode === '自动估算'">
+                自动估算优先采用账号实付。累计实付按已持有天数分摊，确认结束后截止，按所选时段重叠的时长计入。未登记账号按成本设置分摊。历史价与按现设置只使用保存的价格版本。
+              </p>
               <p>
                 个人净支出 = 期间成本 − 共享补贴。自用倍率 = 净支出 ÷ 自用 API
                 等价值。自用包含未选为共享 Key 的全部用量。倍率按每美元等价值的人民币成本显示。
@@ -351,6 +358,9 @@ const views = ['成本与收支', '额度效率', '账号交付'].map((value) =>
           />
           <template v-if="page === '成本与收支'">
             <ZCard title="个人使用成本">
+              <p v-if="!clientKey && mode === '自动估算' && report.registered" class="cost-source">
+                {{ report.registered }} 个账号按实付分摊
+              </p>
               <template #actions
                 ><ZButton variant="link" @click="emit('settings')">成本设置</ZButton></template
               >
@@ -367,7 +377,7 @@ const views = ['成本与收支', '额度效率', '账号交付'].map((value) =>
                 >
                   <summary>检查成本缺口</summary>
                   <p>
-                    成本按每版保存的账号名单分段累计。请核对以下账号的加入时间和采购价，名单变更后重新保存成本设置。覆盖不全时暂不计算净支出。
+                    请检查实付登记的起止日是否覆盖请求。未登记账号按保存的名单分段累计。请核对以下账号的加入时间和采购价，名单变更后重新保存成本设置。覆盖不全时暂不计算净支出。
                   </p>
                   <div v-for="a in data.accounts.filter((a) => a.cost === null)" :key="a.id">
                     {{ accounts.find((item) => item.row.id === a.id)?.row.name || a.id }} · 已覆盖
@@ -381,7 +391,9 @@ const views = ['成本与收支', '额度效率', '账号交付'].map((value) =>
                   </div>
                   <div v-if="!clientKey">
                     <span>{{
-                      data.cost === null && data.knownCost !== null ? '已知期间成本' : '期间成本'
+                      data.cost === null && data.knownCost !== null
+                        ? '已知期间成本'
+                        : '期间成本（估算）'
                     }}</span
                     ><strong>{{ currency(data.cost ?? data.knownCost) }}</strong
                     ><small>{{

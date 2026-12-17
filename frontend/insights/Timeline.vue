@@ -109,20 +109,16 @@ const markerPath = (list: typeof points.value) =>
         ]"
       />
     </div>
-    <div class="keys">
-      <small><i class="empty" />缺测</small>
-      <small v-if="resets.length"><i class="known" />已知重置</small>
-      <small v-if="inferred.length"><i class="assumed" />模拟重置</small>
-      <small v-if="risks.length"><i class="blocked" />供给不足</small>
-    </div>
+    <small class="range" v-if="points.length"
+      >{{ period }}剩余 {{ num(left(points[0])) }} → {{ num(left(points.at(-1)!)) }} 份</small
+    >
   </div>
   <div class="timeline">
     <div class="past">
-      <small>{{
-        hover >= 0
-          ? descBin(hover)
-          : '过去 24h · 每小时' + period + '额度消耗' + (peak ? ' · 峰值 ' + num(peak) + ' 份' : '')
-      }}</small>
+      <small class="title" :title="peak ? '峰值 ' + num(peak) + ' 份' : undefined"
+        >过去 24 小时消耗</small
+      >
+      <span class="readout" v-if="hover >= 0">{{ descBin(hover) }}</span>
       <div class="plot hourly" @mouseleave="hover = -1">
         <button
           v-for="(b, i) in stats.bins"
@@ -145,16 +141,8 @@ const markerPath = (list: typeof points.value) =>
       </div>
     </div>
     <div class="future">
-      <small>{{
-        chosen
-          ? describe(chosen)
-          : '预计' +
-            period +
-            '剩余 · ' +
-            (points.length
-              ? num(left(points[0])) + ' → ' + num(left(points.at(-1)!)) + ' 份'
-              : '等待更多观测')
-      }}</small>
+      <small class="title">未来 {{ horizon === 168 ? '7 天' : horizon + ' 小时' }}余量</small>
+      <span v-if="chosen" class="readout">{{ describe(chosen) }}</span>
       <button
         class="plot curve"
         v-if="points.length"
@@ -228,48 +216,40 @@ const markerPath = (list: typeof points.value) =>
 .chart-caption {
   margin-bottom: -8px;
 }
-.keys,
-.keys small {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.range {
+  font-size: 13px;
+  color: var(--fg);
+  font-weight: 500;
 }
-.keys {
-  flex-wrap: wrap;
-  column-gap: 14px;
+.past,
+.future {
+  position: relative;
 }
-.keys i {
-  display: inline-block;
-  width: 14px;
-  height: 10px;
+.timeline .title {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.3;
 }
-.keys .blocked {
-  background: color-mix(in srgb, var(--signal) 26%, transparent);
-}
-.keys .empty {
-  background: repeating-linear-gradient(135deg, transparent 0 3px, var(--muted) 3px 4px);
-}
-.keys .known,
-.keys .assumed {
-  width: 0;
-  height: 12px;
-  border-left: 2px dashed var(--teal);
-}
-.keys .assumed {
-  border-left: 2px dotted var(--muted);
+.readout {
+  position: absolute;
+  top: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  width: max-content;
+  max-width: 95%;
+  border-radius: 6px;
+  padding: 5px 9px;
+  background: var(--panel);
+  color: var(--fg);
+  border: 1px solid var(--edge);
+  font-size: 12px;
+  box-shadow: 0 3px 10px #0001;
+  pointer-events: none;
 }
 .timeline {
   align-items: end;
   padding-top: 0;
-}
-.timeline .future small,
-.timeline .past small {
-  display: block;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-.timeline .future small {
-  color: var(--fg);
 }
 .timeline .next-reset {
   top: 14px;
@@ -284,8 +264,14 @@ const markerPath = (list: typeof points.value) =>
   .timeline .next-reset {
     font-size: 11px;
   }
-  .keys {
-    column-gap: 9px;
+  .range {
+    font-size: 12px;
+  }
+  .chart-caption {
+    gap: 6px;
+  }
+  .readout {
+    max-width: 90%;
   }
 }
 </style>

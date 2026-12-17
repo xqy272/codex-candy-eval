@@ -5,7 +5,7 @@ import { Activity, Wallet, ChartNoAxesCombined, Gauge, ArrowUpRight } from '@luc
 import { amount, economics, factor, pct, type Report } from './economics'
 import { ScopeError } from './data'
 import { num, time, type Account } from './metrics'
-import { costs, recomputation } from './reports'
+import { costs, recomputation, purchaseRevision } from './reports'
 const props = defineProps<{
   scope?: string
   accounts: Account[]
@@ -24,7 +24,7 @@ const scope = computed(() =>
   JSON.stringify([props.scope, props.clientKey, ids.value, props.partial]),
 )
 watch(
-  [scope, () => props.end, () => props.loading, () => props.error, recomputation],
+  [scope, () => props.end, () => props.loading, () => props.error, recomputation, purchaseRevision],
   async ([key], previous, cleanup) => {
     let stale = false
     cleanup(() => {
@@ -71,6 +71,14 @@ const incomplete = computed(
 )
 </script>
 <template>
+  <div v-if="updating && !result && !issue" aria-label="正在读取订阅概况" class="pulse stack">
+    <h3>订阅概况</h3>
+    <div class="pulse-grid">
+      <ZCard v-for="n in 4" :key="n" padding="compact"
+        ><div class="tile"><span>正在读取…</span><strong>—</strong><span>　</span></div></ZCard
+      >
+    </div>
+  </div>
   <div v-if="issue && !totals?.accounts.length" class="line">
     <span class="warn">{{ issue }}</span>
   </div>

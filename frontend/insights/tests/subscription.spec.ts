@@ -316,6 +316,7 @@ test('按账号、Key 与模型切换，改时段后只展示最新核算', asyn
     )
     .toBe(true)
   await page.getByRole('radio', { name: '自动估算' }).click()
+  await page.getByRole('button', { name: '更新与更多' }).click()
   await page.getByText('导出统计摘要').click()
   const exported = JSON.parse(await page.getByLabel('可复制的统计摘要').inputValue())
   expect(exported.subscription).toMatchObject({ costCNY: 21, revenueCNY: 14, profitCNY: -7 })
@@ -340,7 +341,16 @@ test('按账号、Key 与模型切换，改时段后只展示最新核算', asyn
       (window as any).calls
         .map((v: any) => v[0])
         .every((x: string) =>
-          ['api/views', 'api/snapshot', 'api/history', 'api/journal', 'api/economics'].includes(x),
+          [
+            'api/views',
+            'api/snapshot',
+            'api/history',
+            'api/journal',
+            'api/economics',
+            'api/trends',
+            'api/research',
+            'api/usage',
+          ].includes(x),
         ),
     ),
   ).toBe(true)
@@ -483,6 +493,7 @@ test('账号周期编辑、实际消耗和窄屏', async ({ page }) => {
     .getByRole('textbox', { name: '开始使用日', exact: true })
     .fill(new Date(t - 34 * 86400000).toISOString().slice(0, 10))
   await page.getByRole('textbox', { name: '开始使用日', exact: true }).press('Enter')
+  await page.getByText('更多登记选项').click()
   await page.getByLabel('已用重置卡', { exact: true }).fill('2')
   await page.getByLabel('重置卡总费用', { exact: true }).fill('10')
   await page.getByText('保存账号周期').click()
@@ -805,4 +816,37 @@ test('交付按批获取，切换和自动快照复用，重算强制更新，�
   await expect.poll(calls).toBe(5)
   await expect(page.getByText('自动观测 2 个')).toBeVisible()
   await page.screenshot({ path: '../.runtime/delivery25.png', fullPage: true })
+})
+
+test('固定频率复用默认趋势，弹窗暂停，按需模式停止预读且不查询上游', async ({ page }) => {
+  await page.clock.install({ time: new Date(t) })
+  await mount(page)
+  await expect(page.locator('.money-grid')).toBeVisible()
+  const menu = page.getByRole('button', { name: '更新与更多' })
+  const reads = () =>
+    page.evaluate(() => (window as any).calls.filter(([p]: any) => p === 'api/trends').length)
+  await menu.click()
+  await choose(page, '快照刷新频率', '仅手动刷新')
+  await choose(page, '报表重算频率', '每 1 分钟')
+  await page.clock.runFor(6000)
+  expect(await reads()).toBe(0)
+  await page.keyboard.press('Escape')
+  await page.clock.runFor(6500)
+  await expect.poll(reads).toBe(1)
+  await page.getByRole('radio', { name: '分析', exact: true }).click()
+  await page.getByRole('radio', { name: '趋势', exact: true }).click()
+  await page.clock.runFor(500)
+  expect(await reads()).toBe(1)
+  await page.clock.fastForward(65000)
+  await page.clock.runFor(800)
+  await expect.poll(reads).toBe(2)
+  await menu.click()
+  await choose(page, '报表重算频率', '按需计算')
+  await page.keyboard.press('Escape')
+  await page.clock.fastForward(125000)
+  await page.clock.runFor(800)
+  expect(await reads()).toBe(2)
+  expect(
+    await page.evaluate(() => (window as any).calls.some(([p]: any) => p === 'api/refresh')),
+  ).toBe(false)
 })

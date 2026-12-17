@@ -400,6 +400,7 @@ const compact = useCompactTable()
           </p></InfoDialog
         >
         <ZSelect
+          size="small"
           class="filter"
           aria-label="统计维度"
           v-model="by"
@@ -514,6 +515,7 @@ const compact = useCompactTable()
       <div class="controls">
         <span>输入 Token</span>
         <ZSegmented
+          size="small"
           aria-label="异常输入规模"
           v-model="threshold"
           :options="[

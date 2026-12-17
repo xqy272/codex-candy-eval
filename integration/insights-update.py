@@ -1,4 +1,4 @@
-"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.25."""
+"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.26."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 import hashlib
@@ -14,7 +14,7 @@ state = json.loads(state_path.read_text())
 plugin = "cloudops.codex-pool-insights"
 prefix = "/api/admin/plugins/"
 target = "x86_64-unknown-linux-gnu"
-old = ROOT / f"dist/{plugin}-1.4.25-{target}.tar.gz"
+old = ROOT / f"dist/{plugin}-1.4.26-{target}.tar.gz"
 version = json.loads((ROOT / "plugins/pool-insights/plugin.json").read_text())["version"]
 archive = ROOT / f"dist/{plugin}-{version}-{target}.tar.gz"
 payload = archive.read_bytes()
@@ -53,7 +53,7 @@ filters = {"items": [{"name": "Fixture", "key": scope["clientKeyId"], "plan": "*
                        "group": snapshot["bindings"][0], "ids": [snapshot["rows"][0]["id"]]}], "version": None}
 code, result = client.route("api/views", filters)
 assert code == 200 and result["items"] == filters["items"]
-# Create the original v1.4.25 price record before the same-instance switch.
+# Create the original v1.4.26 price record before the same-instance switch.
 ids = [r["id"] for r in snapshot["rows"]]
 code, usage = client.route("api/usage", scope)
 assert code == 200
@@ -233,6 +233,8 @@ code, cleared = client.route('api/journal', {'action':'clear','version':rebuilt[
 assert code == 200 and not cleared['data']['days'] and not cleared['data']['enabled']
 assert client.route('api/rates',{})[1]==saved
 code, summary=client.route('api/economics',{'ids':ids,'estimate':True})
+assert summary["registered"] == 1
+assert abs(summary["costs"][account] - (65/35 + saved['versions'][-1]['config']['fixed']/30/3)) < 0.0001
 assert code==200 and summary['traffic']['requests']>0 and summary['traffic']['speed']>0
 assert sum(r['requests'] for r in summary['hourly'].values())==summary['traffic']['requests']
 code, monthly=client.route('api/trends',{'ids':ids,'window':'week','days':30,'model':'eval-pool'})

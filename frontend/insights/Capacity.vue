@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { ZCard, ZInputNumber, ZButton, ZTag } from '@codex-proxy/ui'
-import { computed, ref } from 'vue'
+import { ZCard, ZDialog, ZInputNumber, ZButton, ZTag } from '@codex-proxy/ui'
+import { computed, ref, nextTick, watch } from 'vue'
 import { effectiveTotals, type Limits } from './limits'
 import { amount } from './economics'
 import Timeline from './Timeline.vue'
+import { trackDialogViewport } from '../src/dialogViewport'
+import { Info, ChevronRight } from '@lucide/vue'
 import type { Usage } from './data'
 import { forecast, label, num, planName, summarize, time, windows, type Account } from './metrics'
 const props = defineProps<{
@@ -28,7 +30,20 @@ const reasons = computed(() => {
 const historical = computed(() =>
   props.rows.filter((a) => a.classified && a.origin === '额度历史' && !a.current),
 )
-const basis = ref(false)
+const dialog = ref<'basis' | 'gaps' | null>(null)
+watch(dialog, (value, _, cleanup) => {
+  if (value) cleanup(trackDialogViewport())
+})
+let selection: { ids: string[]; title: string } | undefined
+function drill(ids: string[], title: string) {
+  selection = { ids, title }
+  dialog.value = null
+}
+function openSelection() {
+  const item = selection
+  selection = undefined
+  if (item) void nextTick(() => emit('show', item.ids, item.title))
+}
 const custom = ref(1)
 const target = ref(85)
 const sizing = computed(() => {
@@ -94,11 +109,12 @@ const caption = computed(() => {
   if (risk.value)
     return (
       (partial.value ? '样本内 · ' : '') +
-      (risk.value.start === props.end ? '当前' : time(risk.value.start)) +
-      ' 预计出现缺口'
+      (risk.value.start === props.end
+        ? '当前预计出现缺口'
+        : '约 ' + waitTime(risk.value.start - props.end) + ' 后出现缺口')
     )
   if (!q.demand) return '所选时段没有预计需求'
-  if (limitedEvidence.value) return '观测有限，样本内暂未见缺口'
+  if (limitedEvidence.value) return '未来 ' + horizonText.value + ' 暂未见缺口'
   return '预计可覆盖未来 ' + horizonText.value
 })
 const reason = (gap: (typeof projection.value.gaps)[number]) =>
@@ -118,7 +134,7 @@ const waitTime = (ms: number) => {
     : Math.floor(mins / 60) + ' 小时' + (mins % 60 ? ' ' + (mins % 60) + ' 分钟' : '')
 }
 const shares = (v: number) => (v > 0 && v < 0.01 ? '<0.01' : num(v))
-const gapOpen = ref(false)
+
 const next = computed(
   () => props.rows.filter((a) => a.recovery).sort((a, b) => a.recovery! - b.recovery!)[0],
 )
@@ -127,7 +143,14 @@ const next = computed(
   <ZCard class="capacity" :class="{ brief: !detail }" :title="planName(plan)">
     <template #actions>
       <div class="controls">
-        <ZTag size="small">{{ rows.length }} 个启用</ZTag>
+        <ZButton
+          v-if="plan"
+          variant="text"
+          size="small"
+          aria-haspopup="dialog"
+          @click="dialog = 'basis'"
+          ><Info :size="14" />预测依据</ZButton
+        >
         <div class="controls" v-if="mode === 'custom' && plan">
           周份额 / 天
           <ZInputNumber
@@ -137,10 +160,36 @@ const next = computed(
             :min="0.01"
             :step="0.1"
           />
+        </div></div
+    ></template>
+    <div class="stack supply">
+      <p v-if="!plan">{{ reasons }}。仅对有效账号等权平均，不折算套餐份数。</p>
+      <section v-if="plan" class="outlook" aria-label="供需预测">
+        <div class="verdict">
+          <i
+            :class="{ alert: risk || !last, unsure: !risk && limitedEvidence }"
+            aria-hidden="true"
+          />
+          <strong :class="{ warn: risk }">{{ caption }}</strong>
+          <ZButton
+            v-if="limitedEvidence"
+            variant="text"
+            size="small"
+            class="quality"
+            aria-haspopup="dialog"
+            @click="dialog = 'basis'"
+            >{{ partial ? '覆盖不全' : '样本有限' }}</ZButton
+          >
+        </div>
+        <div class="demand" v-if="risk">
+          <span>{{ risk.recovered ? time(risk.recovered) + ' 预计恢复' : '本时段内未恢复' }}</span>
+          <ZButton size="small" variant="link" aria-haspopup="dialog" @click="dialog = 'gaps'"
+            >{{ projection.gaps.length }} 次缺口<ChevronRight :size="14"
+          /></ZButton>
         </div>
         <ZButton
-          v-if="next"
-          type="primary"
+          v-else-if="next"
+          size="small"
           variant="link"
           @click="
             emit(
@@ -149,127 +198,39 @@ const next = computed(
               '下一次可能恢复',
             )
           "
-        >
-          可能恢复 {{ time(next.recovery) }}
-        </ZButton>
-        <small v-else-if="rows.some((a) => a.state === '受限')">受限账号缺少恢复时间</small>
-      </div></template
-    >
-    <div class="stack">
-      <p v-if="historical.length">
-        含 {{ historical.length }} 个按历史套餐归类的账号，最早记录
-        {{ time(Math.min(...historical.map((a) => a.at!))) }}。份数按该套餐估算。
-      </p>
-      <p v-if="!plan">{{ reasons }}。仅对有效账号等权平均，不折算套餐份数。</p>
-      <section v-if="plan" class="outlook" aria-label="供需预测">
-        <div class="verdict">
+          >{{ time(next.recovery) }} 有账号可恢复<ChevronRight :size="14"
+        /></ZButton>
+        <span v-else-if="rows.some((a) => a.state === '受限')" class="warn">恢复时间未知</span>
+      </section>
+      <div v-if="plan" class="limit-summary">
+        <div>
           <small
-            >未来 {{ horizonText }} · {{ projection.dual ? '5H 与周额度' : '周额度' }} ·
-            {{ projection.included }} / {{ projection.total }} 个账号</small
-          >
-          <strong :class="{ warn: risk || limitedEvidence || !last }">{{ caption }}</strong>
-          <small v-if="risk && risk.start > end"
-            >从快照起可持续约 {{ waitTime(risk.start - end) }}</small
-          >
-          <ZButton
-            v-if="risk"
-            variant="link"
-            @click="emit('show', blockedIds(risk), '首次缺口 · ' + reason(risk))"
-            >{{ reason(risk) }}</ZButton
-          >
-          <small v-else-if="last">期末周余量 {{ shares(last.left) }} 份</small>
-          <small v-else>有足够观测后再估算供需</small>
-        </div>
-        <div v-if="risk" class="recovery">
-          <small
-            >首次恢复<template v-if="risk.recovered">
-              · {{ risk.estimatedReset ? '模拟重置' : '按已知重置' }}</template
+            >当前可用估值<span
+              v-if="effective.usd.count && effective.usd.count < effective.total"
+              class="warn"
+              :title="'仅覆盖 ' + effective.usd.count + ' / ' + effective.total + ' 个账号'"
+            >
+              · 部分</span
             ></small
           >
-          <b>{{ risk.recovered ? time(risk.recovered) : '本时段内未恢复' }}</b>
-          <ZButton
-            v-if="risk.recovered"
-            variant="link"
-            @click="emit('show', risk.restored, '恢复供给的账号')"
-            >等待 {{ waitTime(risk.recovered - risk.start) }} ·
-            {{ risk.restored.length }} 个账号</ZButton
-          >
-        </div>
-        <div class="demand" v-if="last && coverage !== null">
-          <div class="line">
-            <small>预计需求覆盖</small
-            ><b :class="{ warn: risk }">{{ risk && coverage > 99.9 ? '>99.9' : num(coverage) }}%</b>
-          </div>
-          <span class="track" :class="{ shortage: risk }"
-            ><i :style="{ width: coverage + '%' }"
-          /></span>
-          <div class="line">
-            <small>需求 {{ shares(projection.demand) }} 周份额</small>
-            <ZButton v-if="risk" variant="link" :aria-expanded="gapOpen" @click="gapOpen = !gapOpen"
-              >{{ projection.gaps.length }} 次缺口 · 共 {{ shares(last.gap) }} 份
-              {{ gapOpen ? '收起' : '查看' }}</ZButton
-            >
-            <small v-else>预计可满足 {{ shares(projection.demand - last.gap) }} 份</small>
-          </div>
-        </div>
-      </section>
-      <div v-if="risk && gapOpen" class="outages">
-        <div v-for="g in projection.gaps" :key="g.start" class="line">
-          <ZButton
-            variant="link"
-            @click="emit('show', blockedIds(g), time(g.start) + ' · ' + reason(g))"
-            >{{ time(g.start) }} · {{ reason(g) }}</ZButton
-          >
-          <small>缺 {{ shares(g.missing) }} 周份额</small>
-          <small v-if="g.recovered"
-            >{{ time(g.recovered) }} 恢复 · {{ g.estimatedReset ? '模拟重置' : '已知重置' }} · 等待
-            {{ waitTime(g.recovered - g.start) }}</small
-          >
-          <small v-else>本时段内未恢复</small>
-        </div>
-      </div>
-      <div v-if="plan" class="controls confidence">
-        <small v-if="scenario">按相同 Token 量模拟 {{ scenario }}</small>
-        <small v-if="projection.dual">同时检查两窗 {{ projection.dualCount }} 个账号</small>
-        <small v-if="projection.inferred">首次按已知时间重置，后续假设每 5 小时重置</small>
-        <ZButton
-          v-if="projection.unmatched.length"
-          variant="link"
-          @click="emit('show', projection.unmatched, '5H 配对样本不足')"
-          >{{ projection.unmatched.length }} 个缺少 5H 配对，仅计已知限制</ZButton
-        >
-        <small v-if="projection.sparse && mode !== 'custom'" class="warn"
-          >{{ projection.sparse }} 个周额度观测不足 12h，{{
-            mode === 'observed' ? '外推可能偏高' : '消耗可能低估'
-          }}</small
-        >
-      </div>
-      <div v-if="estimates.size && plan" class="limit-summary">
-        <div>
-          <small>当前可用 · API 估值</small><strong>{{ amount(effective.usd.value) }}</strong>
-          <small>覆盖 {{ effective.usd.count }} / {{ effective.total }} 个启用账号</small>
+          <strong>{{ amount(effective.usd.value) }}</strong>
         </div>
         <div>
-          <small>有效 5H 余量</small
-          ><strong>{{
+          <small>有效 5H 余量</small>
+          <strong>{{
             effective.shares.value == null ? '—' : num(effective.shares.value) + ' 份'
           }}</strong>
-          <small
-            >折合完整 5H · {{ effective.shares.count }} 个账号<template v-if="effective.fallback">
-              · {{ effective.fallback }} 个按估值换算</template
-            ></small
-          >
         </div>
         <div>
-          <small>周剩余 · API 估值</small><strong>{{ amount(effective.week.value) }}</strong>
-          <small>覆盖 {{ effective.week.count }} 个账号</small>
+          <small>周剩余估值</small>
+          <strong>{{ amount(effective.week.value) }}</strong>
         </div>
-        <ZButton
-          v-if="effective.capped.length"
-          variant="link"
-          @click="emit('show', effective.capped, '周窗限制')"
-          >周窗限制 {{ effective.capped.length }} 个</ZButton
-        >
+        <div>
+          <small>预计需求覆盖</small>
+          <strong :class="{ warn: risk }">{{
+            coverage === null ? '—' : (risk && coverage > 99.9 ? '>99.9' : num(coverage)) + '%'
+          }}</strong>
+        </div>
       </div>
       <div class="pair balances">
         <div class="stat" v-for="(s, index) in stats" :key="s.k">
@@ -324,17 +285,7 @@ const next = computed(
               :style="{ width: (100 * s.referenceShares) / (s.applicable || 1) + '%' }"
             />
           </span>
-          <div class="line compact-caption">
-            <span
-              >实测 {{ s.known }} / {{ s.applicable
-              }}<template v-if="s.unknown"> · 未知 {{ s.unknown }}</template></span
-            >
-            <span v-if="plan">24h 消耗 {{ s.samples ? num(s.total / 100) + ' 份' : '—' }}</span>
-          </div>
           <div v-if="s.references" class="compact-caption">
-            <template v-if="plan && s.known && includeIdle"
-              >实测 {{ num(s.shares) }} 份 +
-            </template>
             <ZButton
               variant="link"
               @click="
@@ -353,6 +304,10 @@ const next = computed(
             >
             <span v-if="!includeIdle">（未计入）</span>
           </div>
+          <small v-else-if="!plan || s.known < s.applicable || s.unknown"
+            >实测 {{ s.known }} / {{ s.applicable
+            }}<template v-if="s.unknown"> · 未知 {{ s.unknown }}</template></small
+          >
           <small v-if="past[index].length" class="reference-amount"
             >{{
               past[index].length === 1
@@ -360,9 +315,6 @@ const next = computed(
                 : past[index].length + ' 个旧读数，点此查看时间'
             }}
             · 未计入实测</small
-          >
-          <span class="compact-caption" v-if="plan && s.frozen"
-            >含受限账号余量 {{ num(s.frozen) }} 份</span
           >
         </div>
       </div>
@@ -375,18 +327,6 @@ const next = computed(
           :horizon="horizon"
           @show="(ids, t) => emit('show', ids, t)"
         />
-        <div class="controls exclusions" v-if="partial">
-          <span>未覆盖整组</span>
-          <ZButton
-            type="primary"
-            variant="link"
-            v-for="[reason, ids] in projection.excluded"
-            :key="reason"
-            @click="emit('show', ids, '未纳入推演 · ' + reason)"
-          >
-            {{ reason }} · {{ ids.length }} 个
-          </ZButton>
-        </div>
         <div v-if="detail" class="line cost-note">
           <div class="controls">
             目标周利用率
@@ -409,138 +349,271 @@ const next = computed(
           </div>
           <span v-else>观测不足，暂不估算所需账号数</span>
         </div>
-        <ZButton
-          class="basis"
-          size="small"
-          variant="text"
-          :aria-expanded="basis"
-          @click="basis = !basis"
-          >{{ basis ? '收起依据' : '预测依据与覆盖' }}</ZButton
-        >
-        <div v-if="basis" class="stack">
-          <p>
-            左侧用独立刻度表示已观测的小时增量。右侧只推算纳入账号，按周重置先后消耗。每个账号的首次重置采用
-            CPR 时间，之后假设每 5
-            小时补满短窗。两窗都可用才恢复供给。缺口逐段累计，后续恢复不冲减已错过的需求。
-          </p>
-          <p>
-            常态取过去一天的可观测增量除以 24，忙时用峰值小时，两者及按请求分布至少需要 3
-            段有效周增量。按请求分布沿用同组账号过去 24
-            小时的请求占比分配各小时需求，跨天重复。按观测速率至少需要 1
-            小时同套餐增量。自定义输入每天的周份额。
-          </p>
-          <p>
-            一周份额相当于同套餐单号完整周额度。每个账号按近一天两窗同时正增至少 3
-            段的小时数据估算消耗比例。有效 5H
-            份数优先用双窗消耗比约束，缺配对时参考美元估值。供需预测在配对不足时仍保留已知的 5H
-            阻塞，但可能漏掉新的短时缺口。闲置推算只用于余量展示。
-          </p>
-          <p>
-            账号数按当前情景的日需求乘 7，再除以目标利用率向上取整。未考虑并发与峰值。模型情景按等量
-            Token 在各窗消耗的百分点换算，需求和缺口都以近期组合的周份额为单位。API
-            金额独立估算，不决定消耗速度。
-          </p>
-        </div>
       </template>
-    </div></ZCard
+    </div>
+  </ZCard>
+  <ZDialog
+    :model-value="dialog !== null"
+    @closed="openSelection"
+    :title="planName(plan) + (dialog === 'gaps' ? ' · 供给缺口' : ' · 预测依据')"
+    width="40rem"
+    :draggable="false"
+    @update:model-value="
+      (v) => {
+        if (!v) dialog = null
+      }
+    "
   >
+    <div v-if="dialog === 'gaps'" class="outages stack info-body">
+      <div v-if="last" class="line">
+        <b>未来 {{ horizonText }} · 共缺 {{ shares(last.gap) }} 周份额</b>
+        <span v-if="risk && risk.start > end">还可持续约 {{ waitTime(risk.start - end) }}</span>
+      </div>
+      <article v-for="g in projection.gaps" :key="g.start">
+        <div class="line">
+          <b>{{ time(g.start) }} 出现缺口</b
+          ><span class="warn">缺 {{ shares(g.missing) }} 周份额</span>
+        </div>
+        <ZButton variant="link" @click="drill(blockedIds(g), time(g.start) + ' · ' + reason(g))"
+          >{{ reason(g) }} <ChevronRight :size="14"
+        /></ZButton>
+        <div v-if="g.recovered" class="line">
+          <span
+            >{{ time(g.recovered) }} 恢复 · {{ g.estimatedReset ? '模拟重置' : '已知重置' }}</span
+          >
+          <ZButton variant="link" @click="drill(g.restored, '恢复供给的账号')"
+            >等待 {{ waitTime(g.recovered - g.start) }} · {{ g.restored.length }} 个账号</ZButton
+          >
+        </div>
+        <span v-else>本时段内未恢复</span>
+      </article>
+    </div>
+    <div v-else-if="dialog === 'basis'" class="stack info-body">
+      <div class="line">
+        <b>未来 {{ horizonText }} · {{ projection.dual ? '5H 与周额度' : '周额度' }}</b
+        ><ZTag>{{ projection.included }} / {{ projection.total }} 个账号</ZTag>
+      </div>
+      <p v-if="scenario">按相同 Token 量模拟 {{ scenario }}</p>
+      <p v-if="last">
+        预计需求 {{ shares(projection.demand) }} 周份额，预计可满足
+        {{ shares(projection.demand - last.gap) }} 份，期末周余量 {{ shares(last.left) }} 份。
+      </p>
+      <p v-if="projection.dual">
+        同时检查两窗 {{ projection.dualCount }} 个账号。{{
+          projection.inferred ? '含模拟重置。' : ''
+        }}
+      </p>
+      <div v-if="projection.unmatched.length">
+        <ZButton variant="link" @click="drill(projection.unmatched, '5H 配对样本不足')"
+          >{{ projection.unmatched.length }} 个缺少 5H 配对，仅计已知限制</ZButton
+        >
+      </div>
+      <p v-if="projection.sparse && mode !== 'custom'" class="warn">
+        {{ projection.sparse }} 个账号周额度观测不足 12 小时，{{
+          mode === 'observed' ? '外推可能偏高' : '消耗可能低估'
+        }}。
+      </p>
+      <p v-if="historical.length">
+        {{ historical.length }} 个账号按历史套餐归类，最早记录
+        {{ time(Math.min(...historical.map((a) => a.at!))) }}。
+      </p>
+      <div class="controls exclusions" v-if="partial">
+        <span>未覆盖整组</span>
+        <ZButton
+          type="primary"
+          variant="link"
+          v-for="[reason, ids] in projection.excluded"
+          :key="reason"
+          @click="drill(ids, '未纳入推演 · ' + reason)"
+        >
+          {{ reason }} · {{ ids.length }} 个
+        </ZButton>
+      </div>
+
+      <b>额度与估值</b>
+      <div v-for="s in stats" :key="s.k" class="line">
+        <span>{{ label[s.k] }} · 实测 {{ s.known }} / {{ s.applicable }}</span>
+        <span v-if="s.known">实测余量 {{ num(s.shares) }} 份</span>
+        <span v-if="s.frozen">受限账号余量 {{ num(s.frozen) }} 份</span>
+        <span>24h 消耗 {{ s.samples ? num(s.total / 100) + ' 份' : '—' }}</span>
+      </div>
+      <p v-if="estimates.size">
+        当前 API 估值覆盖 {{ effective.usd.count }} / {{ effective.total }} 个账号，周估值覆盖
+        {{ effective.week.count }} 个。有效 5H 余量覆盖 {{ effective.shares.count }} 个，其中
+        {{ effective.fallback }} 个按美元估值换算。
+      </p>
+      <div class="controls">
+        <ZButton
+          variant="link"
+          v-if="effective.capped.length"
+          @click="drill(effective.capped, '周窗限制')"
+          >周窗限制 {{ effective.capped.length }} 个</ZButton
+        >
+        <ZButton
+          variant="link"
+          v-if="next"
+          @click="
+            drill(
+              rows.filter((a) => a.recovery === next?.recovery).map((a) => a.row.id),
+              '下一次可能恢复',
+            )
+          "
+          >{{ time(next.recovery) }} 有账号可恢复</ZButton
+        >
+      </div>
+      <b>如何阅读图表</b>
+      <p>
+        斜纹表示缺测，绿色虚线为已知重置，灰色点线为模拟重置，橙色区间表示供给不足。选中时点后按回车或点击图表可查看账号。
+      </p>
+      <p>
+        左侧用独立刻度表示已观测的小时增量。右侧只推算纳入账号，按周重置先后消耗。每个账号的首次重置采用
+        CPR 时间，之后假设每 5
+        小时补满短窗。两窗都可用才恢复供给。缺口逐段累计，后续恢复不冲减已错过的需求。
+      </p>
+      <p>
+        常态取过去一天的可观测增量除以 24，忙时用峰值小时，两者及按请求分布至少需要 3
+        段有效周增量。按请求分布沿用同组账号过去 24
+        小时的请求占比分配各小时需求，跨天重复。按观测速率至少需要 1
+        小时同套餐增量。自定义输入每天的周份额。
+      </p>
+      <p>
+        一周份额相当于同套餐单号完整周额度。每个账号按近一天两窗同时正增至少 3
+        段的小时数据估算消耗比例。有效 5H
+        份数优先用双窗消耗比约束，缺配对时参考美元估值。供需预测在配对不足时仍保留已知的 5H
+        阻塞，但可能漏掉新的短时缺口。闲置推算只用于余量展示。
+      </p>
+      <p>
+        账号数按当前情景的日需求乘 7，再除以目标利用率向上取整。未考虑并发与峰值。模型情景按等量
+        Token 在各窗消耗的百分点换算，需求和缺口都以近期组合的周份额为单位。API
+        金额独立估算，不决定消耗速度。
+      </p>
+    </div>
+  </ZDialog>
 </template>
 <style scoped>
-.outlook {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(240px, 35%);
-  gap: 12px 24px;
-  padding: 4px 0 12px;
-  border-bottom: 1px solid var(--edge);
+.supply {
+  gap: 16px;
+}
+.outlook,
+.verdict,
+.demand {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  gap: 6px 12px;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
-.verdict,
-.recovery,
-.demand {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-  justify-items: start;
+.outlook {
+  min-height: 32px;
 }
-.verdict strong {
+.outlook .verdict strong {
+  font-size: 18px;
   margin: 0;
+  line-height: 1.4;
+  letter-spacing: -0.015em;
 }
-.recovery b,
-.demand b {
+.verdict i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  color: var(--teal);
+  background: currentColor;
+  box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 10%, transparent);
+  margin-left: 4px;
+}
+.verdict i.alert {
+  color: var(--signal);
+}
+.verdict i.unsure {
+  color: var(--muted);
+}
+.quality {
+  color: var(--signal);
+  background: color-mix(in srgb, var(--signal) 8%, transparent);
+}
+.demand {
+  font-size: 13px;
+}
+.limit-summary {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0;
+  align-items: center;
+  background: var(--tint);
+  border: none;
+  border-radius: 10px;
+  padding: 16px 0;
+}
+.limit-summary > div {
+  min-width: 0;
+  gap: 4px;
+  padding: 0 clamp(12px, 2vw, 28px);
+}
+.limit-summary > div + div {
+  border-left: 1px solid var(--edge);
+}
+.limit-summary small {
+  font-size: 13px;
+  color: var(--muted);
+}
+.limit-summary strong {
+  font-size: clamp(20px, 2vw, 28px);
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+}
+.balances .stat {
+  gap: 3px;
+}
+.balances .stat strong {
   font-size: 17px;
 }
-.demand {
-  grid-column: 3;
-  justify-items: stretch;
+.balances .track {
+  height: 6px;
 }
-.demand .track {
-  height: 7px;
-}
-.demand .track i {
-  height: 100%;
-  background: var(--teal);
-}
-.demand .track.shortage {
-  background: var(--signal);
-}
-.confidence {
-  gap: 4px 18px;
-  overflow-wrap: anywhere;
-}
-.confidence:empty {
-  display: none;
-}
-.outages {
-  max-height: 220px;
-  overflow: auto;
-  padding: 6px 10px;
-  background: var(--tint);
-  border-radius: 8px;
-}
-.outages .line + .line {
+.outages article {
   border-top: 1px solid var(--edge);
+  padding-top: 10px;
 }
 .cost-note small {
   display: block;
 }
-.limit-summary {
-  padding: 12px 16px;
-  gap: 10px;
-  align-items: center;
+.info-body {
+  overflow-wrap: anywhere;
 }
-.limit-summary strong {
-  font-size: 20px;
-}
-@media (max-width: 960px) {
-  .outlook {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+@media (max-width: 690px) {
+  .supply {
+    gap: 12px;
   }
-  .demand {
-    grid-column: auto;
-  }
-  .outlook:has(.recovery) .demand {
-    grid-column: 1/-1;
-  }
-}
-@media (max-width: 680px) {
-  .outlook {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
+  .outlook .verdict strong {
+    font-size: 16px;
   }
   .limit-summary {
-    padding: 10px;
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 16px;
+    padding-block: 12px;
   }
-  .limit-summary div {
-    grid-template-columns: 1fr auto;
-    align-items: center;
+  .limit-summary > div:nth-child(odd) {
+    border-left: none;
   }
-  .limit-summary div small:last-child {
-    grid-column: 1/-1;
+  .limit-summary > div {
+    padding: 0 10px;
   }
   .limit-summary strong {
-    font-size: 16px;
+    font-size: clamp(16px, 4vw, 20px);
+  }
+  .limit-summary small {
+    font-size: 12px;
+  }
+  .balances .stat + .stat {
+    border: 0;
+    padding-top: 0;
+  }
+  .balances {
+    gap: 6px;
+  }
+  .demand {
+    justify-content: space-between;
+    width: 100%;
   }
 }
 </style>

@@ -1,19 +1,21 @@
 export const dayMs = 86400000
+export type Charge = { day: number; amount: number; kind: 'renewal' | 'card' }
 export type Purchase = {
   start: number
   last: number | null
   offset: number
-  days: number
+  days: number | null
   price: number
   grace: number
   cards: number
   cardCost: number
+  charges?: Charge[]
 }
 export type LifeReport = {
   id: string
   version: number | null
   purchase: Purchase | null
-  defaults: [number, number] | null
+  defaults: [number, number | null] | null
   start: number
   end: number
   today: number
@@ -43,18 +45,41 @@ export type LifeReport = {
 export const dateText = (day: number) => new Date(day * dayMs).toISOString().slice(0, 10)
 export const ordinal = (date: string) => Date.parse(date + 'T00:00:00Z') / dayMs
 export const localDay = (t: number, offset: number) => Math.floor((t + offset * 60000) / dayMs)
+export function newPurchase(r: LifeReport): Purchase {
+  if (r.purchase)
+    return { ...r.purchase, charges: r.purchase.charges?.map((c) => ({ ...c })) ?? [] }
+  return {
+    start: r.first == null ? r.today : localDay(r.first, r.offset),
+    offset: r.offset,
+    price: r.defaults?.[0] ?? 0,
+    days: null,
+    last: null,
+    grace: 0,
+    cards: 0,
+    cardCost: 0,
+    charges: [],
+  }
+}
+export function invested(p: Purchase) {
+  return p.price + p.cardCost + (p.charges ?? []).reduce((total, c) => total + c.amount, 0)
+}
 export function lifeStats(r: LifeReport) {
   const p = r.purchase
   const start = r.first != null ? localDay(r.first, r.offset) : null
   const observed = start !== null && r.last != null ? localDay(r.last, r.offset) - start + 1 : null
   const elapsed = p ? (p.last ?? r.today) - p.start + 1 : observed
   const work = p
-    ? p.price + p.cardCost
-    : r.defaults && r.defaults[0] > 0 && elapsed && elapsed <= r.defaults[1] && !r.partial
+    ? invested(p)
+    : r.defaults &&
+        r.defaults[0] > 0 &&
+        elapsed &&
+        r.defaults[1] &&
+        elapsed <= r.defaults[1] &&
+        !r.partial
       ? r.defaults[0]
       : null
-  const days = elapsed !== null && p ? elapsed - p.days : null
-  const deadline = p ? p.start + p.days + p.grace - 1 : null
+  const days = elapsed !== null && p?.days ? elapsed - p.days : null
+  const deadline = p?.days ? p.start + p.days + p.grace - 1 : null
   const plans = new Set(r.cycles.map((c) => c.plan))
   const same = plans.size === 1 && !plans.has('') && !plans.has('unknown')
   const shares = same ? r.cycles.reduce((s, c) => s + c.points, 0) / 100 : null

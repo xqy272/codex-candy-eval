@@ -98,7 +98,7 @@ const invalid = computed(() => {
   )
     return '模型 ID 必须唯一且不能有空格。'
   if ([c.purchase, ...Object.values(c.overrides)].some((p) => !Number.isInteger(p.days)))
-    return '订阅天数请填写整数。'
+    return '分摊天数请填写整数。'
   return ''
 })
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v))
@@ -171,7 +171,7 @@ onMounted(() => sync())
         <div class="controls">
           <InfoDialog title="成本说明">
             <p>
-              成本与价格一起保存。采购价按天摊销，风险准备金只计采购价。固定开销在已保存的全部订阅账号间均分，含停用账号。新增账号后需重新保存。
+              已登记账号按累计实付和持有天数分摊。默认价和单独定价用于未登记账号，按假设天数分摊并计入风险准备金。固定开销在已保存的全部订阅账号间均分，含停用账号。新增账号后需重新保存。
             </p>
             <p>
               共享 Key 按 API 等价值乘单价计算，其他 Key 仅计成本。自动估算可用 CPR
@@ -218,7 +218,7 @@ onMounted(() => sync())
           >
           <div class="price-grid">
             <div>
-              <small>单号采购价 · 元</small
+              <small>默认采购价 · 元</small
               ><ZInputNumber
                 aria-label="单号采购价"
                 v-model="draft.purchase.price"
@@ -228,32 +228,12 @@ onMounted(() => sync())
               />
             </div>
             <div>
-              <small>订阅天数</small
-              ><ZInputNumber
-                aria-label="订阅天数"
-                v-model="draft.purchase.days"
-                :min="1"
-                :max="3660"
-                :precision="0"
-              />
-            </div>
-            <div>
               <small>固定开销 · 元 / 30 天</small
               ><ZInputNumber
                 aria-label="固定开销"
                 v-model="draft.fixed"
                 :min="0"
                 :max="1000000"
-                :precision="2"
-              />
-            </div>
-            <div>
-              <small>采购风险准备金 · %</small
-              ><ZInputNumber
-                aria-label="采购风险准备金"
-                v-model="draft.risk"
-                :min="0"
-                :max="100"
                 :precision="2"
               />
             </div>
@@ -269,6 +249,33 @@ onMounted(() => sync())
               />
             </div>
           </div>
+          <details class="assumptions">
+            <summary>
+              未登记账号的分摊假设 · {{ draft.purchase.days }} 天 · 准备金 {{ draft.risk }}%
+            </summary>
+            <div class="price-grid">
+              <div>
+                <small>分摊天数</small
+                ><ZInputNumber
+                  aria-label="分摊天数"
+                  v-model="draft.purchase.days"
+                  :min="1"
+                  :max="3660"
+                  :precision="0"
+                />
+              </div>
+              <div>
+                <small>采购风险准备金 · %</small
+                ><ZInputNumber
+                  aria-label="采购风险准备金"
+                  v-model="draft.risk"
+                  :min="0"
+                  :max="100"
+                  :precision="2"
+                />
+              </div>
+            </div>
+          </details>
           <span>本次保存覆盖 {{ members.length }} 个订阅账号，含停用账号。</span>
           <h3>共享 Key</h3>
           <ZSelect
@@ -291,7 +298,7 @@ onMounted(() => sync())
             >
           </div>
           <small>仅选择参与共享补贴的 Key，未选中的用量计为自用。</small>
-          <h3>单独采购价</h3>
+          <h3>单独定价 · 未登记账号</h3>
           <div class="controls">
             <ZSelect
               class="wide-field"

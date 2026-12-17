@@ -17,17 +17,37 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ChargeKind {
+    Renewal,
+    Card,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Charge {
+    day: i64,
+    kind: ChargeKind,
+    amount: f64,
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Purchase {
     // Calendar-day numbers, inclusive. Preserve the reporting offset on later reads.
     start: i64,
     last: Option<i64>,
     offset: i64,
-    days: i64,
+    days: Option<i64>,
     price: f64,
+    #[serde(default)]
     grace: i64,
+    #[serde(default)]
     cards: u16,
+    #[serde(default)]
     card_cost: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    charges: Vec<Charge>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -51,11 +71,18 @@ impl Purchase {
         let today = day(now, self.offset);
         (1..=today).contains(&self.start)
             && self.last.is_none_or(|d| (self.start..=today).contains(&d))
-            && (1..=3660).contains(&self.days)
+            && self.days.is_none_or(|days| (1..=3660).contains(&days))
             && (0..=366).contains(&self.grace)
+            && (self.days.is_some() || self.grace == 0)
             && (0.0..=1_000_000.).contains(&self.price)
             && (0.0..=1_000_000.).contains(&self.card_cost)
             && (self.cards > 0 || self.card_cost == 0.)
+            && self.charges.len() <= 48
+            && self.charges.iter().all(|charge| {
+                (self.start..=self.last.unwrap_or(today)).contains(&charge.day)
+                    && charge.amount > 0.
+                    && charge.amount <= 1_000_000.
+            })
     }
 }
 
@@ -133,7 +160,10 @@ struct Period {
     end: i64,
     service: Service,
 }
-async fn period(host: &HostClient, id: &str, offset: i64, now: i64) -> Result<Period, PluginFault> {
+async fn registration(
+    host: &HostClient,
+    id: &str,
+) -> Result<(Option<u64>, Option<Purchase>), PluginFault> {
     let namespace = "lifespan".to_owned();
     let get = StateGetRequest {
         namespace,
@@ -144,13 +174,49 @@ async fn period(host: &HostClient, id: &str, offset: i64, now: i64) -> Result<Pe
         .await
         .map_err(SessionError::into_plugin_fault)?;
     let result: StateGetResult = serde_json::from_value(reply.result).map_err(|_| invalid())?;
-    let (version, purchase): (Option<u64>, Option<Purchase>) = match result.record {
+    Ok(match result.record {
         Some(r) => (
             Some(r.version),
             Some(serde_json::from_value(r.value).map_err(|_| invalid())?),
         ),
         None => (None, None),
-    };
+    })
+}
+
+#[derive(Clone)]
+pub struct Allocation {
+    pub start: i64,
+    pub end: i64,
+    pub daily: f64,
+}
+
+impl Purchase {
+    fn allocation(&self, now: i64) -> Result<Allocation, PluginFault> {
+        if !self.valid(now) {
+            return Err(invalid());
+        }
+        let stop = self.last.unwrap_or_else(|| day(now, self.offset)) + 1;
+        let extra: f64 = self.charges.iter().map(|c| c.amount).sum();
+        Ok(Allocation {
+            start: midnight(self.start, self.offset),
+            end: midnight(stop, self.offset),
+            daily: (self.price + self.card_cost + extra) / (stop - self.start) as f64,
+        })
+    }
+}
+
+// The history scan is capped at 366 days, but cost allocation spans the entire registration.
+pub async fn allocation(
+    host: &HostClient,
+    id: &str,
+    now: i64,
+) -> Result<Option<Allocation>, PluginFault> {
+    let (_, purchase) = registration(host, id).await?;
+    purchase.map(|p| p.allocation(now)).transpose()
+}
+
+async fn period(host: &HostClient, id: &str, offset: i64, now: i64) -> Result<Period, PluginFault> {
+    let (version, purchase) = registration(host, id).await?;
     let offset = purchase.as_ref().map_or(offset, |p| p.offset);
     let today = day(now, offset);
     let last = purchase.as_ref().and_then(|p| p.last).unwrap_or(today);
@@ -313,11 +379,12 @@ mod tests {
             start: 92,
             last: Some(97),
             offset: 480,
-            days: 30,
+            days: Some(30),
             price: 60.,
             grace: 7,
             cards: 0,
             card_cost: 0.,
+            charges: Vec::new(),
         };
         assert!(p.valid(now));
         p.card_cost = 1.;
@@ -328,5 +395,50 @@ mod tests {
         assert!(!p.valid(now));
         p.last = Some(102);
         assert!(!p.valid(now));
+    }
+
+    #[test]
+    fn price_only_registration_and_dated_charges() {
+        let mut p: Purchase =
+            serde_json::from_value(json!({"start":92,"offset":0,"price":30})).unwrap();
+        let now = 100 * DAY;
+        assert!(p.valid(now) && p.days.is_none());
+        p.charges.push(Charge {
+            day: 100,
+            kind: ChargeKind::Renewal,
+            amount: 15.,
+        });
+        assert!(p.valid(now));
+        p.last = Some(99);
+        assert!(!p.valid(now));
+        p.charges[0].day = 99;
+        assert!(p.valid(now));
+        p.charges[0].amount = -1.;
+        assert!(!p.valid(now));
+    }
+
+    #[test]
+    fn legacy_purchase_round_trips_without_new_fields() {
+        let old = json!({"start":90,"last":null,"offset":480,"days":30,"grace":7,
+            "price":60.,"cards":1,"cardCost":5.});
+        let purchase: Purchase = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(json!(purchase), old);
+    }
+    #[test]
+    fn allocation_uses_inclusive_local_dates_without_scan_limit() {
+        let now = 499 * DAY + 18 * history::HOUR;
+        let mut p: Purchase = serde_json::from_value(json!({
+            "start":1,"offset":480,"price":450,"cards":1,"cardCost":10,
+            "charges":[{"day":4,"kind":"renewal","amount":35},{"day":5,"kind":"card","amount":5}]
+        }))
+        .unwrap();
+        let active = p.allocation(now).unwrap();
+        assert_eq!(active.start, midnight(1, 480));
+        assert_eq!(active.end, midnight(501, 480));
+        assert_eq!(active.daily, 1.);
+        p.last = Some(100);
+        let closed = p.allocation(now).unwrap();
+        assert_eq!(closed.end, midnight(101, 480));
+        assert_eq!(closed.daily, 5.);
     }
 }

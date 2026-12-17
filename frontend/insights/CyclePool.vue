@@ -1,10 +1,22 @@
 <script setup lang="ts">
-import { computed, ref, watch, shallowReactive } from 'vue'
-import { ZCard, ZButton, ZDialog, ZTable, ZTag, ZSelect, ZInput, ZEmpty } from '@codex-proxy/ui'
+import { computed, ref, watch, shallowReactive, onUnmounted } from 'vue'
+import {
+  ZCard,
+  ZButton,
+  ZDialog,
+  ZTable,
+  ZTag,
+  ZSelect,
+  ZInput,
+  ZEmpty,
+  ZCheckbox,
+  ZInputNumber,
+} from '@codex-proxy/ui'
 import { trackDialogViewport } from '../src/dialogViewport'
-import { readDelivery, previousDelivery, recomputation } from './reports'
+import { readDelivery, previousDelivery, recomputation, updateDelivery } from './reports'
+import { post } from './data'
 import { type Account, num, planName, time } from './metrics'
-import { lifeStats, dateText, localDay, type LifeReport } from './lifespan'
+import { lifeStats, localDay, newPurchase, dateText, type LifeReport } from './lifespan'
 import { amount } from './economics'
 import { useCompactTable } from './layout'
 import Lifespan from './Lifespan.vue'
@@ -58,7 +70,7 @@ watch(
     const now = Date.now()
     updated.value = now
     reports.clear()
-    selected.value = ''
+    if (scope.value !== previous?.[0]) selected.value = ''
     for (const a of members.value) {
       const id = a.row.id
       const entry = previousDelivery(id, offset)
@@ -138,21 +150,127 @@ const term = ref(''),
 const rows = computed(() => {
   const q = term.value.toLowerCase().trim()
   const metric = (a: (typeof lines.value)[number]) =>
-    sort.value === '每份周额度成本'
-      ? -(a.stats.shareCost ?? Infinity)
-      : sort.value === '每活跃日成本'
-        ? -(a.stats.activeCost ?? Infinity)
-        : sort.value === '观测跨度'
-          ? (a.stats.observed ?? -1)
-          : sort.value === '周额度'
-            ? (a.stats.shares ?? -1)
-            : sort.value === '成功请求'
-              ? a.r.success
-              : a.r.active
+    sort.value === '累计投入'
+      ? a.r.purchase
+        ? (a.stats.work ?? -1)
+        : -1
+      : sort.value === '日均支出'
+        ? -(a.r.purchase ? (a.stats.calendarCost ?? Infinity) : Infinity)
+        : sort.value === '交付价值'
+          ? a.r.priced
+            ? (a.r.reference ?? -1)
+            : -1
+          : sort.value === '每份周额度成本'
+            ? -(a.stats.shareCost ?? Infinity)
+            : sort.value === '每活跃日成本'
+              ? -(a.stats.activeCost ?? Infinity)
+              : sort.value === '统计天数'
+                ? (a.stats.elapsed ?? -1)
+                : sort.value === '周额度'
+                  ? (a.stats.shares ?? -1)
+                  : sort.value === '成功请求'
+                    ? a.r.success
+                    : a.r.active
   return lines.value
     .filter((a) => (a.name + ' ' + a.id).toLowerCase().includes(q))
     .sort((a, b) => metric(b) - metric(a) || a.name.localeCompare(b.name))
 })
+const batch = ref(false)
+const registering = ref(false)
+const price = ref(0)
+const chosen = shallowReactive(new Set<string>())
+const eligible = computed(() =>
+  rows.value.filter((a) => !a.limited && !a.r.purchase && a.r.version === null),
+)
+const targets = computed(() => eligible.value.filter((a) => chosen.has(a.id)))
+const submitted = ref(false)
+const saved = ref(0)
+const attempted = ref(0)
+const uncertain = ref<string[]>([])
+const unread = ref<string[]>([])
+const ready = computed(
+  () =>
+    !props.partial &&
+    !props.loading &&
+    !props.error &&
+    !pending.value &&
+    !registering.value &&
+    !submitted.value &&
+    targets.value.length > 0 &&
+    price.value > 0 &&
+    price.value <= 1_000_000,
+)
+function openBatch() {
+  chosen.clear()
+  price.value = 0
+  uncertain.value = []
+  unread.value = []
+  saved.value = attempted.value = 0
+  submitted.value = false
+  batch.value = true
+}
+function chooseAll() {
+  const reset = targets.value.length === eligible.value.length
+  chosen.clear()
+  if (!reset) for (const a of eligible.value) chosen.add(a.id)
+}
+watch(batch, (open, _, cleanup) => {
+  if (open) cleanup(trackDialogViewport())
+})
+watch([scope, () => props.error, () => props.partial], () => {
+  batch.value = false
+})
+onUnmounted(() => {
+  batch.value = false
+})
+async function register() {
+  if (!ready.value) return
+  const list = targets.value.slice()
+  const unit = price.value
+  registering.value = true
+  submitted.value = true
+  try {
+    for (const a of list) {
+      if (!batch.value || props.loading || props.error || props.partial || pending.value) break
+      const { id, r } = a
+      if (reports.get(id) !== r || r.version !== null || r.purchase) continue
+      attempted.value++
+      let confirmed = false
+      try {
+        const result = await post<{ saved: number }>('lifespan', {
+          id,
+          offset,
+          version: null,
+          purchase: { ...newPurchase(r), price: unit },
+        })
+        confirmed = !!result.saved
+      } catch {
+        // An unknown commit outcome must be checked by a separate read, never retried here.
+      }
+      updateDelivery(id, offset)
+      if (!batch.value) break
+      if (!confirmed) {
+        uncertain.value.push(a.name)
+        reports.delete(id)
+        failed.add(id)
+        continue
+      }
+      saved.value++
+      try {
+        const [fresh] = await readDelivery([id], offset)
+        if (!fresh.purchase) throw Error()
+        if (batch.value) reports.set(id, fresh)
+      } catch {
+        unread.value.push(a.name)
+        reports.delete(id)
+        failed.add(id)
+      }
+    }
+  } finally {
+    registering.value = false
+  }
+}
+
 const pool = computed(() => {
   let active = 0,
     success = 0,
@@ -164,6 +282,7 @@ const pool = computed(() => {
     manual = 0,
     work = 0,
     costed = 0,
+    paid = 0,
     limited = 0
   const plans = new Map<string, number>()
   const finished = new Map<string, { used: number; n: number }>()
@@ -175,7 +294,10 @@ const pool = computed(() => {
     usage += r.usage
     known += r.known
     usd += r.usd
-    if (r.purchase) manual++
+    if (r.purchase) {
+      manual++
+      paid += stats.work ?? 0
+    }
     if (incomplete) limited++
     if (stats.work !== null) {
       work += stats.work
@@ -203,6 +325,7 @@ const pool = computed(() => {
     manual,
     work,
     costed,
+    paid,
     limited,
     finished: [...finished],
     plans: [...plans].sort(([a], [b]) => a.localeCompare(b)),
@@ -216,7 +339,7 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
   <p v-else-if="loading && !reports.size">正在读取账号池…</p>
   <ZEmpty v-else-if="!members.length" title="当前范围没有付费订阅账号" />
   <template v-else>
-    <ZCard title="账号池周期">
+    <ZCard title="累计交付">
       <template #actions
         ><InfoDialog title="周期如何计算">
           <p>
@@ -235,7 +358,7 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
             利用率按已结束周窗的最后可信已用百分比等权平均。未用份数是上限，未结束、发生回退或提前重置的周期不参与。
           </p>
           <p>
-            已登记的账号使用采购价加卡费。自动观测跨度在约定天数内且已设采购价时，按购入一次估算。其余费用未知。周期采购合计与期间收支分开计算。API
+            已登记的账号按首笔采购价、历史卡费、追加续费与重置卡合计投入。日均支出从登记开始日至最后有效日或今天，包含首尾日和闲置日。自动观测跨度在约定天数内且已设采购价时，按购入一次估算。其余费用未知。周期采购合计与期间收支分开计算。API
             等价值按最新保存的价格重算，未设置时使用目录价。排名仅比较有对应成本的账号。
           </p>
         </InfoDialog></template
@@ -274,8 +397,12 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
             <small>已计价 {{ num(pool.priced) }} / {{ num(pool.usage) }} 条</small>
           </div>
           <div>
-            <span>采购估算 · {{ pool.costed }} / {{ lines.length }} 个</span
-            ><strong>{{ pool.costed ? amount(pool.work, '¥') : '—' }}</strong>
+            <span>累计投入 · 已登记 {{ pool.manual }} 个</span>
+            <strong>{{ pool.manual ? amount(pool.paid, '¥') : '—' }}</strong>
+            <small v-if="pool.costed > pool.manual"
+              >另有 {{ pool.costed - pool.manual }} 个估算
+              {{ amount(pool.work - pool.paid, '¥') }}</small
+            >
           </div>
         </div>
         <div class="controls" v-if="lines.length">
@@ -291,9 +418,15 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
         </div>
       </div></ZCard
     >
-    <ZCard title="账号交付" v-if="lines.length">
+    <ZCard title="账号交付明细" v-if="lines.length">
       <template #actions
         ><div class="controls">
+          <ZButton
+            type="primary"
+            :disabled="!!pending || loading || partial || !eligible.length || registering"
+            @click="openBatch"
+            >批量登记</ZButton
+          >
           <ZInput
             class="search"
             type="search"
@@ -307,12 +440,20 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
             aria-label="周期排序"
             v-model="sort"
             :options="
-              ['活跃天数', '观测跨度', '周额度', '成功请求', '每份周额度成本', '每活跃日成本'].map(
-                (value) => ({
-                  label: value + (value.endsWith('成本') ? ' ↑' : ' ↓'),
-                  value,
-                }),
-              )
+              [
+                '活跃天数',
+                '统计天数',
+                '累计投入',
+                '日均支出',
+                '交付价值',
+                '周额度',
+                '成功请求',
+                '每份周额度成本',
+                '每活跃日成本',
+              ].map((value) => ({
+                label: value + (value.endsWith('成本') || value === '日均支出' ? ' ↑' : ' ↓'),
+                value,
+              }))
             "
           /></div
       ></template>
@@ -324,13 +465,13 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
               ? [{ key: 'name', label: '账号与用量', kind: 'custom' }]
               : [
                   { key: 'name', label: '账号', kind: 'custom', minWidth: 180 },
-                  { key: 'observed', label: '观测跨度', kind: 'numeric' },
+                  { key: 'observed', label: '统计天数', kind: 'numeric' },
                   { key: 'active', label: '活跃天数', kind: 'numeric' },
                   { key: 'success', label: '成功请求', kind: 'numeric' },
                   { key: 'shares', label: '周额度', kind: 'numeric' },
                   { key: 'utilization', label: '利用率下界', kind: 'numeric' },
-                  { key: 'usd', label: 'CPR 金额', kind: 'numeric' },
-                  { key: 'work', label: '采购估算', kind: 'numeric' },
+                  { key: 'usd', label: '交付价值', kind: 'numeric' },
+                  { key: 'work', label: '累计投入', kind: 'numeric' },
                 ]
           "
         >
@@ -345,55 +486,133 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
                 @click="selected = row.id"
                 ><span class="ellipsis">{{ row.name }}</span></ZButton
               >
-              <ZTag v-if="row.r.purchase" size="small">{{
-                row.r.purchase.last != null ? '已结束' : '已登记'
-              }}</ZTag>
-              <ZTag v-if="!row.enabled" size="small">停用</ZTag>
-              <ZTag v-if="row.limited" type="warning" size="small">部分</ZTag>
             </div>
-            <small v-if="row.r.priced"
-              >现价 API {{ amount(row.r.reference ?? null) }} · {{ row.r.priced }}/{{
-                row.r.usage
+            <small>
+              {{
+                row.r.purchase ? (row.r.purchase.last != null ? '已结束' : '持续统计') : '自动观测'
               }}
-              条</small
-            >
-            <small v-if="row.r.purchase && !row.r.purchase.last"
-              >含挽留期预计至 {{ dateText(row.stats.deadline!) }}</small
-            >
+              <template v-if="!row.enabled"> · 已停用</template>
+              <template v-if="row.limited"> · 部分数据</template>
+            </small>
             <small v-if="compact || sort.endsWith('成本')"
               >每活跃日 {{ amount(row.stats.activeCost, '¥') }} · 每份周额度
               {{ amount(row.stats.shareCost, '¥') }}</small
             >
             <template v-if="compact"
               ><span
-                >跨度 {{ days(row.stats.observed) }} · 活跃 {{ days(row.r.active) }} ·
+                >统计 {{ days(row.stats.elapsed) }} · 活跃 {{ days(row.r.active) }} ·
                 {{ num(row.r.success) }} 次成功</span
               >
               <small
                 >周额度 {{ shares(row.stats.shares) }}
                 <template v-if="row.stats.utilization !== null"
                   >· 利用率 ≥ {{ num(row.stats.utilization) }}% </template
-                >· CPR {{ row.r.known ? amount(row.r.usd) : '—' }} · 采购
-                {{ amount(row.stats.work, '¥') }}</small
+                >· 交付 {{ row.r.priced ? amount(row.r.reference ?? null) : '—' }} ·
+                {{ row.r.purchase ? '投入' : '估算' }} {{ amount(row.stats.work, '¥')
+                }}<template v-if="row.r.purchase">
+                  · 日均 {{ amount(row.stats.calendarCost, '¥') }}</template
+                ></small
               ></template
             >
           </template>
-          <template #observed="{ row }">{{ days(row.stats.observed) }}</template
+          <template #observed="{ row }">{{ days(row.stats.elapsed) }}</template
           ><template #active="{ row }">{{ days(row.r.active) }}</template
           ><template #success="{ row }">{{ num(row.r.success) }}</template>
           <template #shares="{ row }">{{ shares(row.stats.shares) }}</template
           ><template #utilization="{ row }">{{
             row.stats.utilization === null ? '—' : num(row.stats.utilization) + '%'
           }}</template
-          ><template #usd="{ row }">{{ row.r.known ? amount(row.r.usd) : '—' }}</template
-          ><template #work="{ row }">{{ amount(row.stats.work, '¥') }}</template>
+          ><template #usd="{ row }"
+            >{{ row.r.priced ? amount(row.r.reference ?? null) : '—'
+            }}<small>现价 API · {{ row.r.priced ?? 0 }} / {{ row.r.usage }} 条</small></template
+          >
+          <template #work="{ row }"
+            >{{ amount(row.stats.work, '¥') }}
+            <small v-if="row.r.purchase">日均 {{ amount(row.stats.calendarCost, '¥') }}</small>
+            <small v-else>{{ row.stats.work !== null ? '单次估算' : '未登记' }}</small>
+          </template>
         </ZTable></Paged
       ></ZCard
     >
     <ZDialog
+      title="批量登记首购"
+      width="39rem"
+      :model-value="batch"
+      :draggable="false"
+      @update:model-value="
+        (v) => {
+          if (!v && !registering) batch = false
+        }
+      "
+    >
+      <div class="stack" v-if="batch">
+        <template v-if="!submitted">
+          <div class="line">
+            <div>
+              <small>首购单价 · 元</small
+              ><ZInputNumber
+                v-model="price"
+                aria-label="首购单价"
+                :precision="2"
+                :min="0"
+                :max="1000000"
+              />
+            </div>
+            <strong>合计 {{ amount(price * targets.length, '¥') }}</strong>
+          </div>
+          <small
+            >只登记当前搜索范围内历史读取完整的未登记账号。起日取各自首次成功日，无成功记录时取今天。单独修正日期请在账号详情中登记。</small
+          >
+          <div class="line">
+            <b>已选 {{ targets.length }} / {{ eligible.length }} 个</b>
+            <ZButton variant="link" @click="chooseAll">{{
+              targets.length === eligible.length ? '取消全选' : '全选'
+            }}</ZButton>
+          </div>
+          <Paged :items="eligible" label="批量登记账号" v-slot="{ rows: items }">
+            <div v-for="a in items" :key="a.id" class="line pick">
+              <ZCheckbox
+                :model-value="chosen.has(a.id)"
+                @update:model-value="(v) => (v ? chosen.add(a.id) : chosen.delete(a.id))"
+              >
+                <template #label>{{ a.name }}</template>
+              </ZCheckbox>
+              <small>{{ dateText(a.stats.start ?? a.r.today) }} 起</small>
+            </div>
+          </Paged>
+          <div class="line">
+            <ZButton @click="batch = false">取消</ZButton>
+            <ZButton type="primary" :disabled="!ready" @click="register"
+              >确认登记 {{ targets.length }} 个账号</ZButton
+            >
+          </div>
+        </template>
+        <template v-else>
+          <b aria-live="polite"
+            >{{ registering ? '正在登记' : '登记结果' }} · 已确认 {{ saved }} /
+            {{ chosen.size }} 个</b
+          >
+          <p class="warn" v-if="uncertain.length">
+            未确认保存，未自动重试。请先重新读取并核对以下账号。
+          </p>
+          <small v-for="(name, i) in uncertain" :key="'u' + i">{{ name }}</small>
+          <p class="warn" v-if="unread.length">
+            已保存但暂未能重新读取 {{ unread.length }} 个账号。
+          </p>
+          <small v-for="(name, i) in unread" :key="'r' + i">{{ name }}</small>
+          <small v-if="!registering && attempted < chosen.size"
+            >有 {{ chosen.size - attempted }} 个账号因范围或状态变化未提交。</small
+          >
+          <div class="line">
+            <span /><ZButton v-if="!registering" @click="batch = false">完成</ZButton>
+          </div>
+        </template>
+      </div>
+    </ZDialog>
+    <ZDialog
       :model-value="!!current"
       :title="current?.name || '账号周期'"
-      width="58rem"
+      width="49rem"
       :draggable="false"
       @update:model-value="
         (v) => {
@@ -411,3 +630,14 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
     </ZDialog>
   </template>
 </template>
+<style scoped>
+.pick {
+  border-bottom: 1px solid var(--edge);
+  padding-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+.pick > * {
+  min-width: 0;
+  max-width: 100%;
+}
+</style>

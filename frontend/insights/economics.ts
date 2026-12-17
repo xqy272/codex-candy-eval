@@ -65,6 +65,7 @@ export type Performance = {
   cache: number | null
 }
 export type Report = {
+  registered?: number
   traffic?: Performance
   hourly?: Record<number, Performance>
   start: number

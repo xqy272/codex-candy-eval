@@ -1,19 +1,14 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import type { Cell, Profile } from './portfolio'
-const props = defineProps<{
+defineProps<{
   p: Profile
   cells: Cell[]
   peak: number
   descCell: (p: Profile, i: number, n: number | null, reset: boolean) => string
 }>()
-const emit = defineEmits<{ describe: [text: string]; open: [heading: string] }>()
+const emit = defineEmits<{ open: [heading: string] }>()
 const current = ref(0)
-function focusCell(i: number) {
-  current.value = i
-  const c = props.cells[i]
-  emit('describe', props.descCell(props.p, i, c.value, c.reset))
-}
 function move(e: KeyboardEvent, i: number) {
   const row = (e.currentTarget as HTMLElement).parentElement
   row?.querySelectorAll('button')[i]?.focus()
@@ -35,10 +30,7 @@ function move(e: KeyboardEvent, i: number) {
       }"
       :aria-label="descCell(p, i, c.value, c.reset)"
       :title="descCell(p, i, c.value, c.reset)"
-      @mouseleave="emit('describe', '')"
-      @blur="emit('describe', '')"
-      @focus="focusCell(i)"
-      @mouseenter="emit('describe', descCell(p, i, c.value, c.reset))"
+      @focus="current = i"
       @click="emit('open', descCell(p, i, c.value, c.reset))"
     ></button>
   </div>

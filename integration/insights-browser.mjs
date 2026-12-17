@@ -84,6 +84,7 @@ try {
     else {
       await frame.getByRole('combobox', { name: '套餐' }).click()
       await frame.getByRole('option', { name: /Plus/i }).click()
+      await frame.getByText('完成筛选').click()
     }
     await frame.getByRole('spinbutton').first().fill('2.4')
     await frame.getByRole('spinbutton').first().blur()
@@ -129,6 +130,7 @@ try {
       )
       await shot('accounts')
     }
+    if (!legacy) await frame.getByRole('button',{name:'更新与更多'}).click()
     await frame.getByText('导出统计摘要').click()
     await frame.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).click()
     await frame.getByText('总览', { exact: true }).click()
@@ -160,7 +162,6 @@ try {
       await frame.getByText('切换到全部账号', { exact: true }).click()
       await frame.getByRole('status').filter({ hasText: '8 / 8' }).waitFor()
       await frame.getByText(/3\s*\/\s*8 个账号纳入/).waitFor()
-      await frame.getByRole('button', { name: /^筛选/ }).click()
       await navigation.evaluate((e) => e.scrollIntoView({ block: 'nearest' }))
       await page.waitForTimeout(350)
       await navigation.evaluate((e) => e.scrollIntoView({ block: 'center' }))

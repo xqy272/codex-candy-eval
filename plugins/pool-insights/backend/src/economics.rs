@@ -509,10 +509,14 @@ pub async fn report(
             )
         })
         .collect();
-    let participation = if key.is_some() {
+    let members: Vec<_> = plans.keys().cloned().collect();
+    if estimate && !current && key.is_none() && window != "capacity" {
+        ledger.load_registered(host, &members).await?;
+    }
+    let participation = if key.is_some() || window == "capacity" {
         BTreeMap::new()
     } else {
-        ledger.participation(&plans.keys().cloned().collect::<Vec<_>>(), start, end)
+        ledger.participation(&members, start, end)
     };
     let mut scan = Scan {
         estimate,
@@ -608,8 +612,12 @@ pub async fn report(
     let costs: BTreeMap<_, _> = participation
         .iter()
         .map(|(id, &(amount, duration))| {
-            let valid = duration == end - start
-                || (duration > 0 && ledger.covers_start(start) && !scan.outside.contains(id));
+            let valid = if ledger.registered(id) {
+                !scan.outside.contains(id)
+            } else {
+                duration == end - start
+                    || (duration > 0 && ledger.covers_start(start) && !scan.outside.contains(id))
+            };
             (id, valid.then_some(amount))
         })
         .collect();
@@ -671,7 +679,7 @@ pub async fn report(
         .collect();
     Ok(
         json!({"version":version,"start":start,"end":end,"days":days,"window":window,"plans":plans,
-        "missingProfiles":ids.len()-profiles.len(),"costs":costs,"participation":participation,"groups":groups,"samples":samples,
+        "missingProfiles":ids.len()-profiles.len(),"costs":costs,"participation":participation,"registered":members.iter().filter(|id|ledger.registered(id)).count(),"groups":groups,"samples":samples,
         "current":current,"traffic":scan.traffic.finish(),"hourly":hourly,"estimatedBefore":estimated_before,"reasons":scan.reasons,"coverage":scan.coverage,"partial":scan.partial,"duplicates":scan.duplicates}),
     )
 }

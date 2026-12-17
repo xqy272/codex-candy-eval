@@ -88,6 +88,9 @@ struct Version {
 pub struct Ledger {
     versions: Vec<Version>,
     books: Vec<Book>,
+    // Request-local actual purchases. Never persist them in the rate book.
+    #[serde(skip)]
+    registered: BTreeMap<String, crate::lifespan::Allocation>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -328,7 +331,38 @@ impl Ledger {
             revenue,
         })
     }
+    pub async fn load_registered(
+        &mut self,
+        host: &HostClient,
+        ids: &[String],
+    ) -> Result<(), PluginFault> {
+        let now = accounts::now_ms();
+        for chunk in ids.chunks(8) {
+            let mut tasks = tokio::task::JoinSet::new();
+            for id in chunk {
+                let host = host.clone();
+                let id = id.clone();
+                tasks.spawn(async move {
+                    let purchase = crate::lifespan::allocation(&host, &id, now).await?;
+                    Ok::<_, PluginFault>((id, purchase))
+                });
+            }
+            while let Some(result) = tasks.join_next().await {
+                let (id, purchase) = result.map_err(|_| invalid())??;
+                if let Some(p) = purchase {
+                    self.registered.insert(id, p);
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn registered(&self, id: &str) -> bool {
+        self.registered.contains_key(id)
+    }
     pub fn has_member(&self, d: &UsageRecordData, id: &String) -> bool {
+        if let Some(p) = self.registered.get(id) {
+            return (p.start..p.end).contains(&d.started_at_ms);
+        }
         self.version(d)
             .is_some_and(|v| v.members.binary_search(id).is_ok())
     }
@@ -352,7 +386,12 @@ impl Ledger {
             .collect()
     }
     pub fn member_cost(&self, id: &str, start: i64, end: i64) -> (f64, i64) {
-        let mut amount = 0.;
+        let purchase = self.registered.get(id);
+        let (start, end) = purchase.map_or((start, end), |p| (start.max(p.start), end.min(p.end)));
+        if end <= start {
+            return (0., 0);
+        }
+        let mut amount = purchase.map_or(0., |p| p.daily * (end - start) as f64 / DAY as f64);
         let mut covered = 0;
         for (i, v) in self.versions.iter().enumerate() {
             let stop = self.versions.get(i + 1).map_or(end, |n| n.at.min(end));
@@ -362,13 +401,23 @@ impl Ledger {
             }
             let c = &v.config;
             let p = c.overrides.get(id).unwrap_or(&c.purchase);
-            amount += (p.price / f64::from(p.days) * (1. + c.risk / 100.)
-                + c.fixed / 30. / v.members.len() as f64)
-                * length as f64
-                / DAY as f64;
+            let estimate = if purchase.is_some() {
+                0.
+            } else {
+                p.price / f64::from(p.days) * (1. + c.risk / 100.)
+            };
+            amount +=
+                (estimate + c.fixed / 30. / v.members.len() as f64) * length as f64 / DAY as f64;
             covered += length;
         }
-        (amount, covered)
+        (
+            amount,
+            if purchase.is_some() {
+                end - start
+            } else {
+                covered
+            },
+        )
     }
     // Only the membership overlap contributes to the daily rate, including at price changes.
     pub fn weekly_rate(&self, id: &str, start: i64, end: i64) -> Option<f64> {
@@ -631,6 +680,30 @@ pub(crate) mod tests {
         l.retain_since(26 * DAY);
         assert_eq!(l.versions[0].at, 10 * DAY);
         assert_eq!(l.books.len(), 2);
+    }
+    #[test]
+    fn actual_purchase_replaces_theoretical_cost_and_stops_at_closure() {
+        let mut l = Ledger::default();
+        l.registered.insert(
+            "a".into(),
+            crate::lifespan::Allocation {
+                start: DAY,
+                end: 11 * DAY,
+                daily: 6.,
+            },
+        );
+        assert_eq!(l.member_cost("a", 0, 15 * DAY), (60., 10 * DAY));
+        assert_eq!(l.member_cost("a", 11 * DAY, 12 * DAY), (0., 0));
+        assert_eq!(l.weekly_rate("a", DAY, DAY + 1), Some(42.));
+        let mut c = config();
+        c.risk = 50.;
+        c.fixed = 30.;
+        l.append(DAY, DAY, c, vec!["a".into(), "b".into()], Book::new())
+            .unwrap();
+        assert_eq!(l.member_cost("a", 0, 2 * DAY), (6.5, DAY));
+        assert_eq!(l.member_cost("b", DAY, 2 * DAY), (3.5, DAY));
+        assert!(!l.has_member(&request(12 * DAY), &"a".into()));
+        assert!(serde_json::to_value(l).unwrap().get("registered").is_none());
     }
     #[test]
     fn reject_invalid_and_non_subscription() {

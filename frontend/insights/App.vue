@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import {
   ZButton,
-  ZTag,
   ZCheckbox,
   ZSelect,
   ZInputNumber,
@@ -14,9 +13,11 @@ import {
 } from '@codex-proxy/ui'
 import {
   RefreshCw,
+  MoreHorizontal,
+  SlidersHorizontal,
+  History,
   ListFilter,
   RotateCcw,
-  ChevronDown,
   Download,
   ChartNoAxesCombined,
   Users,
@@ -50,7 +51,8 @@ import Journal from './Journal.vue'
 import Dashboard from './Dashboard.vue'
 import { updateJournal } from './journal'
 import { useLimits, effectiveTotals } from './limits'
-import { clearReports, recompute, activeReports } from './reports'
+import { clearReports, recompute, activeReports, lastReport, useBackgroundReports } from './reports'
+import AccountPanel from './AccountPanel.vue'
 import Accounts from './Accounts.vue'
 import Views from './Views.vue'
 import { profiles, subset, type View } from './portfolio'
@@ -111,6 +113,24 @@ function open(target: string) {
   }
 }
 const expanded = ref(false)
+const toolsOpen = ref(false)
+const blendOpen = ref(false)
+const editing = ref(false)
+const reportOptions = [
+  { value: 'auto', label: '跟随快照' },
+  ...[1, 3, 5, 15, 30].map((n) => ({ value: String(n), label: '每 ' + n + ' 分钟' })),
+  { value: 'off', label: '按需计算' },
+]
+const frequencyOptions = [
+  { value: 'adaptive', label: '智能刷新' },
+  ...[1, 3, 5, 15].map((n) => ({ value: String(n), label: '每 ' + n + ' 分钟' })),
+  { value: 'manual', label: '仅手动刷新' },
+]
+for (const flag of [expanded, toolsOpen, blendOpen])
+  watch(flag, (v, _, cleanup) => {
+    if (v) cleanup(trackDialogViewport())
+  })
+
 const tab = ref('总览'),
   mode = ref('normal'),
   horizon = ref(24),
@@ -266,6 +286,7 @@ watch(scenario, (value) => {
     firstModel.value = models.value[0]
     secondModel.value = models.value[1]
     weight.value = 50
+    blendOpen.value = true
   }
 })
 const modelOptions = computed(() =>
@@ -505,6 +526,57 @@ function openAccount(v: string) {
   tab.value = '账号'
 }
 const compact = useCompactTable()
+const filterCount = computed(
+  () =>
+    Number(selected.value !== '*') +
+    Number(!!group.value) +
+    Number(activity.value !== 'all') +
+    Number(only.value),
+)
+const projecting = computed(
+  () => tab.value === '总览' || (tab.value === '账号' && accountPage.value === '需求推演'),
+)
+const covered = computed(() => rows.value.filter((a) => a.week && a.short).length)
+const { cadence, preparing, preparationError, preparedAt, prepare } = useBackgroundReports(
+  computed(() => filtered.value.map((a) => a.row.id).sort()),
+  end,
+  key,
+  scope,
+  loadUsage,
+  computed(
+    () =>
+      !!status.value ||
+      busy.value ||
+      !!error.value ||
+      !!warning.value ||
+      (activity.value !== 'all' && (!usage.value || !!usage.value.partial)) ||
+      autoSummary.value === '仅看额度',
+  ),
+)
+function onPricingSaved() {
+  clearReports()
+  void nextTick(() => prepare())
+}
+function runReports() {
+  recompute()
+  void nextTick(() => prepare(true))
+}
+let afterTools: (() => void) | undefined
+function fromMenu(action: () => void) {
+  afterTools = action
+  toolsOpen.value = false
+}
+function finishTools() {
+  const run = afterTools
+  afterTools = undefined
+  if (run) void nextTick(run)
+}
+function queryMissing() {
+  const list = stale.value
+  fromMenu(() => {
+    if (!busy.value && !status.value && !error.value) void refresh(list)
+  })
+}
 </script>
 <template>
   <main>
@@ -515,172 +587,338 @@ const compact = useCompactTable()
         v-model="tab"
         :options="compact ? pages.map(({ label, value }) => ({ label, value })) : pages"
       />
-      <div class="controls">
-        <small role="status"
-          ><span
-            class="sync-status"
-            :class="{ syncing: background }"
-            :title="
-              background ? '正在后台同步' : interval === 'manual' ? '仅手动刷新' : '前台自动同步'
-            "
-            >{{ background ? '同步中' : interval === 'manual' ? '手动' : '同步' }}</span
-          >
-          {{ time(end) }} · 历史覆盖 {{ rows.filter((a) => a.week && a.short).length }} /
-          {{ rows.length }}</small
-        >
-        <ZButton
-          v-if="
-            (tab === '总览' && autoSummary === '显示概况') ||
-            tab === '账号' ||
-            tab === '订阅' ||
-            (tab === '分析' && ['趋势', '模型对比'].includes(analysisStart))
+      <div class="controls top-actions">
+        <button
+          class="updated"
+          aria-label="查看更新时间和设置"
+          :title="
+            '快照 ' +
+            time(end) +
+            ' · 最近重算 ' +
+            (lastReport ? time(lastReport) : '—') +
+            ' · 点击设置刷新与重算'
           "
+          @click="toolsOpen = true"
+        >
+          <span
+            class="signal"
+            :class="{
+              syncing: background || preparing || activeReports,
+              problem: warning || error || preparationError,
+            }"
+          ></span>
+          <span role="status"
+            >{{ background ? '同步中' : end ? stamp(end).slice(0, 5) + ' 更新' : '正在读取' }}
+            <span class="visually-hidden">历史覆盖 {{ covered }} / {{ rows.length }}</span></span
+          >
+        </button>
+        <ZButton
+          size="small"
+          class="refresh-button"
+          variant="text"
+          aria-label="重新计算"
+          title="重新计算当前快照的报表"
+          :disabled="busy || !!status || !!activeReports || preparing"
+          @click="runReports"
+          ><RefreshCw :size="15"
+        /></ZButton>
+        <ZButton
           size="small"
           variant="text"
-          :disabled="busy || !!status || !!activeReports"
-          :loading="!!activeReports"
-          title="按当前时段重算报表，保留账号快照，不查询上游"
-          @click="recompute"
-          ><Calculator :size="14" />重新计算</ZButton
+          title="通过 CPR 向上游查询当前范围"
+          :loading="busy"
+          @click="refresh(active.map((a) => a.row.id))"
+          :disabled="busy || !!status || !active.length || !!error"
+          ><CloudDownload :size="15" />查询额度 ({{ active.length }})</ZButton
         >
-        <ZButton size="small" variant="text" @click="exportSummary"
-          ><Download :size="14" />导出统计摘要</ZButton
-        >
+        <ZButton
+          size="small"
+          variant="text"
+          aria-label="更新与更多"
+          title="重新读取、自动重算与导出"
+          @click="toolsOpen = true"
+          ><MoreHorizontal :size="18"
+        /></ZButton>
       </div>
     </header>
-    <ZCard padding="compact">
-      <div class="stack">
-        <div class="line toolbar">
-          <div class="controls">
-            <ZSelect
-              class="scope"
-              aria-label="账号范围"
-              v-model="key"
-              :disabled="busy"
-              @change="changeKey"
-              :filterable="keys.length > 6"
-              :options="[
-                { value: '', label: '全部 OpenAI 账号' },
-                ...keys.map((v) => ({ value: v.id, label: v.name + ' · ' + v.id.slice(-6) })),
-              ]"
-            />
+    <div class="scope-bar">
+      <div class="scope-left">
+        <ZSelect
+          class="scope"
+          size="small"
+          aria-label="账号范围"
+          v-model="key"
+          :disabled="busy"
+          @change="changeKey"
+          :filterable="keys.length > 6"
+          :options="[
+            { value: '', label: '全部 OpenAI 账号' },
+            ...keys.map((v) => ({ value: v.id, label: v.name + ' · ' + v.id.slice(-6) })),
+          ]"
+        />
 
-            <ZButton :aria-expanded="expanded" @click="expanded = !expanded">
-              <ListFilter :size="15" />筛选{{ narrowed ? ' · 已启用' : ''
-              }}<ChevronDown :size="14" />
-            </ZButton>
-            <ZCheckbox v-if="picked.length" v-model="only" :disabled="busy"
-              ><template #label>仅看已选 ({{ picked.length }})</template></ZCheckbox
-            >
-            <ZButton
-              variant="text"
-              v-if="narrowed || picked.length"
-              @click="reset"
-              :disabled="busy"
-            >
-              <RotateCcw :size="15" />清除筛选
-            </ZButton>
-          </div>
-          <div class="controls">
-            <ZButton
-              v-if="!busy && (results.length || paused.size || retryIds.length)"
-              variant="text"
-              @click="receipt"
-              >上次查询{{ retryIds.length ? ' · ' + retryIds.length + ' 失败' : '' }}</ZButton
-            >
-            <ZButton
-              type="primary"
-              @click="reloadSnapshot"
-              title="仅读取 CPR 已有观测"
-              :loading="!!status && !busy"
-              :disabled="busy"
-              ><RefreshCw :size="15" />重新读取</ZButton
-            ><ZButton
-              v-if="stale.length"
-              :disabled="busy || !!status || !!error"
-              @click="refresh(stale)"
-            >
-              补查过期或缺测 ({{ stale.length }})</ZButton
-            ><ZButton
-              variant="plain"
-              type="primary"
-              title="通过 CPR 向上游查询当前范围内的启用账号"
-              :loading="busy"
-              @click="refresh(active.map((a) => a.row.id))"
-              :disabled="busy || !!status || !active.length || !!error"
-            >
-              <CloudDownload :size="15" />查询额度 ({{ active.length }})
-            </ZButton>
-          </div>
+        <ZButton
+          aria-haspopup="dialog"
+          :aria-expanded="expanded"
+          size="small"
+          variant="text"
+          @click="expanded = true"
+          ><ListFilter :size="15" />筛选{{ filterCount ? ' · ' + filterCount : '' }}</ZButton
+        >
+        <ZCheckbox v-if="picked.length" v-model="only" :disabled="busy"
+          ><template #label>仅看已选 ({{ picked.length }})</template></ZCheckbox
+        >
+        <ZButton
+          v-if="narrowed || picked.length"
+          variant="text"
+          size="small"
+          aria-label="清除筛选"
+          title="清除筛选"
+          @click="reset"
+          :disabled="busy"
+          ><RotateCcw :size="14"
+        /></ZButton>
+      </div>
+      <div v-if="tab === '总览'" class="pool-state">
+        <ZButton
+          v-for="c in counts.filter((v) => v.ids.length)"
+          :key="c.state"
+          variant="text"
+          size="small"
+          :type="
+            c.state === '有余量'
+              ? 'success'
+              : c.state === '受限'
+                ? 'danger'
+                : c.state === '待确认'
+                  ? 'warning'
+                  : 'default'
+          "
+          :disabled="!c.ids.length"
+          @click="show(c.ids, c.state)"
+          >{{ c.state }} {{ c.ids.length }}</ZButton
+        >
+      </div>
+      <div v-if="projecting" class="forecast-new">
+        <ZSelect
+          size="small"
+          v-if="showingCapacity"
+          :disabled="!models.length && !scenario"
+          class="model-forecast"
+          aria-label="预测模型"
+          v-model="scenario"
+          :filterable="models.length > 6"
+          :options="[
+            { value: '', label: '近期模型组合' },
+            ...(models.length > 1 || scenario === 'mix'
+              ? [{ value: 'mix', label: '自定义模型组合' }]
+              : []),
+            ...modelOptions,
+          ]"
+        />
+        <ZButton
+          v-if="blend"
+          size="small"
+          aria-label="调整比例"
+          variant="text"
+          @click="blendOpen = true"
+          ><SlidersHorizontal :size="15"
+        /></ZButton>
+        <ZSelect size="small" aria-label="情景" v-model="mode" :options="scenarios" />
+        <ZSelect
+          size="small"
+          aria-label="预测范围"
+          v-model="horizon"
+          :options="
+            [5, 24, 168].map((value) => ({
+              value,
+              label: value === 168 ? '7 天' : value + ' 小时',
+            }))
+          "
+        />
+      </div>
+    </div>
+    <ZDialog v-model="expanded" title="筛选账号" width="31rem" :draggable="false">
+      <div class="scope-panel stack">
+        <div class="line">
+          <b>匹配 {{ filtered.length }} / {{ rows.length }} 个账号</b
+          ><ZButton variant="link" @click="reset">清除筛选</ZButton>
         </div>
+        <ZSelect
+          v-if="plans.length > 1 || selected !== '*'"
+          class="filter"
+          size="small"
+          @change="pick([])"
+          v-model="selected"
+          aria-label="套餐"
+          :disabled="busy || !!status"
+          :options="[
+            { value: '*', label: '全部套餐' },
+            ...[...new Set([...plans, selected])]
+              .filter((p) => p !== '*')
+              .map((p) => ({
+                value: p,
+                label: planName(p) + (plans.includes(p) ? '' : ' · 暂无'),
+              })),
+          ]"
+        />
+        <ZSelect
+          v-if="groupIds.length || group"
+          class="filter"
+          size="small"
+          aria-label="账号分组"
+          v-model="group"
+          @change="pick([])"
+          :disabled="busy"
+          :filterable="groupIds.length > 6"
+          :options="[
+            { value: '', label: '全部分组' },
+            { value: '-', label: '未分组' },
+            ...[...new Set([...groupIds, group])]
+              .filter((id) => id && id !== '-')
+              .map((id) => ({ value: id, label: groupIds.includes(id) ? id : '分组已不可见' })),
+          ]"
+        />
+        <ZSelect
+          class="filter"
+          size="small"
+          aria-label="请求活跃度"
+          v-model="activity"
+          @change="pick([])"
+          :disabled="busy"
+          :options="[
+            { value: 'all', label: '全部活跃度' },
+            { value: 'active', label: '24h 有请求' },
+            { value: 'idle', label: '24h 无请求' },
+          ]"
+        />
 
-        <div v-show="expanded" class="controls more-filters">
-          <ZSelect
-            v-if="plans.length > 1 || selected !== '*'"
-            class="filter"
-            @change="pick([])"
-            v-model="selected"
-            aria-label="套餐"
-            :disabled="busy || !!status"
-            :options="[
-              { value: '*', label: '全部套餐' },
-              ...[...new Set([...plans, selected])]
-                .filter((p) => p !== '*')
-                .map((p) => ({
-                  value: p,
-                  label: planName(p) + (plans.includes(p) ? '' : ' · 暂无'),
-                })),
-            ]"
-          />
-          <ZSelect
-            v-if="groupIds.length || group"
-            class="filter"
-            aria-label="账号分组"
-            v-model="group"
-            @change="pick([])"
-            :disabled="busy"
-            :filterable="groupIds.length > 6"
-            :options="[
-              { value: '', label: '全部分组' },
-              { value: '-', label: '未分组' },
-              ...[...new Set([...groupIds, group])]
-                .filter((id) => id && id !== '-')
-                .map((id) => ({ value: id, label: groupIds.includes(id) ? id : '分组已不可见' })),
-            ]"
-          />
-          <ZSelect
-            class="filter"
-            aria-label="请求活跃度"
-            v-model="activity"
-            @change="pick([])"
-            :disabled="busy"
-            :options="[
-              { value: 'all', label: '全部活跃度' },
-              { value: 'active', label: '24h 有请求' },
-              { value: 'idle', label: '24h 无请求' },
-            ]"
-          />
-
-          <Views :current="currentView" :disabled="busy || !!status" @apply="apply" />
-          <small v-if="key"
-            >Key 显式绑定 ·
-            {{ bindings?.join('、') || (bindings ? '无显式分组' : '未能读取') }}</small
-          >
-        </div>
-        <div v-if="expanded || narrowed || (status && !background)" class="line context">
-          <small v-if="expanded">重新读取只查看 CPR 记录。补查和查询额度会访问上游。</small>
-          <small v-if="narrowed"
-            >当前 {{ filtered.length }} 个 ·
-            {{ selected === '*' ? '全部套餐' : planName(selected) }}
-            {{ group === '-' ? '未分组' : group }}
-            {{
-              activity === 'active' ? '24h 有请求' : activity === 'idle' ? '24h 无请求' : ''
-            }}</small
-          >
-          <ZTag v-if="status && !background" size="small">{{ status }}</ZTag>
-        </div>
-      </div></ZCard
+        <Views
+          :current="currentView"
+          :disabled="busy || !!status"
+          @apply="
+            (v) => {
+              apply(v)
+              expanded = false
+            }
+          "
+        />
+        <small v-if="key"
+          >Key 显式绑定 ·
+          {{ bindings?.join('、') || (bindings ? '无显式分组' : '未能读取') }}</small
+        >
+      </div>
+      <template #footer
+        ><ZButton type="primary" @click="expanded = false">完成筛选</ZButton></template
+      >
+    </ZDialog>
+    <ZDialog
+      v-model="toolsOpen"
+      @closed="finishTools"
+      title="更新与更多"
+      width="29rem"
+      :draggable="false"
     >
+      <div class="stack tool-panel">
+        <div class="line">
+          <b>账号快照</b><span>{{ time(end) }} · 历史 {{ covered }} / {{ rows.length }}</span>
+        </div>
+        <div class="line">
+          <span>自动刷新</span
+          ><ZSelect
+            class="filter"
+            aria-label="快照刷新频率"
+            v-model="interval"
+            :options="frequencyOptions"
+          />
+        </div>
+        <div class="line">
+          <span>后台重算</span
+          ><ZSelect
+            class="filter"
+            aria-label="报表重算频率"
+            v-model="cadence"
+            :options="reportOptions"
+          />
+        </div>
+        <small
+          >报表最近完成 {{ lastReport ? time(lastReport) : '—' }} ·
+          {{
+            preparing
+              ? '正在预计算'
+              : preparedAt
+                ? '预计算于 ' + time(preparedAt)
+                : autoSummary === '仅看额度'
+                  ? '仅看额度，已暂停'
+                  : '本页打开时生效'
+          }}</small
+        >
+        <small v-if="preparationError" class="warn">{{ preparationError }}</small>
+        <div class="tools-grid">
+          <ZButton
+            :disabled="busy || !!status"
+            @click="
+              () => {
+                toolsOpen = false
+                reloadSnapshot()
+              }
+            "
+            ><RefreshCw :size="15" />重新读取</ZButton
+          >
+          <ZButton
+            :disabled="busy || !!status || !!activeReports || preparing"
+            @click="
+              () => {
+                toolsOpen = false
+                runReports()
+              }
+            "
+            ><Calculator :size="15" />重算报表</ZButton
+          >
+          <ZButton @click="fromMenu(exportSummary)"><Download :size="15" />导出统计摘要</ZButton>
+          <ZButton
+            v-if="results.length || paused.size || retryIds.length"
+            @click="fromMenu(receipt)"
+            ><History :size="15" />上次查询</ZButton
+          >
+          <ZButton v-if="stale.length" :disabled="busy || !!status || !!error" @click="queryMissing"
+            >补查过期或缺测 ({{ stale.length }})</ZButton
+          >
+        </div>
+        <small>本页可见时自动更新。查询额度和补查会访问上游。</small>
+      </div>
+    </ZDialog>
+    <ZDialog v-model="blendOpen" title="模型组合" width="30rem" :draggable="false">
+      <div v-if="blend" class="controls blend-controls">
+        <span>按 Token 分配</span>
+        <ZSelect
+          class="blend-select"
+          v-model="firstModel"
+          aria-label="第一模型"
+          :options="modelOptions.filter((o) => o.value !== secondModel)"
+        />
+        <ZInputNumber
+          class="daily"
+          v-model="weight"
+          aria-label="第一模型占比"
+          :min="1"
+          :max="99"
+          unit="%"
+        />
+        <ZSelect
+          class="blend-select"
+          v-model="secondModel"
+          aria-label="第二模型"
+          :options="modelOptions.filter((o) => o.value !== firstModel)"
+        />
+        <span>{{ 100 - weight }}%</span>
+      </div>
+
+      <small>按非缓存输入与输出总量分配，使用近 7 天同档位样本。</small>
+      <template #footer
+        ><ZButton type="primary" @click="blendOpen = false">完成配置</ZButton></template
+      >
+    </ZDialog>
     <p v-if="only && shown.length < picked.length && !status">
       已选 {{ picked.length }} 个，当前匹配 {{ shown.length }} 个，仅分析仍在范围内的账号。
     </p>
@@ -712,96 +950,13 @@ const compact = useCompactTable()
       v-model="accountPage"
       :options="['账号列表', '需求推演', '重置排期'].map((value) => ({ label: value, value }))"
     />
-    <small v-if="tab === '总览' && limitIssue">{{ limitIssue }}</small>
+    <small v-if="tab === '总览' && limitIssue && !limitIssue.startsWith('正在')">{{
+      limitIssue
+    }}</small>
     <template v-if="tab === '总览' || (tab === '账号' && accountPage !== '账号列表')">
       <template v-if="tab === '总览' || accountPage === '需求推演'">
-        <div class="line">
-          <div class="controls summary">
-            <ZButton
-              v-for="c in counts"
-              :key="c.state"
-              variant="plain"
-              size="small"
-              :type="
-                c.state === '有余量'
-                  ? 'success'
-                  : c.state === '受限'
-                    ? 'danger'
-                    : c.state === '待确认'
-                      ? 'warning'
-                      : 'default'
-              "
-              :disabled="!c.ids.length"
-              @click="show(c.ids, c.state)"
-              >{{ c.state }} {{ c.ids.length }}</ZButton
-            >
-          </div>
-          <div class="controls forecast-controls">
-            <ZSelect
-              v-if="showingCapacity && (models.length || scenario)"
-              class="model-forecast"
-              aria-label="预测模型"
-              v-model="scenario"
-              :filterable="models.length > 6"
-              :options="[
-                { value: '', label: '近期模型组合' },
-                ...(models.length > 1 || scenario === 'mix'
-                  ? [{ value: 'mix', label: '自定义模型组合' }]
-                  : []),
-                ...modelOptions,
-              ]"
-            />
-            <ZSelect aria-label="情景" v-model="mode" :options="scenarios" />
-            <ZSelect
-              aria-label="预测范围"
-              v-model="horizon"
-              :options="
-                [5, 24, 168].map((value) => ({
-                  value,
-                  label: value === 168 ? '7 天' : value + ' 小时',
-                }))
-              "
-            />
-          </div>
-        </div>
-        <div v-if="blend" class="controls blend-controls">
-          <span>按 Token 分配</span>
-          <ZSelect
-            class="blend-select"
-            v-model="firstModel"
-            aria-label="第一模型"
-            :options="modelOptions.filter((o) => o.value !== secondModel)"
-          />
-          <ZInputNumber
-            class="daily"
-            v-model="weight"
-            aria-label="第一模型占比"
-            :min="1"
-            :max="99"
-            unit="%"
-          />
-          <ZSelect
-            class="blend-select"
-            v-model="secondModel"
-            aria-label="第二模型"
-            :options="modelOptions.filter((o) => o.value !== firstModel)"
-          />
-          <span>{{ 100 - weight }}%</span>
-        </div>
-        <small v-if="model"
-          >模拟 {{ model }} · 假设非缓存输入与输出的 Token 总量不变，按近 7
-          天单模型同档位样本换算。优先本账号，样本不足参考同套餐。百分比保持原始观测。</small
-        >
-        <small v-if="inferred || unclassified"
-          >历史套餐 {{ inferred }} 个 · 套餐未知 {{ unclassified }} 个</small
-        >
-        <p v-if="mode === 'rhythm' && !usage">
-          {{ usageError || '正在读取过去一天的请求分布…'
-          }}<ZButton v-if="usageError" @click="loadUsage">重试</ZButton>
-        </p>
-        <p v-if="mode === 'observed'">
-          按各账号近 24h 内至少 1
-          小时的有效观测速率外推周额度。未观测时段可能较空闲，结果可能高估消耗。
+        <p v-if="mode === 'rhythm' && usageError" class="warn">
+          {{ usageError }} <ZButton @click="loadUsage">重试</ZButton>
         </p>
         <ZEmpty v-if="!groups.length" :title="status || '范围内暂无启用账号'">
           <template #action v-if="narrowed && !status"
@@ -980,7 +1135,7 @@ const compact = useCompactTable()
       :estimates="estimates"
       :issue="key ? '切换至全部 Key 查看账号窗口估值' : limitIssue"
       :items="shown"
-      :key="key + selected + group + activity + only"
+      :key="key + String(only)"
       :selected="picked"
       :usage="usage"
       :end="end"
@@ -1003,7 +1158,7 @@ const compact = useCompactTable()
       :keys="keys"
       :scoped="!!key"
       :disabled="!!status || busy || !!error"
-      @saved="clearReports()"
+      @saved="onPricingSaved"
       @reset="apply({ name: '', key: '', plan: '*', group: '', activity: 'all', ids: [] })"
     />
     <ZCard v-if="tab === '设置' && settingsPage === '统计偏好'" title="本次浏览偏好">
@@ -1030,24 +1185,32 @@ const compact = useCompactTable()
             v-model="interval"
             aria-label="自动刷新"
             class="filter"
-            :options="[
-              { value: 'adaptive', label: '智能刷新' },
-              ...[1, 3, 5, 15].map((n) => ({ value: String(n), label: '每 ' + n + ' 分钟' })),
-              { value: 'manual', label: '仅手动刷新' },
-            ]"
+            :options="frequencyOptions"
           />
         </div>
         <small
           >智能刷新通常每 3 分钟同步 CPR 记录，临近重置时缩短到 1
           分钟。弹窗或输入期间暂停。手动模式仍会更新本地倒计时。</small
         >
-        <p>仅看额度可跳过总览的用量核算。刷新页面后恢复默认偏好。</p>
+        <div class="line">
+          <span>后台重算</span
+          ><ZSelect
+            class="filter"
+            aria-label="后台重算频率"
+            v-model="cadence"
+            :options="reportOptions"
+          />
+        </div>
+        <small
+          >页面可见时预读请求记录，并计算成本、额度、默认趋势与模型对比。固定频率按最近的账号快照重算，超过一小时需重新读取。按需计算仅在打开报表时读取。</small
+        >
+        <p>仅看额度会暂停后台预计算。刷新页面后恢复默认偏好。</p>
       </div>
     </ZCard>
     <template v-if="tab === '设置' && settingsPage === '数据管理'">
       <ZCard
         title="报表缓存"
-        description="本页复用最近 32 份报表。账号交付单独保留最多 1,000 个账号，10 分钟后后台更新。重新读取将更新快照并清除缓存，重新计算仅重算当前报表。"
+        description="本页复用最近 32 份报表。账号交付单独保留最多 1,000 个账号，10 分钟后后台更新。重新读取将更新快照并清除缓存，重新计算基于现有快照更新报表。"
       >
         <template #actions
           ><ZButton :disabled="busy || !!status || !!activeReports" @click="dropCache">{{
@@ -1061,8 +1224,20 @@ const compact = useCompactTable()
         >切换到全部账号管理每日汇总</ZButton
       >
     </template>
-    <ZDialog ref="dialog" v-model="drawer" :title="title" width="40rem" :draggable="false">
-      <span data-pool-drawer hidden></span>
+    <ZDialog
+      ref="dialog"
+      :model-value="drawer"
+      :before-close="() => !editing"
+      @update:model-value="
+        (v) => {
+          if (!editing) drawer = v
+        }
+      "
+      :title="title"
+      width="40rem"
+      :draggable="false"
+    >
+      <span :data-account="detail.length ? 'yes' : 'no'" data-pool-drawer hidden></span>
       <ZTextarea
         v-if="title === '导出统计摘要'"
         :model-value="exported"
@@ -1105,124 +1280,37 @@ const compact = useCompactTable()
       </div>
       <ZEmpty v-else-if="!detail.length" title="暂无可展示的贡献账号" size="small" />
       <template #footer v-if="detail.length">
-        <ZButton v-if="title.startsWith('上次查询')" @click="receipt">返回查询结果</ZButton>
-        <ZButton type="primary" @click="inspectSelection">{{
+        <ZButton v-if="title.startsWith('上次查询')" :disabled="editing" @click="receipt"
+          >返回查询结果</ZButton
+        >
+        <ZButton type="primary" :disabled="editing" @click="inspectSelection">{{
           detail.length === 1 ? '在账号页查看' : '对比这 ' + detail.length + ' 个账号'
         }}</ZButton>
       </template>
-      <article class="account-detail stack" v-for="a in detail.slice(0, limit)" :key="a.row.id">
-        <h3>{{ lookup.get(a.row.id)?.name }} · {{ reason(a) }}</h3>
-        <div v-if="lastResults.has(a.row.id)" class="receipt">
-          <b
-            >{{ stamp(lastResults.get(a.row.id)!.at) }} ·
-            {{ lastResults.get(a.row.id)!.outcome }}</b
-          >
-          <span>{{ lastResults.get(a.row.id)!.reason }}</span>
-          <small
-            >当时快照 {{ stamp(lastResults.get(a.row.id)!.before) }} →
-            {{ stamp(lastResults.get(a.row.id)!.observed) }}</small
-          >
-        </div>
-        <small
-          >{{ a.classified ? planName(a.plan) : a.planReason }} ·
-          {{ a.row.profile?.plan ? '宿主资料 ' + planName(a.row.profile.plan) : '' }}
-          {{
-            a.at
-              ? '额度历史 ' +
-                planName(a.recorded) +
-                ' · ' +
-                time(a.at) +
-                (a.current ? '' : ' · 历史记录')
-              : '无套餐历史'
-          }}
-          <br />CPR 快照 {{ time(a.row.quota?.observed) }} {{ a.short.age }}
-          {{ a.row.retained ? '读取失败，沿用旧值' : '' }}</small
-        >
-        <small
-          >账号 ID {{ a.row.id }} · 分组 {{ a.row.groups?.join('、') || '无' }} · 认证状态
-          {{ a.row.profile?.state || '未知' }}</small
-        >
-        <div v-if="usage && lookup.get(a.row.id)" class="profile-usage">
-          <div>
-            近 24h 请求 <b>{{ lookup.get(a.row.id)?.requests ?? '未知' }}</b>
-          </div>
-          <div>
-            最近请求 <b>{{ time(lookup.get(a.row.id)?.last) }}</b>
-          </div>
-          <div>
-            周增量 · 近 7 天 <b>{{ lookup.get(a.row.id)?.seven ?? '—' }} 个百分点</b>
-          </div>
-          <div>
-            周利用率 · {{ lookup.get(a.row.id)?.cycles }} 个有效周期
-            <b>{{
-              lookup.get(a.row.id)?.utilization != null
-                ? '≥ ' + num(lookup.get(a.row.id)!.utilization!) + '%'
-                : '—'
-            }}</b>
-          </div>
-        </div>
-        <small v-if="usage"
-          >近 24h 请求来自
-          {{
-            lookup
-              .get(a.row.id)
-              ?.keys.map((id) => keys.find((k) => k.id === id)?.name || id.slice(-6))
-              .join('、') || '未见记录'
-          }}</small
-        >
-        <p v-if="observedRate(a.row.id)">{{ observedRate(a.row.id) }}，仅按观测区间外推。</p>
-        <div v-for="k in windows" :key="k">
-          <b
-            >{{ label[k] }} ·
-            {{
-              a[k].previous !== null
-                ? (a[k].reference ? '参考' : '上次') +
-                  '剩余 ' +
-                  num(a[k].previous!) +
-                  '% · ' +
-                  a[k].age
-                : a[k].reason || num(a[k].left!) + '% 剩余'
-            }}</b
-          >
-          · 重置
-          {{ time(a[k].reset) }}
-          <small v-if="a[k].reference"
-            >CPR 在快照后未记录该账号的新请求。最多参考 2
-            小时，重置即失效，未计入实测和双窗预测。</small
-          >
-          <small v-else-if="a[k].previous !== null" class="warn"
-            >观测过期{{
-              k === 'short' && a.row.idle === false ? '，快照后有请求或未完成记录' : ''
-            }}，旧读数仅供回看。</small
-          >
-          <small v-for="(w, i) in a[k].raw" :key="i"
-            >{{ w.key }} · {{ w.window_seconds }} 秒 · 已用 {{ w.used_percent ?? '未知' }}%
-            {{ w.limit_reached ? '受限' : '' }} · {{ time(w.reset_at_ms) }}</small
-          >
-          <small v-if="a[k].history"
-            >历史缺口 {{ a[k].history?.gaps }} · 回退 {{ a[k].history?.rollbacks }} · 24h 增量
-            {{
-              a[k].history?.increases.length
-                ? num(a[k].history!.increases.reduce((sum, v) => sum + v[1], 0)) + ' 个百分点'
-                : '未知'
-            }}
-            {{ a[k].history?.readIncomplete ? '· 读取不完整' : '' }}
-            <template v-if="a[k].history?.mergedResets">
-              · 合并重置偏移 {{ a[k].history?.mergedResets }} 次</template
-            >
-            <template v-if="a[k].history?.omittedIncreases">
-              · 省略较早小时分组 {{ a[k].history?.omittedIncreases }} 段</template
-            >
-            <template v-if="a[k].history?.omittedEnds">
-              · 省略较早周期 {{ a[k].history?.omittedEnds }} 个</template
-            ></small
-          >
-        </div>
-        <p v-if="a.recovery">最后已知限制可能解除 {{ time(a.recovery) }}</p>
-        <ZButton v-if="a.row.enabled" :disabled="busy || !!status" @click="queryOne(a.row.id)">
-          查询此号额度
-        </ZButton>
-      </article>
+      <AccountPanel
+        v-for="a in detail.slice(0, limit)"
+        :key="a.row.id"
+        :a="a"
+        :profile="lookup.get(a.row.id)"
+        :reason="reason(a)"
+        :stamp="stamp"
+        :receipt="lastResults.get(a.row.id)"
+        :multi="detail.length > 1"
+        :rate="observedRate(a.row.id)"
+        :disabled="busy || !!status"
+        :scoped="!!key"
+        :source="
+          usage
+            ? lookup
+                .get(a.row.id)
+                ?.keys.map((id) => keys.find((k) => k.id === id)?.name || id.slice(-6))
+                .join('、') || '未见记录'
+            : ''
+        "
+        @query="queryOne(a.row.id)"
+        @busy="editing = $event"
+        @open="show([a.row.id], '账号详情')"
+      />
       <ZButton v-if="limit < detail.length" @click="limit += 40">更多账号</ZButton>
     </ZDialog>
   </main>
@@ -1232,27 +1320,122 @@ const compact = useCompactTable()
 .blend-controls .blend-select {
   width: min(280px, 100%);
 }
-.sync-status {
-  display: inline-block;
-  min-width: 3.5em;
-  color: var(--teal);
+
+.scope-bar,
+.scope-left,
+.pool-state,
+.forecast-new,
+.updated {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
-.sync-status.syncing {
+.scope-bar {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  min-height: 34px;
+}
+.scope-left,
+.forecast-new,
+.pool-state {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.scope-left .scope {
+  width: 185px;
+  max-width: 100%;
+}
+.pool-state {
+  gap: 0;
+}
+.pool-state button:before {
+  content: '';
+  display: inline-block;
+  background: currentColor;
+  width: 6px;
+  height: 6px;
+  border-radius: 100%;
+  margin-right: 4px;
+}
+.forecast-new > :not(button) {
+  width: 108px;
+  max-width: 100%;
+}
+.forecast-new .model-forecast {
+  width: 180px;
+}
+.top-actions {
+  gap: 3px;
+}
+.updated {
+  color: var(--muted);
+  border: 0;
+  background: none;
+  padding: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  min-width: 95px;
+}
+.updated:hover {
   color: var(--accent);
 }
-.controls.forecast-controls {
-  width: fit-content;
-  max-width: 100%;
+.signal {
+  width: 7px;
+  height: 7px;
+  background: var(--teal);
+  border-radius: 50%;
 }
-@media (max-width: 680px) {
-  .forecast-controls .model-forecast {
-    flex: 1 0 100%;
+.signal.syncing {
+  background: var(--accent);
+}
+.signal.problem {
+  background: var(--signal);
+}
+.visually-hidden {
+  position: absolute;
+  overflow: hidden;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  white-space: nowrap;
+}
+.scope-panel .filter {
+  width: 100%;
+}
+.tools-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  border-top: 1px solid var(--edge);
+  padding-top: 14px;
+}
+@media (max-width: 740px) {
+  .top-actions,
+  .forecast-new,
+  .scope-left {
     width: 100%;
   }
-}
-.forecast-controls .model-forecast {
-  width: 210px;
-  max-width: 100%;
+  .top-actions {
+    justify-content: flex-end;
+  }
+  .updated {
+    margin-right: auto;
+  }
+  .forecast-new > :not(button) {
+    flex: 1;
+    min-width: 88px;
+  }
+  .forecast-new .model-forecast {
+    flex-basis: 100%;
+  }
+  .scope-left .scope {
+    flex: 1;
+    min-width: 148px;
+  }
+  .pool-state {
+    order: 1;
+  }
 }
 .loading-surface {
   display: grid;

@@ -117,7 +117,7 @@ test('模型对比按需读取，切换指标不重查，5H 窗口与窄屏可�
   const panel = page.locator('.research')
   await expect(panel).toContainText('中位数 $240.00')
   await expect(panel).toContainText('1 个可比账号')
-  await page.screenshot({ path: '../.runtime/research26.png', fullPage: true })
+  await page.screenshot({ path: '../.runtime/research27.png', fullPage: true })
   await page.getByRole('combobox', { name: '容量指标' }).click()
   await page.getByRole('option', { name: '输出 / 点', exact: true }).click()
   await panel.getByRole('button', { name: /快速/ }).click()
@@ -127,7 +127,7 @@ test('模型对比按需读取，切换指标不重查，5H 窗口与窄屏可�
   await expect.poll(reads).toEqual(['week', 'short'])
   await expect(panel).toContainText('独立归因')
   await page.setViewportSize({ width: 320, height: 850 })
-  await page.screenshot({ path: '../.runtime/research-mobile26.png', fullPage: true })
+  await page.screenshot({ path: '../.runtime/research-mobile27.png', fullPage: true })
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
     true,
   )

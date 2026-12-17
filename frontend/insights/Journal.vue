@@ -130,6 +130,7 @@ const fmt = (n: number) =>
       <div class="line">
         <div class="controls">
           <ZSelect
+            size="small"
             class="filter"
             aria-label="重算天数"
             v-model="days"
@@ -161,16 +162,26 @@ const fmt = (n: number) =>
   <p v-if="message || syncing" :class="{ warn: journalError }" aria-live="polite">
     {{ syncing ? '正在处理每日汇总…' : message }}
   </p>
-  <ZCard title="全池日趋势" v-if="!manage || rows.length">
+  <ZCard
+    :description="
+      ['net', 'rate'].includes(metric)
+        ? '日成本按已保存价格版本计算，不随实付登记变化。'
+        : undefined
+    "
+    title="全池日趋势"
+    v-if="!manage || rows.length"
+  >
     <template #actions
       ><div class="controls">
         <ZSelect
+          size="small"
           class="filter"
           aria-label="每日指标"
           v-model="metric"
           :options="Object.entries(options).map(([value, label]) => ({ value, label }))"
         />
         <ZSelect
+          size="small"
           class="filter"
           aria-label="每日范围"
           v-model="span"

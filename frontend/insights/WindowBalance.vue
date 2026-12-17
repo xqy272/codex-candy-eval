@@ -59,8 +59,11 @@ const countdown = computed(() => {
     </div>
     <div v-else class="limit-bar unknown" aria-hidden="true"></div>
     <small v-if="info && w.applies !== false" :title="info.source + ' · 本窗已计价 / 预计满额'">
-      {{ info.missing ? '部分 ' : '' }}{{ amount(info.used) }}
-      <span>/ {{ info.full === null ? '—' : '≈' + amount(info.full) }}</span>
+      <span class="sr">本窗已计价</span>{{ info.missing ? '部分 ' : '' }}{{ amount(info.used) }}
+      <span
+        >/ <span class="sr">预计满额</span
+        >{{ info.full === null ? '—' : '≈' + amount(info.full) }}</span
+      >
     </small>
     <small v-else-if="w.left !== null" class="window-date">重置 {{ time(w.reset) }}</small>
     <small v-else class="window-date">{{
@@ -68,3 +71,13 @@ const countdown = computed(() => {
     }}</small>
   </div>
 </template>
+
+<style scoped>
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+</style>
