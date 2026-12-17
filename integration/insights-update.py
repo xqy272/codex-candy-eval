@@ -1,4 +1,4 @@
-"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.24."""
+"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.25."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 import hashlib
@@ -14,7 +14,7 @@ state = json.loads(state_path.read_text())
 plugin = "cloudops.codex-pool-insights"
 prefix = "/api/admin/plugins/"
 target = "x86_64-unknown-linux-gnu"
-old = ROOT / f"dist/{plugin}-1.4.24-{target}.tar.gz"
+old = ROOT / f"dist/{plugin}-1.4.25-{target}.tar.gz"
 version = json.loads((ROOT / "plugins/pool-insights/plugin.json").read_text())["version"]
 archive = ROOT / f"dist/{plugin}-{version}-{target}.tar.gz"
 payload = archive.read_bytes()
@@ -53,7 +53,7 @@ filters = {"items": [{"name": "Fixture", "key": scope["clientKeyId"], "plan": "*
                        "group": snapshot["bindings"][0], "ids": [snapshot["rows"][0]["id"]]}], "version": None}
 code, result = client.route("api/views", filters)
 assert code == 200 and result["items"] == filters["items"]
-# Create the original v1.4.24 price record before the same-instance switch.
+# Create the original v1.4.25 price record before the same-instance switch.
 ids = [r["id"] for r in snapshot["rows"]]
 code, usage = client.route("api/usage", scope)
 assert code == 200
@@ -157,7 +157,17 @@ assert code == 200 and not capacity["partial"]
 pair = capacity["balances"][account]
 assert pair["week"]["points"] == 10 and pair["short"]["points"] == 20, pair
 assert abs(pair["short"]["value"] - 3.84015) < 1e-8
+assert any("eval-pool" in name for name in pair["week"]["models"])
+assert pair["short"]["workPoints"] > 0 and pair["week"]["work"] > 0
 print("PASS paired quota estimates", flush=True)
+for bucket in ("short", "week"):
+    code, research = client.route("api/research", dict(ids=ids, days=14, window=bucket))
+    assert code == 200 and not research["partial"] and research["rows"], (code, research)
+    assert any(g["model"] == "eval-pool" for g in research["groups"])
+    assert any(row[3]["points"] > 0 and row[3]["records"] and row[3]["current"] > 0 for row in research["rows"])
+assert client.route("api/research", dict(ids=ids, days=14, window="week", **scope))[0] == 409
+assert client.route("api/research", dict(ids=ids, days=31, window="week"))[0] == 409
+print("PASS scoped model capacity, fixed price and token samples", flush=True)
 for window in ["week", "short"]:
     code, report = client.route("api/economics", {"ids": ids + [outside], "window": window, "estimate": True})
     assert code == 200 and not report["partial"] and outside not in report["plans"]

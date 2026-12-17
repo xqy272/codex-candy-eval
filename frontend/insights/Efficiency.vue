@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import ModelDistribution from './ModelDistribution.vue'
 import InfoDialog from './InfoDialog.vue'
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { ZCard, ZButton, ZEmpty, ZInputNumber, ZTag, ZTable } from '@codex-proxy/ui'
 import { amount, efficiency, type Report } from './economics'
 import { num, planName, time, hour } from './metrics'
@@ -12,12 +12,12 @@ const emit = defineEmits<{ show: [ids: string[], heading: string] }>()
 const compact = useCompactTable()
 const utilization = ref(85)
 const rows = computed(() => efficiency(props.report, utilization.value))
-const active = ref(0)
-watch(
-  () => props.report,
-  () => (active.value = 0),
+const active = ref('')
+const identity = (row: { plan: string; model: string | null }) =>
+  JSON.stringify([row.plan, row.model])
+const current = computed(
+  () => rows.value.find((row) => identity(row) === active.value) ?? rows.value[0],
 )
-const current = computed(() => rows.value[active.value])
 const weekly = computed(() => props.report.window === 'week')
 const name = (model: string | null) => model ?? '混合模型'
 const percent = (n: number | null) => (n === null ? '—' : (n > 0 ? '+' : '') + num(n) + '%')
@@ -94,7 +94,7 @@ const percent = (n: number | null) => (n === null ? '—' : (n > 0 ? '+' : '') +
               class="account-link"
               variant="link"
               type="primary"
-              @click="active = rows.indexOf(row)"
+              @click="active = identity(row)"
               :title="name(row.model)"
               ><span class="ellipsis">{{ name(row.model) }}</span></ZButton
             >

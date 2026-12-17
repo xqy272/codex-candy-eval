@@ -3,9 +3,11 @@ import { computed, shallowRef, ref, watch } from 'vue'
 import { ZButton, ZCard, ZTag } from '@codex-proxy/ui'
 import { Activity, Wallet, ChartNoAxesCombined, Gauge, ArrowUpRight } from '@lucide/vue'
 import { amount, economics, factor, pct, type Report } from './economics'
-import { num, type Account } from './metrics'
+import { ScopeError } from './data'
+import { num, time, type Account } from './metrics'
 import { costs, recomputation } from './reports'
 const props = defineProps<{
+  scope?: string
   accounts: Account[]
   clientKey: string
   end: number
@@ -16,33 +18,41 @@ const props = defineProps<{
 const emit = defineEmits<{ open: [target: '趋势' | '成本与收支' | '共享影响' | '设置'] }>()
 const result = shallowRef<Report>()
 const issue = ref('')
-const ids = computed(() => JSON.stringify(props.accounts.map((a) => a.row.id).sort()))
+const updating = ref(false)
+const ids = computed(() => props.accounts.map((a) => a.row.id).sort())
+const scope = computed(() =>
+  JSON.stringify([props.scope, props.clientKey, ids.value, props.partial]),
+)
 watch(
-  [
-    ids,
-    () => props.clientKey,
-    () => props.end,
-    () => props.loading,
-    () => props.error,
-    recomputation,
-  ],
-  async (_, __, cleanup) => {
+  [scope, () => props.end, () => props.loading, () => props.error, recomputation],
+  async ([key], previous, cleanup) => {
     let stale = false
     cleanup(() => {
       stale = true
     })
-    result.value = undefined
-    issue.value = ''
-    if (!props.end || props.loading || props.error || !props.accounts.length) return
-    if (props.accounts.length > 1000) {
+    updating.value = false
+    if (key !== previous?.[0] || props.error || !props.end || !ids.value.length) {
+      result.value = undefined
+      issue.value = ''
+    }
+    if (!props.end || props.loading || props.error || !ids.value.length) return
+    if (ids.value.length > 1000) {
       issue.value = '请筛选到 1,000 个账号以内查看订阅统计'
       return
     }
+    updating.value = true
     try {
-      const r = await costs(JSON.parse(ids.value), props.clientKey, props.end)
-      if (!stale && Array.isArray(r.groups)) result.value = r
-    } catch {
-      if (!stale) issue.value = '订阅统计暂不可用'
+      const r = await costs(ids.value, props.clientKey, props.end)
+      if (stale) return
+      if (!Array.isArray(r.groups) || !r.plans) throw Error()
+      result.value = r
+      issue.value = ''
+    } catch (e) {
+      if (stale) return
+      if (e instanceof ScopeError) result.value = undefined
+      issue.value = result.value ? '订阅统计更新失败' : '订阅统计暂不可用'
+    } finally {
+      if (!stale) updating.value = false
     }
   },
   { immediate: true },
@@ -61,13 +71,16 @@ const incomplete = computed(
 )
 </script>
 <template>
-  <div v-if="issue" class="line">
+  <div v-if="issue && !totals?.accounts.length" class="line">
     <span class="warn">{{ issue }}</span>
   </div>
   <section v-if="result && totals?.accounts.length" class="stack pulse" aria-label="订阅概况">
     <div class="line">
       <div class="controls">
         <h3>订阅概况</h3>
+        <small class="pulse-sync" aria-live="polite" :class="{ warn: issue }">
+          {{ issue || (loading || updating ? '同步中' : '截至') }} {{ time(result.end) }}
+        </small>
         <ZTag>近 24 小时</ZTag><span>{{ totals.accounts.length }} 个订阅账号</span>
         <ZTag v-if="totals.pricedOnly" type="warning"
           >按已计价 {{ num(totals.all.priced) }} / {{ num(totals.all.count) }} 条估算</ZTag

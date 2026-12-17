@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ZCard, ZButton, ZSelect, ZSegmented, ZTable, ZEmpty, ZTag } from '@codex-proxy/ui'
+import { ScopeError } from './data'
 import { costs, recomputation } from './reports'
 import { amount, economics, factor, pct, type Report } from './economics'
 import { num, time, planName, type Account } from './metrics'
@@ -11,6 +12,8 @@ import CyclePool from './CyclePool.vue'
 import InfoDialog from './InfoDialog.vue'
 
 const props = defineProps<{
+  syncNumber: number
+  scope: string
   accounts: Account[]
   initial: string
   clientKey: string
@@ -35,6 +38,7 @@ const busy = ref(false),
 const ids = computed(() => props.accounts.map((a) => a.row.id).sort())
 const query = computed(() =>
   JSON.stringify({
+    scope: props.scope,
     ids: ids.value,
     estimate: estimate.value,
     current: mode.value === '按现设置',
@@ -54,10 +58,11 @@ watch(
     reload,
     recomputation,
   ],
-  async (_, __, cleanup) => {
+  async (values, previous, cleanup) => {
     let cancelled = false
     cleanup(() => (cancelled = true))
-    report.value = undefined
+    if (values[0] !== previous?.[0] || !props.end || props.error || !reporting.value)
+      report.value = undefined
     error.value = ''
     busy.value = false
     if (!reporting.value || props.loading || !props.end || props.error || !ids.value.length) return
@@ -79,7 +84,8 @@ watch(
       )
       if (!Array.isArray(result.groups) || !Array.isArray(result.samples)) throw Error()
       if (!cancelled) report.value = result
-    } catch {
+    } catch (e) {
+      if (!cancelled && e instanceof ScopeError) report.value = undefined
       if (!cancelled)
         error.value =
           mode.value === '按现设置'
@@ -131,7 +137,7 @@ const reasonLabels: Record<string, string> = {
 }
 const currency = (n: number | null) => amount(n, '¥')
 
-const visibleCost = computed(() => dimension.value !== '模型' && !props.clientKey)
+const visibleCost = computed(() => !props.clientKey)
 const reference = computed(() => data.value?.all.reference ?? 0)
 const charged = computed(() => data.value?.all.billed ?? 0)
 const accountsCount = computed(() => data.value?.accounts.length ?? 0)
@@ -224,6 +230,7 @@ const views = ['成本与收支', '额度效率', '账号交付'].map((value) =>
         ><ZButton @click="emit('reset')">切换到全部账号</ZButton>
       </div>
       <CyclePool
+        :sync-number="syncNumber"
         :partial="partial"
         v-else
         :accounts="accounts"
@@ -234,10 +241,13 @@ const views = ['成本与收支', '额度效率', '账号交付'].map((value) =>
     </template>
     <template v-if="reporting">
       <p v-if="props.error || error" class="warn">
+        <span v-if="report">显示 {{ time(report.end) }} 的统计。</span>
         {{ props.error || error }}
         <ZButton variant="link" @click="reload++" v-if="!props.error">重试核算</ZButton>
       </p>
-      <p v-else-if="busy || loading" aria-live="polite">正在对齐额度观测与用量…</p>
+      <p v-if="(busy || loading) && !report && !props.error" aria-live="polite">
+        正在对齐额度观测与用量…
+      </p>
       <ZEmpty v-else-if="!ids.length" title="当前筛选没有账号" />
       <template v-else-if="report && data">
         <div class="line">
@@ -444,6 +454,34 @@ const views = ['成本与收支', '额度效率', '账号交付'].map((value) =>
                 <p>占比按 API 等价值计算，周额度由各 Key 共用。</p>
               </div></ZCard
             >
+            <ZCard v-if="!clientKey && data.cost !== null" title="采购效率">
+              <template #actions
+                ><InfoDialog title="单位成本怎么算">
+                  <p>
+                    同一笔期间采购成本（含闲置、准备金与固定开销），分别除以全池的非缓存读取输入、输出和
+                    API 等价值。分母不同，结果不能相加。共享补贴只影响净支出。
+                  </p>
+                  <p>
+                    输入按总输入扣除缓存读取，保留写入。每元采购价值以美元等值计，不是现金收入。计价或资料不全时不折算。
+                  </p>
+                </InfoDialog></template
+              >
+              <div class="purchase-units" v-if="data.complete">
+                <div>
+                  <small>每百万非缓存输入</small><b>{{ amount(data.units.input, '¥', 4) }}</b>
+                </div>
+                <div>
+                  <small>每百万输出</small><b>{{ amount(data.units.output, '¥', 4) }}</b>
+                </div>
+                <div>
+                  <small>每 $100 等价值</small><b>{{ amount(data.units.hundred, '¥', 3) }}</b>
+                </div>
+                <div>
+                  <small>每 ¥1 采购价值</small><b>{{ amount(data.units.value) }}</b>
+                </div>
+              </div>
+              <small v-else>计价或资料不完整，暂不折算单位成本。</small>
+            </ZCard>
             <ZCard title="用量与成本">
               <template #actions
                 ><ZSegmented
@@ -457,7 +495,10 @@ const views = ['成本与收支', '额度效率', '账号交付'].map((value) =>
                   >按同一账号去加价后的等价值分摊成本，含自用。没有可分配用量的成本
                   {{ currency(data.idle) }} 留在池内。</small
                 >
-                <small v-if="dimension === '模型'">Token 按可见字段累计，含未计价记录。</small>
+                <small v-if="dimension === '模型'"
+                  >按各账号去长上下文加价后的 API 等价值分摊采购成本，未分摊
+                  {{ currency(data.idle) }}。Token 含未计价记录。</small
+                >
                 <Paged
                   :items="lines"
                   :key="dimension"
@@ -482,7 +523,11 @@ const views = ['成本与收支', '额度效率', '账号交付'].map((value) =>
                             { key: 'revenue', label: '共享补贴', kind: 'numeric' },
                             ...(visibleCost
                               ? [
-                                  { key: 'cost', label: '期间成本', kind: 'numeric' as const },
+                                  {
+                                    key: 'cost',
+                                    label: dimension === '账号' ? '期间成本' : '分摊成本',
+                                    kind: 'numeric' as const,
+                                  },
                                   { key: 'net', label: '净支出', kind: 'numeric' as const },
                                 ]
                               : []),
@@ -556,3 +601,20 @@ const views = ['成本与收支', '额度效率', '账号交付'].map((value) =>
     </template>
   </div>
 </template>
+
+<style scoped>
+.purchase-units {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 14px;
+}
+.purchase-units div {
+  display: grid;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.purchase-units b {
+  font-size: 19px;
+  overflow-wrap: anywhere;
+}
+</style>

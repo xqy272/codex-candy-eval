@@ -11,17 +11,15 @@ export function recompute() {
   clearReports()
   recomputation.value++
 }
-export function clearReports(keepDelivery = false) {
-  if (!keepDelivery) {
-    deliveries.clear()
-    deliveryReads.clear()
-    deliveryGeneration++
-  }
+export function clearReports() {
+  deliveries.clear()
+  deliveryReads.clear()
+  deliveryGeneration++
   generation++
   pending.clear()
 }
 export function readReport<T>(
-  route: 'economics' | 'trends',
+  route: 'economics' | 'trends' | 'research',
   body: Record<string, unknown>,
   end: number,
   force = false,

@@ -10,6 +10,7 @@ import {
   ZEmpty,
 } from '@codex-proxy/ui'
 import { useCompactTable } from './layout'
+import ModelResearch from './ModelResearch.vue'
 import Trends from './Trends.vue'
 import Journal from './Journal.vue'
 import InfoDialog from './InfoDialog.vue'
@@ -18,6 +19,8 @@ import { computed, ref, watch } from 'vue'
 import { num, time, label, windows, planName, hour, type Account } from './metrics'
 import { post, type Usage, type Counts } from './data'
 const props = defineProps<{
+  scope: string
+  partial: boolean
   accounts: Account[]
   end: number
   loading: boolean
@@ -166,8 +169,8 @@ const pending = ref(false),
   failed = ref(false)
 const selection = computed(() =>
   JSON.stringify([
+    props.scope,
     props.clientKey,
-    props.usage?.end,
     size.value,
     props.narrowed ? props.accounts.map((a) => a.row.id) : null,
   ]),
@@ -184,6 +187,10 @@ const displayed = computed(
 watch(perPage, () => {
   page.value = 1
 })
+watch(
+  () => props.usage?.end,
+  () => batches.clear(),
+)
 watch(selection, () => {
   page.value = 1
   batches.clear()
@@ -195,11 +202,17 @@ watch(
   },
 )
 watch(
-  [selection, offset, section, retry, () => props.usage?.anomalyCount],
-  async (_, __, invalidate) => {
+  [selection, offset, section, retry, () => props.usage?.anomalyCount, () => props.usage?.end],
+  async (current, previous, invalidate) => {
     let stale = false
     invalidate(() => (stale = true))
-    list.value = undefined
+    if (
+      !props.usage ||
+      current[0] !== previous?.[0] ||
+      current[1] !== previous?.[1] ||
+      current[2] !== previous?.[2]
+    )
+      list.value = undefined
     failed.value = false
     pending.value = false
     const u = props.usage
@@ -253,7 +266,7 @@ const compact = useCompactTable()
     v-model="section"
     size="small"
     :options="
-      ['缓存分布', '低命中请求', '已结束窗口', '趋势', '日趋势'].map((value) => ({
+      ['缓存分布', '低命中请求', '已结束窗口', '趋势', '模型对比', '日趋势'].map((value) => ({
         label: value,
         value,
       }))
@@ -265,7 +278,19 @@ const compact = useCompactTable()
       <span>每日汇总仅适用于全池。</span><ZButton @click="emit('reset')">切换到全部账号</ZButton>
     </div>
   </template>
+  <ModelResearch
+    v-else-if="section === '模型对比'"
+    :key="scope"
+    :accounts="props.accounts"
+    :end="end"
+    :client-key="clientKey"
+    :loading="loading"
+    :error="error"
+    :partial="partial"
+    @reset="emit('reset')"
+  />
   <Trends
+    :key="scope"
     v-else-if="section === '趋势'"
     :accounts="props.accounts"
     :client-key="clientKey"
@@ -499,7 +524,7 @@ const compact = useCompactTable()
       </div>
     </template>
     <div class="stack">
-      <p v-if="pending">正在筛选全部低命中记录…</p>
+      <p v-if="pending && !list">正在筛选全部低命中记录…</p>
       <ZButton v-else-if="failed" @click="retry++">明细读取失败 · 重试</ZButton>
       <template v-else-if="list">
         <p v-if="list.partial" class="warn">仅展示已扫描的部分记录</p>

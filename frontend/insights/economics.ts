@@ -155,6 +155,17 @@ export const factor = (n: number | null) =>
     ? '—'
     : Number(n.toFixed(4)).toLocaleString('zh-CN', { maximumFractionDigits: 4 }) + '×'
 export const pct = (n: number | null) => (n === null ? '—' : Number(n.toFixed(1)) + '%')
+// Each amount is the same all-in spend over a different denominator.
+export function unitCosts(cost: number | null, stats: Amounts, complete: boolean) {
+  const valid = complete && cost !== null && stats.count > 0
+  const input = stats.input - stats.cached
+  return {
+    input: valid && input > 0 ? (cost * 1e6) / input : null,
+    output: valid && stats.output > 0 ? (cost * 1e6) / stats.output : null,
+    hundred: valid && stats.reference > 0 ? (cost * 100) / stats.reference : null,
+    value: valid && cost > 0 ? stats.reference / cost : null,
+  }
+}
 export function economics(r: Report, scoped: boolean) {
   const all = total(r.groups.map((g) => g.stats))
   const complete = !r.partial && !r.missingProfiles && all.count === all.priced
@@ -188,31 +199,31 @@ export function economics(r: Report, scoped: boolean) {
   const profit = revenueReady && cost !== null ? all.revenue - cost : null
   const accountMap = new Map(accounts.map((a) => [a.id, a]))
   // Allocate only within a subscription, including self use. Idle cost stays in the pool.
-  const keys = [...byGroup(r.groups, (g) => g.key)].map(([id, list]) => {
-    const stats = total(list.map((g) => g.stats))
-    let share: number | null = ready ? 0 : null
-    for (const g of list) {
-      const a = accountMap.get(g.id)
-      if (share === null || !a || !a.stats.base) {
-        share = null
-        break
+  const allocated = (field: 'key' | 'model') =>
+    [...byGroup(r.groups, (g) => g[field])].map(([id, list]) => {
+      const stats = total(list.map((g) => g.stats))
+      let share: number | null = ready ? 0 : null
+      for (const g of list) {
+        const a = accountMap.get(g.id)
+        if (share === null || !a || !a.stats.base) {
+          share = null
+          break
+        }
+        share += (a.cost! * g.stats.base) / a.stats.base
       }
-      share += (a.cost! * g.stats.base) / a.stats.base
-    }
-    return { id, stats, cost: share }
-  })
+      return { id, stats, cost: share }
+    })
   const idle = ready ? accounts.reduce((s, a) => s + (a.stats.base ? 0 : a.cost!), 0) : null
-  const models = [...byGroup(r.groups, (g) => g.model)].map(([id, list]) => ({
-    id,
-    stats: total(list.map((g) => g.stats)),
-    cost: null,
-  }))
+  const keys = allocated('key')
+  const models = allocated('model')
+  const units = unitCosts(cost, all, complete)
   return {
     ...personal(all, cost, r.version !== null, !r.partial && !r.missingProfiles),
     all,
     complete,
     knownCost,
     revenueReady,
+    units,
     cost,
     profit,
     idle,

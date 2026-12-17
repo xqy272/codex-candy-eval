@@ -100,7 +100,7 @@ test('新鲜度边界、冲突、分桶及顶层限制', () => {
   a.quota!.windows.push(a.quota!.windows[1])
   expect(inspect(a, t).short.reason).toBe('重复窗口')
 })
-test('短窗只补给一次，缺少配对降级', () => {
+test('两窗独立约束，缺少配对时保留已知限制', () => {
   const row = structuredClone(fixture[0])
   expect(forecast([inspect(row, t)], t, 24, 'normal', 1).points).toHaveLength(0)
   row.week!.increases = Array.from({ length: 4 }, (_, i) => [
@@ -202,6 +202,46 @@ async function mount(page: Page, n = 9, large = false, realistic = false) {
             if (body.items) views = { items: body.items, version: 1 }
             return response(views)
           }
+          if (
+            input.path === 'api/economics' &&
+            body.window === 'summary' &&
+            realistic &&
+            n === 14
+          ) {
+            const plans = Object.fromEntries(rows.map((row) => [row.id, 'plus']))
+            return response({
+              end: body.end,
+              days: 1,
+              window: 'summary',
+              version: 2,
+              plans,
+              costs: Object.fromEntries(rows.map((row) => [row.id, 2])),
+              traffic: { requests: 2176, success: 2169, speed: 72.2, cache: 87, p95: 5200 },
+              hourly: Object.fromEntries(
+                Array.from({ length: 24 }, (_, i) => [
+                  i,
+                  { requests: 40 + 25 * Math.sin(i / 3) + 9 * (i % 4) },
+                ]),
+              ),
+              missingProfiles: 0,
+              partial: false,
+              groups: [
+                {
+                  id: '1',
+                  model: 'Astra',
+                  key: 'shared',
+                  stats: {
+                    count: 2140,
+                    priced: 2140,
+                    reference: 220,
+                    base: 210,
+                    billed: 50,
+                    revenue: 7.5,
+                  },
+                },
+              ],
+            })
+          }
           if (input.path === 'api/economics' && body.window === 'capacity') {
             const balances: any = {},
               plans: any = {}
@@ -215,6 +255,17 @@ async function mount(page: Page, n = 9, large = false, realistic = false) {
                   missing: 0,
                   points: 100,
                   value,
+                  workPoints: 100,
+                  work: 100000,
+                  models: {
+                    'Astra · Standard': {
+                      points: 50,
+                      value: value * 0.8,
+                      workPoints: 50,
+                      work: 75000,
+                    },
+                    'Sol · Fast': { points: 50, value: value * 0.2, workPoints: 50, work: 25000 },
+                  },
                 }
               }
               balances[row.id] = { week: sample(0, 300), short: sample(1, 50) }
@@ -675,7 +726,7 @@ test('前台定时同步不查上游，补查只选缺测项', async ({ page }) 
 test('高频池按完整聚合参与预测，时间轴与同一行的热力图可交互', async ({ page }) => {
   await mount(page, 10, false, true)
   await expect(page.locator('.outlook')).toContainText('10 / 10')
-  await expect(page.locator('.outlook')).toContainText('前 5h 双窗')
+  await expect(page.locator('.outlook')).toContainText('5H 与周额度')
   await expect(page.getByLabel('账号分组')).toHaveCount(0)
   await expect(page.locator('.next-reset')).toContainText('2 个周重置')
   await choose(page, '预测范围', '5 小时')
@@ -1030,7 +1081,11 @@ test('周窗余 3% 时满 5H 仅可用 9 美元，账面值和有效份数分开
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.screenshot({ path: '../.runtime/mobile24.png', fullPage: true })
   await page.setViewportSize({ width: 1080, height: 920 })
-  expect(await page.locator('.profiles table').evaluate(el => el.getBoundingClientRect().right <= innerWidth)).toBe(true)
+  expect(
+    await page
+      .locator('.profiles table')
+      .evaluate((el) => el.getBoundingClientRect().right <= innerWidth),
+  ).toBe(true)
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.setViewportSize({ width: 1280, height: 960 })
   await page.reload()
@@ -1057,4 +1112,113 @@ test('同套餐回退、窗口错位、缺测及周窗限制', () => {
   expect(limits([a], { ...data, plans: { A: 'plus', B: 'pro' } }).get('A')?.available).toBeNull()
   expect(limits([a], { ...data, partial: true }).size).toBe(0)
   expect(limits([a], { ...data, balances: { A: data.balances.B } }).get('A')?.week.used).toBeNull()
+})
+
+test('14 个账号定时同步时估值卡、焦点和预测不跳变，模拟模型不访问上游', async ({ page }) => {
+  await page.clock.install({ time: new Date(t) })
+  await page.setViewportSize({ width: 1440, height: 980 })
+  await mount(page, 14, false, true)
+  const estimates = page.locator('.limit-summary').first()
+  await expect(estimates).toContainText('14 / 14')
+  const initial = await estimates.innerText()
+  await expect(page.locator('.pulse-grid')).toContainText('¥20.50')
+  await page.screenshot({ path: '../.runtime/overview26.png', fullPage: true })
+  const chart = page.locator('.curve').first()
+  await chart.focus()
+  await page.keyboard.press('ArrowRight')
+  const card = await estimates.elementHandle()
+  const caption = await page.locator('.outlook').first().innerText()
+  await page.evaluate(() => {
+    const w = window as any
+    const old = w.codexProxyPlugin.request
+    w.codexProxyPlugin.request = async (input: any) => {
+      if (input.path === 'api/snapshot')
+        await new Promise((resolve) => {
+          w.finishSnapshot = resolve
+        })
+      const reply = await old(input)
+      if (input.path === 'api/snapshot') {
+        const data = JSON.parse(new TextDecoder().decode(reply.body))
+        data.end += 210000
+        reply.body = new TextEncoder().encode(JSON.stringify(data)).buffer
+      }
+      return reply
+    }
+  })
+  await page.clock.fastForward(210000)
+  await expect(page.getByRole('status')).toContainText('同步中')
+  expect(await card!.evaluate((n) => n.isConnected)).toBe(true)
+  expect(await estimates.innerText()).toBe(initial)
+  expect(await page.locator('.outlook').first().innerText()).toBe(caption)
+  await page.evaluate(() => (window as any).finishSnapshot())
+  await expect(page.getByRole('status')).not.toContainText('同步中')
+  await expect(chart).toBeFocused()
+  await expect(page.locator('.pin')).toBeVisible()
+  expect(await card!.evaluate((n) => n.isConnected)).toBe(true)
+  await choose(page, '预测模型', '自定义模型组合')
+  await expect(page.getByLabel('第一模型占比', { exact: true })).toBeVisible()
+  await expect(estimates).toContainText('$252.00')
+  await choose(page, '预测模型', 'Astra · Standard')
+  await expect(estimates).toContainText('$576.00')
+  expect(await estimates.innerText()).not.toBe(initial)
+  await page.setViewportSize({ width: 320, height: 850 })
+  await page.screenshot({ path: '../.runtime/overview-mobile26.png', fullPage: true })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
+    true,
+  )
+  expect(
+    await page.evaluate(() => (window as any).calls.some(([p]: any) => p === 'api/refresh')),
+  ).toBe(false)
+})
+test('仅手动刷新暂停轮询，手动仍可读 CPR', async ({ page }) => {
+  await page.clock.install({ time: new Date(t) })
+  await mount(page)
+  await page.getByRole('radio', { name: '设置', exact: true }).click()
+  await page.getByRole('radio', { name: '统计偏好' }).click()
+  await choose(page, '自动刷新', '仅手动刷新')
+  const reads = () =>
+    page.evaluate(() => (window as any).calls.filter(([p]: any) => p === 'api/snapshot').length)
+  await page.clock.fastForward(20 * 60000)
+  expect(await reads()).toBe(1)
+  await page.getByRole('button', { name: '重新读取', exact: true }).click()
+  await expect.poll(reads).toBe(2)
+})
+
+test('先显示缺口和恢复，账号列表与双窗下钻和暗色布局可用', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.setViewportSize({ width: 1440, height: 940 })
+  await mount(page, 14, false, true)
+  await choose(page, '情景', '自定义')
+  await page.getByRole('spinbutton', { name: '周份额 / 天' }).fill('36')
+  await page.getByRole('spinbutton', { name: '周份额 / 天' }).blur()
+  await expect(page.locator('.outlook')).toContainText('出现缺口')
+  await page.locator('.outlook .demand button').click()
+  await expect(page.locator('.outages')).toContainText('恢复')
+  await page.screenshot({ path: '../.runtime/risk26.png', fullPage: true })
+  await page.getByRole('radio', { name: '账号', exact: true }).click()
+  await expect(page.locator('.profiles tbody tr').first()).toContainText('workspace')
+  await expect(page.locator('.profiles tbody tr')).toHaveCount(14)
+  await page.screenshot({ path: '../.runtime/accounts26.png', fullPage: true })
+})
+test('后台历史失败不显示半批数据，权限失败清除旧范围', async ({ page }) => {
+  await page.clock.install({ time: new Date(t) })
+  await mount(page, 14, false, true)
+  const node = page.locator('.limit-summary').first()
+  await expect(node).toContainText('$360.00')
+  await page.evaluate(() => {
+    const bridge = (window as any).codexProxyPlugin
+    const orig = bridge.request
+    let count = 0
+    bridge.request = async (input: any) => {
+      if (input.path === 'api/history' && ++count >= 2)
+        return { status: count === 2 ? 502 : 403, body: new TextEncoder().encode('{}').buffer }
+      return orig(input)
+    }
+  })
+  await page.clock.fastForward(210000)
+  await expect(page.getByText(/本次同步失败/)).toBeVisible()
+  await expect(node).toContainText('$360.00')
+  await page.clock.fastForward(210000)
+  await expect(page.getByRole('status')).toContainText('0 / 0')
+  await expect(node).toHaveCount(0)
 })

@@ -5,6 +5,7 @@ mod history;
 mod journal;
 mod lifespan;
 mod pricing;
+mod research;
 mod trends;
 mod usage;
 mod views;
@@ -36,6 +37,7 @@ fn registration() -> ManagementRegistration {
             "economics",
             "lifespan",
             "trends",
+            "research",
             "rates",
             "journal",
         ]
@@ -108,7 +110,7 @@ async fn dispatch(
         || call.payload.len()
             > if matches!(
                 path,
-                "api/views" | "api/rates" | "api/economics" | "api/trends"
+                "api/views" | "api/rates" | "api/economics" | "api/trends" | "api/research"
             ) {
                 131072
             } else if path == "api/usage" {
@@ -162,11 +164,24 @@ async fn dispatch(
     let mut bindings = None;
     let mut next = None;
     match path {
-        "api/economics" | "api/trends" => {
+        "api/economics" | "api/trends" | "api/research" => {
             let ids = q.ids.ok_or_else(invalid)?;
             rows.retain(|a| ids.contains(&a.account_id));
             if rows.len() != ids.len() || ids.len() > 1000 {
                 return Err(invalid());
+            }
+            if path == "api/research" {
+                if q.client_key_id.is_some() || ids.is_empty() {
+                    return Err(invalid());
+                }
+                return research::report(
+                    host,
+                    ids,
+                    end,
+                    q.days.unwrap_or(14),
+                    q.window.as_deref().unwrap_or("week"),
+                )
+                .await;
             }
             if path == "api/trends" {
                 return trends::report(

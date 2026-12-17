@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ScopeError } from './data'
 import InfoDialog from './InfoDialog.vue'
 import { computed, ref, watch } from 'vue'
 import { ZButton, ZCard, ZCheckbox, ZDatePicker, ZEmpty, ZSelect, ZTag } from '@codex-proxy/ui'
@@ -85,6 +86,7 @@ const retry = ref(0),
   failure = ref('')
 const cursor = ref<number | null>(null)
 const hidden = ref<string[]>([])
+let lastScope = ''
 const query = computed(() =>
   JSON.stringify({
     ids: props.accounts.map((a) => a.row.id).sort(),
@@ -100,11 +102,22 @@ watch(
   async (_, __, cleanup) => {
     let stale = false
     cleanup(() => (stale = true))
-    result.value = undefined
+    const signature = JSON.stringify([
+      props.accounts.map((a) => a.row.id).sort(),
+      props.clientKey,
+      kind.value,
+      days.value,
+      period.value ? null : anchor.value,
+      model.value,
+    ])
+    if (lastScope !== signature || props.error || !props.end) {
+      result.value = undefined
+      cursor.value = null
+      hidden.value = []
+    }
+    lastScope = signature
     busy.value = false
     failure.value = ''
-    cursor.value = null
-    hidden.value = []
     if (
       props.loading ||
       !props.end ||
@@ -123,15 +136,11 @@ watch(
     }
     busy.value = true
     try {
-      const r = await readReport<Trend>(
-        'trends',
-        JSON.parse(query.value),
-        props.end,
-        retry.value > 0,
-      )
+      const r = await readReport<Trend>('trends', JSON.parse(query.value), props.end, false)
       if (!r.lines) throw Error()
       if (!stale) result.value = r
-    } catch {
+    } catch (e) {
+      if (!stale && e instanceof ScopeError) result.value = undefined
       if (!stale) failure.value = '趋势读取失败，请缩小范围或重试。'
     } finally {
       if (!stale) busy.value = false
@@ -252,9 +261,12 @@ const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
       <p v-else-if="props.error || failure" class="warn">
         {{ props.error || failure }} <ZButton v-if="failure" @click="retry++">重试</ZButton>
       </p>
-      <p v-else-if="busy || loading">正在汇总每小时观测…</p>
-      <ZEmpty v-else-if="!result" title="暂无可分析的账号" />
-      <template v-else>
+      <p v-if="(busy || loading) && !result">正在汇总每小时观测…</p>
+      <ZEmpty
+        v-else-if="!result && !failure && !props.error && !(clientKey && quota)"
+        title="暂无可分析的账号"
+      />
+      <template v-else-if="result">
         <div class="line">
           <small
             >{{ time(result.start) }} – {{ time(result.end) }} · {{ zone }} ·
@@ -262,7 +274,7 @@ const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
           >
           <ZTag v-if="quota" size="small">{{
             result.estimatedBefore
-              ? '含首版价格回算'
+              ? '近 7 天含首版价格回算'
               : result.version === null
                 ? '目录价预览'
                 : '价格版本 ' + result.version
@@ -402,7 +414,9 @@ const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
             小时按账号和重置周期合并，每组至少 5
             个百分点，按消耗百分点取加权中位数。曲线按区间结束时间归入小时，按套餐汇总等价值 ÷
             消耗百分点 × 100。未匹配 {{ result.coverage.unmatched }} 条，缺价区间涉及
-            {{ result.coverage.unpriced }} 条。估算受价格、缓存和使用方式影响。
+            {{ result.coverage.unpriced }} 条。估算受价格、缓存和使用方式影响。按历史版本计价，最近
+            7 天内可按首版补算，未设置价格时预览当前目录。比较同一基准价与 Token
+            容量请切换到「模型对比」。
           </p>
           <p v-else>
             按请求开始时间分组。输出速度为成功请求的输出 Token

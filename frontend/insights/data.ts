@@ -51,7 +51,7 @@ type Snapshot = {
   next: string | null
   keys: { id: string; name: string }[]
 }
-class ScopeError extends Error {}
+export class ScopeError extends Error {}
 export async function post<T>(path: string, data: unknown): Promise<T> {
   const bridge = (
     window as unknown as {
@@ -67,8 +67,8 @@ export async function post<T>(path: string, data: unknown): Promise<T> {
     contentType: 'application/json',
     body: new TextEncoder().encode(JSON.stringify(data)).buffer,
   })
+  if ([401, 403, 409].includes(res.status)) throw new ScopeError()
   const value = JSON.parse(new TextDecoder().decode(res.body))
-  if (res.status === 409) throw new ScopeError()
   if (res.status !== 200) throw Error(value.error || '读取失败')
   return value
 }
@@ -79,6 +79,10 @@ export function usePool() {
     key = ref(''),
     end = ref(0),
     bindings = ref<string[] | null>(null)
+  const interval = ref('adaptive')
+  const background = ref(false)
+  const syncNumber = ref(0)
+  const warning = ref('')
   const status = ref(''),
     error = ref(''),
     busy = ref(false),
@@ -104,14 +108,18 @@ export function usePool() {
       if (id === revision) loadingUsage = false
     }
   }
-  async function load(reset = false) {
+  async function load(reset = false, automatic = false) {
     lastRead = Date.now()
     const id = ++revision,
       clientKeyId = key.value || null
     deferred = false
     loadingUsage = false
-    usage.value = undefined
-    usageError.value = ''
+    background.value = !!end.value && !reset && !busy.value && !error.value
+    warning.value = ''
+    if (!background.value) {
+      usage.value = undefined
+      usageError.value = ''
+    }
     error.value = ''
     status.value = '读取范围…'
     if (reset) {
@@ -126,6 +134,7 @@ export function usePool() {
     try {
       let after: string | null = null,
         at: number | undefined
+      let snapshot: Snapshot | undefined
       const cursors = new Set<string>()
       const next = new Map<string, Row>()
       do {
@@ -135,10 +144,14 @@ export function usePool() {
         }
         const page: Snapshot = await post<Snapshot>('snapshot', { clientKeyId, after, end: at })
         if (id !== revision) return
-        instance.value = page.instance
+        if (snapshot && (page.end !== at || page.instance !== snapshot.instance))
+          throw new ScopeError()
+        if (instance.value && page.instance !== instance.value) {
+          old.clear()
+          if (background.value) throw new ScopeError()
+        }
+        snapshot ??= page
         at = page.end
-        keys.value = page.keys
-        if (!after) bindings.value = page.bindings ?? null
         for (const row of page.rows) {
           const prior = old.get(row.id)
           if ((!row.quota || (!row.quota.observed && prior?.quota?.observed)) && prior?.quota) {
@@ -152,15 +165,7 @@ export function usePool() {
         if (after) cursors.add(after)
         status.value = '已读 ' + next.size + ' 个账号'
       } while (after)
-      end.value = at
       const results = [...next.values()]
-      failed.value = failed.value.filter(
-        (id) =>
-          next.has(id) &&
-          (!lastResults.value.has(id) ||
-            lastResults.value.get(id)?.observed === next.get(id)?.quota?.observed),
-      )
-      rows.value = results.slice()
       for (let i = 0; i < results.length; i += 8) {
         if (document.hidden) {
           deferred = true
@@ -177,25 +182,60 @@ export function usePool() {
           },
         )
         if (id !== revision) return
-        for (const h of data.rows) Object.assign(next.get(h.id)!, h)
-        rows.value = results.slice()
+        const expected = new Set(batch.map((row) => row.id))
+        for (const h of data.rows) {
+          if (!expected.delete(h.id)) throw new ScopeError()
+          Object.assign(next.get(h.id)!, h)
+        }
+        if (expected.size) throw Error('历史读取不完整')
       }
+      // Commit the snapshot, histories and any active usage filter together.
+      const fresh = usage.value ? await post<Usage>('usage', { clientKeyId, end: at }) : undefined
+      if (id !== revision) return
+      if (fresh && fresh.end !== at) throw Error('用量时间不匹配')
+      if (instance.value !== snapshot.instance) {
+        failed.value = []
+        lastResults.value = new Map()
+        report.value = new Map()
+      }
+      instance.value = snapshot.instance
+      keys.value = snapshot.keys
+      bindings.value = snapshot.bindings ?? null
+      failed.value = failed.value.filter(
+        (id) =>
+          next.has(id) &&
+          (!lastResults.value.has(id) ||
+            lastResults.value.get(id)?.observed === next.get(id)?.quota?.observed),
+      )
+      usage.value = fresh
+      usageError.value = ''
+      rows.value = results
+      end.value = at
+      syncNumber.value++
     } catch (e) {
       if (id !== revision) return
       if (e instanceof ScopeError) {
         rows.value = []
+        usage.value = undefined
+        instance.value = ''
+        keys.value = []
         bindings.value = null
         end.value = 0
         failed.value = []
         report.value = new Map()
         lastResults.value = new Map()
         error.value = '账号范围已变化，请重新读取。'
+      } else if (background.value && automatic) {
+        warning.value = '本次同步失败，仍显示上次成功的数据'
       } else {
         rows.value = rows.value.map((r) => ({ ...r, retained: true }))
         error.value = '读取未完成，保留同一范围的已有观测。请检查权限并重新读取。'
       }
     } finally {
-      if (id === revision) status.value = ''
+      if (id === revision) {
+        status.value = ''
+        background.value = false
+      }
     }
   }
   async function refresh(ids: string[]) {
@@ -249,15 +289,30 @@ export function usePool() {
     }
   }
   let lastRead = 0
+  function refreshDelay() {
+    if (interval.value !== 'adaptive') return Number(interval.value) * 60000
+    const nearReset = rows.value.some(
+      (row) =>
+        row.enabled &&
+        row.quota?.windows.some(
+          (w) => w.reset_at_ms && w.reset_at_ms > end.value && w.reset_at_ms <= Date.now() + 60000,
+        ),
+    )
+    return nearReset ? 60000 : 180000
+  }
   function updateVisible() {
     if (
       !document.hidden &&
       !status.value &&
       !busy.value &&
-      !document.querySelector('[aria-modal="true"]') &&
-      Date.now() - lastRead >= 180000
+      interval.value !== 'manual' &&
+      !document.querySelector(
+        '[aria-modal="true"],[role="combobox"][aria-expanded="true"],[role="menu"]:not([hidden])',
+      ) &&
+      !document.activeElement?.matches('input,textarea,[contenteditable="true"]') &&
+      Date.now() - lastRead >= refreshDelay()
     )
-      void load()
+      void load(false, true)
   }
   const timer = setInterval(updateVisible, 30000)
   function resume() {
@@ -275,6 +330,10 @@ export function usePool() {
   })
   return {
     rows,
+    syncNumber,
+    background,
+    warning,
+    interval,
     instance,
     keys,
     key,

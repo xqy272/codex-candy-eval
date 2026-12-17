@@ -89,6 +89,8 @@ test('自用与收费共用成本，闲置账号仍计整池开销', () => {
   const d = economics(report, false)
   expect(d.cost).toBe(21)
   expect(d.idle).toBe(7)
+  expect(d.models.map((m) => m.cost)).toEqual([11.2, 2.8])
+  expect(d.units).toEqual({ input: 7, output: 26.25, hundred: 17.5, value: 120 / 21 })
   expect(d.profit).toBe(-7)
   expect(d.keys.map((k) => k.cost)).toEqual([11.2, 2.8])
   expect(d.all.billed).toBe(100)
@@ -102,6 +104,7 @@ test('自用与收费共用成本，闲置账号仍计整池开销', () => {
   missing.groups[0].stats.priced = 9
   expect(economics(missing, false).profit).toBeNull()
   expect(economics(missing, false).cost).toBe(21)
+  expect(economics(missing, false).units.value).toBeNull()
 })
 test('按额度增量合并，低样本、5H 和混合模型不误推周成本', () => {
   const rows = efficiency(report, 85)

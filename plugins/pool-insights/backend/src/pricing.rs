@@ -76,7 +76,7 @@ struct Config {
     billed: Vec<String>,
     manual: Vec<Manual>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Version {
     at: i64,
     saved: i64,
@@ -84,7 +84,7 @@ struct Version {
     members: Vec<String>,
     book: usize,
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Ledger {
     versions: Vec<Version>,
     books: Vec<Book>,
@@ -179,10 +179,18 @@ impl Ledger {
             members,
             book: index,
         });
-        // Preserve every version that intersects the reporting period and its left boundary.
+        self.retain_since(saved - 30 * DAY);
+        // Older capacity comparisons can use a fixed price. Never evict the
+        // seven-day billing window just to fit a new rate book.
+        if serde_json::to_vec(&self).map_err(|_| invalid())?.len() > 230_000 {
+            self.retain_since(saved - 7 * DAY);
+        }
+        Ok(())
+    }
+    fn retain_since(&mut self, boundary: i64) {
         let old = self
             .versions
-            .partition_point(|v| v.at <= saved - 7 * DAY)
+            .partition_point(|v| v.at <= boundary)
             .saturating_sub(1);
         if old > 0 {
             self.versions.drain(..old);
@@ -196,7 +204,6 @@ impl Ledger {
             }
             self.books = kept;
         }
-        Ok(())
     }
     pub fn defaults(&self, id: &str) -> Option<(f64, u16)> {
         self.versions.last().map(|v| {
@@ -611,7 +618,7 @@ pub(crate) mod tests {
     fn retention_keeps_boundary_and_remaps_books() {
         let mut l = Ledger::default();
         let ids = vec!["a".into()];
-        for day in [1, 2, 3, 10, 11] {
+        for day in [1, 2, 3, 10, 33] {
             let mut c = config();
             c.manual[0].standard[0] = day as f64;
             l.append(DAY * day, DAY * day, c, ids.clone(), Book::new())
@@ -621,6 +628,9 @@ pub(crate) mod tests {
         assert_eq!(l.books.len(), 3);
         assert!((l.quote(&request(DAY * 5)).unwrap().base - 0.7).abs() < 1e-8);
         assert!(l.costs(&ids, 4 * DAY, 11 * DAY)["a"].is_some());
+        l.retain_since(26 * DAY);
+        assert_eq!(l.versions[0].at, 10 * DAY);
+        assert_eq!(l.books.len(), 2);
     }
     #[test]
     fn reject_invalid_and_non_subscription() {

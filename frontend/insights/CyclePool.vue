@@ -11,6 +11,7 @@ import Lifespan from './Lifespan.vue'
 import Paged from './Paged.vue'
 import InfoDialog from './InfoDialog.vue'
 const props = defineProps<{
+  syncNumber: number
   accounts: Account[]
   end: number
   loading: boolean
@@ -35,7 +36,15 @@ const offset = -new Date().getTimezoneOffset()
 const pending = ref(0)
 const updated = ref(0)
 watch(
-  [scope, () => props.end, () => props.loading, () => props.error, retry, recomputation],
+  [
+    scope,
+    () => props.end,
+    () => props.loading,
+    () => props.error,
+    retry,
+    recomputation,
+    () => props.syncNumber,
+  ],
   (_, previous, cleanup) => {
     let stopped = false
     cleanup(() => {

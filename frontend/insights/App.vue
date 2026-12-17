@@ -4,6 +4,7 @@ import {
   ZTag,
   ZCheckbox,
   ZSelect,
+  ZInputNumber,
   ZSegmented,
   ZDialog,
   ZTextarea,
@@ -58,6 +59,10 @@ const {
   key,
   keys,
   instance,
+  background,
+  syncNumber,
+  warning,
+  interval,
   end,
   status,
   error,
@@ -119,10 +124,7 @@ watch(tab, (v, last) => {
 let checkedDay = -1
 watch([key, instance, error], () => clearReports())
 watch([end, status, key], () => {
-  if (status.value) {
-    clearReports(true)
-    return
-  }
+  if (status.value) return
   const day = Math.floor(end.value / 86400000)
   if (!key.value && !error.value && day > 0 && day !== checkedDay) {
     checkedDay = day
@@ -213,17 +215,68 @@ const currentView = computed(() => ({
   ids: only.value ? picked.value : [],
 }))
 const active = computed(() => filtered.value.filter((a) => a.row.enabled))
-const { estimates, issue: limitIssue } = useLimits(
-  filtered,
-  computed(() =>
+const scope = computed(() => JSON.stringify([instance.value, currentView.value]))
+const scenario = ref('')
+const showingCapacity = computed(
+  () =>
     !key.value &&
-    !busy.value &&
-    !status.value &&
-    !error.value &&
-    ((tab.value === '总览' && autoSummary.value === '显示概况') || tab.value === '账号')
-      ? end.value
-      : 0,
-  ),
+    ((tab.value === '总览' && autoSummary.value === '显示概况') || tab.value === '账号'),
+)
+const firstModel = ref(''),
+  secondModel = ref(''),
+  weight = ref(50)
+const activeScenario = computed(() =>
+  showingCapacity.value && (tab.value === '总览' || accountPage.value === '需求推演')
+    ? scenario.value
+    : '',
+)
+const blend = computed(() =>
+  activeScenario.value === 'mix'
+    ? { first: firstModel.value, second: secondModel.value, weight: weight.value / 100 }
+    : undefined,
+)
+const model = computed(() =>
+  blend.value
+    ? firstModel.value +
+      ' ' +
+      weight.value +
+      '% + ' +
+      secondModel.value +
+      ' ' +
+      (100 - weight.value) +
+      '%'
+    : activeScenario.value,
+)
+watch(scope, () => {
+  scenario.value = ''
+})
+const {
+  estimates,
+  issue: limitIssue,
+  models,
+} = useLimits(
+  filtered,
+  computed(() => (showingCapacity.value && !error.value ? end.value : 0)),
+  scope,
+  model,
+  blend,
+)
+watch(scenario, (value) => {
+  if (value === 'mix') {
+    firstModel.value = models.value[0]
+    secondModel.value = models.value[1]
+    weight.value = 50
+  }
+})
+const modelOptions = computed(() =>
+  [
+    ...new Set([
+      ...models.value,
+      ...(scenario.value === 'mix' ? [firstModel.value, secondModel.value] : [scenario.value]),
+    ]),
+  ]
+    .filter(Boolean)
+    .map((value) => ({ value, label: value })),
 )
 const groups = computed(() => {
   const result = new Map<string, Account[]>()
@@ -412,6 +465,7 @@ function exportSummary() {
   exported.value = JSON.stringify(
     {
       asOf: time(end.value),
+      scenario: model.value || undefined,
       subscription: subscription.value?.summary(),
       counts: counts.value.map((c) => [c.state, c.ids.length]),
       plans: groups.value.map((g) => ({
@@ -463,7 +517,15 @@ const compact = useCompactTable()
       />
       <div class="controls">
         <small role="status"
-          >{{ time(end) }} · 历史覆盖 {{ rows.filter((a) => a.week && a.short).length }} /
+          ><span
+            class="sync-status"
+            :class="{ syncing: background }"
+            :title="
+              background ? '正在后台同步' : interval === 'manual' ? '仅手动刷新' : '前台自动同步'
+            "
+            >{{ background ? '同步中' : interval === 'manual' ? '手动' : '同步' }}</span
+          >
+          {{ time(end) }} · 历史覆盖 {{ rows.filter((a) => a.week && a.short).length }} /
           {{ rows.length }}</small
         >
         <ZButton
@@ -471,7 +533,7 @@ const compact = useCompactTable()
             (tab === '总览' && autoSummary === '显示概况') ||
             tab === '账号' ||
             tab === '订阅' ||
-            (tab === '分析' && analysisStart === '趋势')
+            (tab === '分析' && ['趋势', '模型对比'].includes(analysisStart))
           "
           size="small"
           variant="text"
@@ -605,7 +667,7 @@ const compact = useCompactTable()
             {{ bindings?.join('、') || (bindings ? '无显式分组' : '未能读取') }}</small
           >
         </div>
-        <div v-if="expanded || narrowed || status" class="line context">
+        <div v-if="expanded || narrowed || (status && !background)" class="line context">
           <small v-if="expanded">重新读取只查看 CPR 记录。补查和查询额度会访问上游。</small>
           <small v-if="narrowed"
             >当前 {{ filtered.length }} 个 ·
@@ -615,7 +677,7 @@ const compact = useCompactTable()
               activity === 'active' ? '24h 有请求' : activity === 'idle' ? '24h 无请求' : ''
             }}</small
           >
-          <ZTag v-if="status" size="small">{{ status }}</ZTag>
+          <ZTag v-if="status && !background" size="small">{{ status }}</ZTag>
         </div>
       </div></ZCard
     >
@@ -630,6 +692,10 @@ const compact = useCompactTable()
       请求记录不完整，无法判定无请求账号。
     </p>
     <p v-if="error" class="warn">{{ error }}</p>
+    <p v-if="warning" class="warn">{{ warning }} · {{ time(end) }}</p>
+    <div class="loading-surface" aria-label="正在载入账号快照" v-if="!end && status">
+      <i /><i /><i />
+    </div>
 
     <p
       v-if="
@@ -647,16 +713,6 @@ const compact = useCompactTable()
       :options="['账号列表', '需求推演', '重置排期'].map((value) => ({ label: value, value }))"
     />
     <small v-if="tab === '总览' && limitIssue">{{ limitIssue }}</small>
-    <Dashboard
-      v-if="tab === '总览' && autoSummary === '显示概况'"
-      :end="end"
-      :accounts="filtered"
-      :client-key="key"
-      :loading="!!status || busy || (activity !== 'all' && !usage)"
-      :error="error"
-      :partial="activity !== 'all' && !!usage?.partial"
-      @open="open"
-    />
     <template v-if="tab === '总览' || (tab === '账号' && accountPage !== '账号列表')">
       <template v-if="tab === '总览' || accountPage === '需求推演'">
         <div class="line">
@@ -681,6 +737,20 @@ const compact = useCompactTable()
             >
           </div>
           <div class="controls forecast-controls">
+            <ZSelect
+              v-if="showingCapacity && (models.length || scenario)"
+              class="model-forecast"
+              aria-label="预测模型"
+              v-model="scenario"
+              :filterable="models.length > 6"
+              :options="[
+                { value: '', label: '近期模型组合' },
+                ...(models.length > 1 || scenario === 'mix'
+                  ? [{ value: 'mix', label: '自定义模型组合' }]
+                  : []),
+                ...modelOptions,
+              ]"
+            />
             <ZSelect aria-label="情景" v-model="mode" :options="scenarios" />
             <ZSelect
               aria-label="预测范围"
@@ -694,6 +764,34 @@ const compact = useCompactTable()
             />
           </div>
         </div>
+        <div v-if="blend" class="controls blend-controls">
+          <span>按 Token 分配</span>
+          <ZSelect
+            class="blend-select"
+            v-model="firstModel"
+            aria-label="第一模型"
+            :options="modelOptions.filter((o) => o.value !== secondModel)"
+          />
+          <ZInputNumber
+            class="daily"
+            v-model="weight"
+            aria-label="第一模型占比"
+            :min="1"
+            :max="99"
+            unit="%"
+          />
+          <ZSelect
+            class="blend-select"
+            v-model="secondModel"
+            aria-label="第二模型"
+            :options="modelOptions.filter((o) => o.value !== firstModel)"
+          />
+          <span>{{ 100 - weight }}%</span>
+        </div>
+        <small v-if="model"
+          >模拟 {{ model }} · 假设非缓存输入与输出的 Token 总量不变，按近 7
+          天单模型同档位样本换算。优先本账号，样本不足参考同套餐。百分比保持原始观测。</small
+        >
         <small v-if="inferred || unclassified"
           >历史套餐 {{ inferred }} 个 · 套餐未知 {{ unclassified }} 个</small
         >
@@ -718,11 +816,23 @@ const compact = useCompactTable()
           :usage="usage"
           :end="end"
           :mode="mode"
+          :scenario="model"
           :horizon="horizon"
           :detail="tab === '账号'"
           :estimates="estimates"
           :include-idle="includeIdle === '含闲置推算'"
           @show="show"
+        />
+        <Dashboard
+          :scope="scope"
+          v-if="tab === '总览' && autoSummary === '显示概况'"
+          :end="end"
+          :accounts="filtered"
+          :client-key="key"
+          :loading="(!!status && !background) || busy || (activity !== 'all' && !usage)"
+          :error="error"
+          :partial="activity !== 'all' && !!usage?.partial"
+          @open="open"
         />
         <div v-if="soon.length || blocked.length" class="controls">
           <ZButton
@@ -827,6 +937,8 @@ const compact = useCompactTable()
       </ZCard>
     </template>
     <Subscription
+      :sync-number="syncNumber"
+      :scope="scope"
       ref="subscription"
       v-else-if="tab === '订阅'"
       :accounts="filtered"
@@ -835,17 +947,19 @@ const compact = useCompactTable()
       :client-key="key"
       :keys="keys"
       :end="end"
-      :loading="!!status || busy || (activity !== 'all' && !usage && !usageError)"
+      :loading="(!!status && !background) || busy || (activity !== 'all' && !usage && !usageError)"
       :error="error || (activity !== 'all' ? usageError : '')"
       :partial="activity !== 'all' && !!usage?.partial"
       @show="show"
       @reset="apply({ name: '', key: '', plan: '*', group: '', activity: 'all', ids: [] })"
     />
     <Analysis
+      :scope="scope"
+      :partial="activity !== 'all' && !!usage?.partial"
       v-model:section="analysisStart"
       v-else-if="tab === '分析'"
       :end="end"
-      :loading="!!status || busy || (activity !== 'all' && !usage && !usageError)"
+      :loading="(!!status && !background) || busy || (activity !== 'all' && !usage && !usageError)"
       @reset="apply({ name: '', key: '', plan: '*', group: '', activity: 'all', ids: [] })"
       :accounts="filtered"
       :narrowed="narrowed"
@@ -860,6 +974,8 @@ const compact = useCompactTable()
       @show="show"
     />
     <Accounts
+      :now="Math.max(end, now)"
+      :scope="scope"
       v-else-if="tab === '账号'"
       :estimates="estimates"
       :issue="key ? '切换至全部 Key 查看账号窗口估值' : limitIssue"
@@ -908,6 +1024,23 @@ const compact = useCompactTable()
             :options="['显示概况', '仅看额度'].map((value) => ({ label: value, value }))"
           />
         </div>
+        <div class="line">
+          <span>前台同步</span>
+          <ZSelect
+            v-model="interval"
+            aria-label="自动刷新"
+            class="filter"
+            :options="[
+              { value: 'adaptive', label: '智能刷新' },
+              ...[1, 3, 5, 15].map((n) => ({ value: String(n), label: '每 ' + n + ' 分钟' })),
+              { value: 'manual', label: '仅手动刷新' },
+            ]"
+          />
+        </div>
+        <small
+          >智能刷新通常每 3 分钟同步 CPR 记录，临近重置时缩短到 1
+          分钟。弹窗或输入期间暂停。手动模式仍会更新本地倒计时。</small
+        >
         <p>仅看额度可跳过总览的用量核算。刷新页面后恢复默认偏好。</p>
       </div>
     </ZCard>
@@ -1094,3 +1227,48 @@ const compact = useCompactTable()
     </ZDialog>
   </main>
 </template>
+
+<style scoped>
+.blend-controls .blend-select {
+  width: min(280px, 100%);
+}
+.sync-status {
+  display: inline-block;
+  min-width: 3.5em;
+  color: var(--teal);
+}
+.sync-status.syncing {
+  color: var(--accent);
+}
+.controls.forecast-controls {
+  width: fit-content;
+  max-width: 100%;
+}
+@media (max-width: 680px) {
+  .forecast-controls .model-forecast {
+    flex: 1 0 100%;
+    width: 100%;
+  }
+}
+.forecast-controls .model-forecast {
+  width: 210px;
+  max-width: 100%;
+}
+.loading-surface {
+  display: grid;
+  gap: 14px;
+  padding: 24px;
+  background: var(--panel);
+  border-radius: 12px;
+}
+.loading-surface i {
+  height: 24px;
+  width: 64%;
+  background: var(--tint);
+  border-radius: 6px;
+}
+.loading-surface i:nth-child(2) {
+  height: 112px;
+  width: 100%;
+}
+</style>

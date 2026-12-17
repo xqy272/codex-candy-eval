@@ -22,14 +22,20 @@ const countdown = computed(() => {
   return m <= 0
     ? ''
     : m >= 1440
-      ? Math.floor(m / 1440) + '天' + Math.floor((m % 1440) / 60) + '时'
+      ? Math.floor(m / 1440) + '天' + (m % 1440 >= 60 ? Math.floor((m % 1440) / 60) + '时' : '')
       : m >= 60
-        ? Math.floor(m / 60) + '时' + (m % 60) + '分'
+        ? Math.floor(m / 60) + '时' + (m % 60 ? (m % 60) + '分' : '')
         : m + '分'
 })
 </script>
 <template>
-  <div class="window-balance">
+  <div
+    class="window-balance"
+    :class="{
+      'window-faded': w.left === null,
+      'window-urgent': w.limited || (w.left !== null && w.left <= 10),
+    }"
+  >
     <div class="window-head">
       <span
         ><template v-if="mobile">{{ period === 'short' ? '5H 剩余 ' : '周剩余 ' }}</template>
@@ -39,7 +45,9 @@ const countdown = computed(() => {
         >
         <small v-else>{{ w.reason }}</small>
       </span>
-      <small :title="'重置 ' + time(w.reset)">{{ w.left === null ? w.age : countdown }}</small>
+      <small :title="w.left !== null ? '预计重置 ' + time(w.reset) : w.reason">
+        {{ w.left === null ? w.age : countdown + '后' }}
+      </small>
     </div>
     <div v-if="w.left !== null" class="limit-bar" :class="{ low: (usable ?? 0) <= 10 }">
       <i :style="{ width: usable + '%' }"></i>
@@ -49,9 +57,14 @@ const countdown = computed(() => {
         :style="{ width: w.left - usable + '%' }"
       ></i>
     </div>
+    <div v-else class="limit-bar unknown" aria-hidden="true"></div>
     <small v-if="info && w.applies !== false" :title="info.source + ' · 本窗已计价 / 预计满额'">
       {{ info.missing ? '部分 ' : '' }}{{ amount(info.used) }}
       <span>/ {{ info.full === null ? '—' : '≈' + amount(info.full) }}</span>
     </small>
+    <small v-else-if="w.left !== null" class="window-date">重置 {{ time(w.reset) }}</small>
+    <small v-else class="window-date">{{
+      w.applies === false ? '无此限制' : w.reference ? '仅供参考' : '暂无有效余量'
+    }}</small>
   </div>
 </template>

@@ -102,6 +102,8 @@ pub struct Completion {
     pub model: String,
     pub quote: Option<Quote>,
     pub tokens: [u64; 3],
+    pub tier: &'static str,
+    pub workload: Option<u128>,
 }
 #[derive(Default, Serialize)]
 struct ModelUsage {
@@ -203,34 +205,62 @@ fn align(
 pub fn matched_blocks(
     plan: &str,
     spans: Vec<Span>,
-    mut facts: Vec<Completion>,
+    facts: Vec<Completion>,
     start: i64,
     coverage: &mut Coverage,
     mut visit: impl FnMut(&Span, &[Completion]),
 ) {
-    facts.sort_by_key(|f| f.at);
+    let mut unpriced = 0;
+    let mut points = 0.;
+    visit_blocks(
+        plan,
+        spans,
+        facts,
+        start,
+        coverage,
+        |f| f.at,
+        |span, matched| {
+            if matched.iter().any(|r| r.quote.is_none()) {
+                points += span.delta;
+                unpriced += matched.len();
+            } else {
+                visit(span, matched)
+            }
+        },
+    );
+    coverage.unpriced += unpriced;
+    coverage.unallocated += points;
+}
+
+// Token observations remain useful even if a catalogue entry is missing.
+pub fn visit_blocks<T>(
+    plan: &str,
+    spans: Vec<Span>,
+    mut facts: Vec<T>,
+    start: i64,
+    coverage: &mut Coverage,
+    at: impl Fn(&T) -> i64,
+    mut visit: impl FnMut(&Span, &[T]),
+) {
+    facts.sort_by_key(&at);
     let mut pos = 0;
     for span in observation_blocks(spans, start) {
         if span.plan != plan {
             continue;
         }
         // Host quota history uses completion time. The left observation already includes that request.
-        while pos < facts.len() && facts[pos].at <= span.start {
+        while pos < facts.len() && at(&facts[pos]) <= span.start {
             coverage.unmatched += 1;
             pos += 1;
         }
         let first = pos;
-        while pos < facts.len() && facts[pos].at <= span.end {
+        while pos < facts.len() && at(&facts[pos]) <= span.end {
             pos += 1;
         }
         let matched = &facts[first..pos];
-        if matched.is_empty() || matched.iter().any(|r| r.quote.is_none()) {
+        if matched.is_empty() {
             coverage.unallocated += span.delta;
-            if matched.is_empty() {
-                coverage.empty += 1
-            } else {
-                coverage.unpriced += matched.len()
-            }
+            coverage.empty += 1;
             continue;
         }
         visit(&span, matched);
@@ -318,6 +348,21 @@ impl Scan {
                     at,
                     model,
                     quote,
+                    tier: match d
+                        .service_tier
+                        .as_deref()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase()
+                        .as_str()
+                    {
+                        "" | "standard" | "default" => "Standard",
+                        "priority" | "fast" => "Fast",
+                        "flex" => "Flex",
+                        "ultrafast" => "Ultrafast",
+                        _ => "",
+                    },
+                    workload: workload(&d),
                     tokens: [
                         d.tokens.input_tokens.unwrap_or_default().0,
                         d.tokens.cached_input_tokens.unwrap_or_default().0,
@@ -326,6 +371,42 @@ impl Scan {
                 });
         } else {
             self.coverage.unmatched += 1;
+        }
+    }
+}
+
+fn workload(d: &UsageRecordData) -> Option<u128> {
+    let t = &d.tokens;
+    if t.image_input_tokens.is_some_and(|n| n.0 > 0)
+        || t.image_output_tokens.is_some_and(|n| n.0 > 0)
+    {
+        return None;
+    }
+    let fresh = t.input_tokens?.0.checked_sub(t.cached_input_tokens?.0)?;
+    Some(u128::from(fresh) + u128::from(t.output_tokens?.0))
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CapacitySample {
+    points: f64,
+    value: f64,
+    work_points: f64,
+    work: u128,
+}
+impl CapacitySample {
+    fn add(&mut self, span: &Span, matched: &[Completion]) {
+        if let Some(value) = matched
+            .iter()
+            .map(|r| r.quote.as_ref().map(|q| q.reference))
+            .sum::<Option<f64>>()
+        {
+            self.points += span.delta;
+            self.value += value;
+        }
+        if let Some(work) = matched.iter().map(|r| r.workload).sum::<Option<u128>>() {
+            self.work_points += span.delta;
+            self.work += work;
         }
     }
 }
@@ -358,24 +439,33 @@ fn window_stats(
             missing += 1;
         }
     }
-    let mut points = 0.;
-    let mut value = 0.;
-    matched_blocks(
+    let mut total = CapacitySample::default();
+    let mut models = BTreeMap::<String, CapacitySample>::new();
+    visit_blocks(
         plan,
         h.spans,
         facts,
         start,
         &mut Coverage::default(),
+        |f| f.at,
         |span, matched| {
-            points += span.delta;
-            value += matched
-                .iter()
-                .filter_map(|f| f.quote.as_ref())
-                .map(|q| q.reference)
-                .sum::<f64>();
+            total.add(span, matched);
+            let first = &matched[0];
+            if !first.model.is_empty()
+                && !first.tier.is_empty()
+                && matched
+                    .iter()
+                    .all(|r| r.model == first.model && r.tier == first.tier)
+            {
+                models
+                    .entry(format!("{} · {}", first.model, first.tier))
+                    .or_default()
+                    .add(span, matched);
+            }
         },
     );
-    json!({"reset":reset,"used":used,"missing":missing,"points":points,"value":value})
+    json!({"reset":reset,"used":used,"missing":missing,"points":total.points,"value":total.value,
+    "workPoints":total.work_points,"work":total.work,"models":models})
 }
 
 pub enum Basis {
@@ -640,6 +730,8 @@ mod tests {
         Completion {
             at,
             model: model.into(),
+            tier: "Standard",
+            workload: Some(6),
             tokens: [10, 7, 3],
             quote: (!model.is_empty()).then_some(Quote {
                 reference: 3.,
@@ -718,5 +810,32 @@ mod tests {
             (c.unmatched, c.unpriced, c.empty, c.unallocated),
             (2, 2, 1, 4.)
         );
+    }
+    #[test]
+    fn scenario_separates_tiers_and_does_not_require_price() {
+        let mut h = history::History::default();
+        h.spans = vec![
+            span(0, 10, 6.),
+            span(10, 600_000, 4.),
+            span(600_000, 1_200_000, 3.),
+        ];
+        let mut unpriced = fact(5, "x");
+        unpriced.quote = None;
+        let mut fast = fact(12, "x");
+        fast.tier = "Fast";
+        let out = window_stats(
+            h,
+            vec![unpriced, fast, fact(13, "x"), fact(600_001, "y")],
+            "plus",
+            0,
+            DAY,
+            DAY,
+        );
+        assert_eq!(out["workPoints"], 13.);
+        assert_eq!(out["points"], 7.);
+        assert_eq!(out["models"]["x · Standard"]["workPoints"], 6.);
+        assert_eq!(out["models"]["x · Standard"]["points"], 0.);
+        assert_eq!(out["models"]["y · Standard"]["points"], 3.);
+        assert_eq!(out["models"].as_object().unwrap().len(), 2);
     }
 }

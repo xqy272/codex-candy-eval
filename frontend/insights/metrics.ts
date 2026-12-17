@@ -320,10 +320,65 @@ export function observedRate(a: Account) {
   return duration >= hour ? (h.increases.reduce((n, d) => n + d[1], 0) * hour) / duration : null
 }
 
-function windowRatio(limit?: import('./limits').Limit) {
-  return limit?.week.full && limit.short.full ? limit.week.full / limit.short.full : null
+// Estimate the conversion between quota percentages directly from simultaneous
+// activity. API list prices may change without a change in either allowance.
+export function shortPerWeek(a: Account, end: number) {
+  const h = a.short.history
+  if (
+    !h ||
+    h.readIncomplete ||
+    h.omittedIncreases ||
+    a.short.left === null ||
+    a.week.history?.readIncomplete ||
+    a.week.history?.omittedIncreases
+  )
+    return null
+  const bins = new Map<number, number>()
+  for (const [at, delta, duration, plan] of a.week.history?.increases ?? []) {
+    if (plan !== a.plan || at - duration < end - 24 * hour || at >= end) continue
+    const bin = Math.floor((at - end) / hour)
+    bins.set(bin, (bins.get(bin) ?? 0) + delta)
+  }
+  let paired = 0,
+    short = 0,
+    week = 0
+  const counted = new Set<number>()
+  for (const [at, delta, duration, plan, , matches] of h.increases) {
+    if (!matches || plan !== a.plan || at - duration < end - 24 * hour || at >= end) continue
+    const bin = Math.floor((at - end) / hour)
+    const weekly = bins.get(bin)
+    if (!weekly) continue
+    if (!counted.has(bin)) week += weekly
+    counted.add(bin)
+    paired += matches
+    short += delta
+  }
+  return paired >= 3 && short > 0 && week > 0 ? short / week : null
 }
-// Both rates stay in their own units. Simulate the same workload fraction on each account.
+
+type Gap = {
+  start: number
+  recovered: number | null
+  estimatedReset: boolean
+  missing: number
+  short: string[]
+  week: string[]
+  restored: string[]
+}
+type Point = {
+  time: number
+  left: number
+  short: number
+  gap: number
+  ids: string[]
+  resets: string[]
+  shortResets: string[]
+  inferred: string[]
+  before: number
+  beforeShort: number
+  gapAt: number | null
+}
+const eps = 1e-8
 export function forecast(
   rows: Account[],
   end: number,
@@ -332,37 +387,74 @@ export function forecast(
   custom: number,
   requests?: Record<string, { hours: number[] }>,
   estimates?: import('./limits').Limits,
+  scenario = '',
 ) {
   const enabled = rows.filter((a) => a.row.enabled)
   const eligible = summarize(enabled, 'week', end)
   const recent = mode === 'observed'
-  if (recent) {
-    eligible.covered.clear()
-    for (const a of enabled) {
-      if (a.classified && a.week.left !== null && !a.anonymous) {
-        if (observedRate(a) !== null) {
-          eligible.covered.add(a.row.id)
-          eligible.exclusions.delete(a.row.id)
-        } else if (!a.week.history?.readIncomplete && !a.week.history?.omittedIncreases)
-          eligible.exclusions.set(a.row.id, '同套餐观测不足 1 小时')
-      }
-    }
-  }
-  // Rate and available capacity must describe exactly the same accounts.
-  const cohort = enabled.filter((a) =>
-    mode === 'custom'
-      ? a.classified && a.week.left !== null && !a.anonymous
-      : eligible.covered.has(a.row.id),
-  )
   const excluded = new Map<string, string[]>()
-  if (mode !== 'custom')
-    for (const [id, reason] of eligible.exclusions) {
-      if (!excluded.has(reason)) excluded.set(reason, [])
-      excluded.get(reason)!.push(id)
+  const unmatched: string[] = []
+  const cohort: Account[] = []
+  const pool = []
+  for (const a of enabled) {
+    const id = a.row.id
+    const relevant = a.short.applies !== false
+    const ratio = relevant ? shortPerWeek(a, end) : null
+    const selected = estimates?.get(id)?.scenario
+    const model = selected?.model === scenario ? selected : undefined
+    const weekFactor = scenario ? model?.weekFactor : 1
+    const shortFactor = scenario ? model?.shortFactor : 1
+    let reason = !a.classified
+      ? '套餐不明'
+      : a.anonymous
+        ? '受限窗口未知'
+        : a.week.left === null
+          ? a.week.reason || '周余量未知'
+          : a.short.limited && !a.short.reset
+            ? '5H 重置未知'
+            : ''
+    if (!reason && mode !== 'custom') {
+      reason = recent
+        ? observedRate(a) === null
+          ? '同套餐观测不足 1 小时'
+          : ''
+        : (eligible.exclusions.get(id) ?? '')
     }
-  const coverage = { included: cohort.length, total: enabled.length, excluded }
-  const w = summarize(cohort, 'week', end),
-    s = summarize(cohort, 'short', end)
+    if (
+      !reason &&
+      scenario &&
+      (!weekFactor ||
+        !Number.isFinite(weekFactor) ||
+        weekFactor < 0 ||
+        (relevant && (!shortFactor || !Number.isFinite(shortFactor) || shortFactor < 0 || !ratio)))
+    )
+      reason = '模型或配对样本不足'
+    if (reason) {
+      const list = excluded.get(reason) ?? []
+      list.push(id)
+      excluded.set(reason, list)
+      continue
+    }
+    if (relevant && !ratio) unmatched.push(id)
+    cohort.push(a)
+    pool.push({
+      id,
+      week: a.week.limited ? 0 : a.week.left! / 100,
+      short: a.short.limited ? 0 : (a.short.left ?? 0) / 100,
+      weekFactor: weekFactor!,
+      shortFactor: (ratio ?? 0) * (shortFactor ?? 0),
+      // Retain a known short-window block even without a conversion rate.
+      blocked: a.short.limited,
+      wr: a.week.reset!,
+      sr: ratio || a.short.limited ? a.short.reset! : Infinity,
+      initial: a.short.reset,
+    })
+  }
+  // Allocate work to the account that loses its current week first.
+  pool.sort((a, b) => a.wr - b.wr)
+  const dualCount = pool.filter((a) => a.shortFactor > 0).length
+  const dual = dualCount > 0
+  const w = summarize(cohort, 'week', end)
   const weekly = recent
     ? cohort.reduce((s, a) => s + observedRate(a)!, 0) / 100
     : mode === 'custom'
@@ -370,14 +462,6 @@ export function forecast(
       : mode === 'busy'
         ? w.busy
         : w.normal
-  const short = mode === 'busy' ? s.busy : s.normal
-  const paired = cohort.every(
-    (a) =>
-      (a.short.history?.increases ?? []).reduce(
-        (count, d) => count + (d[3] === a.plan ? (d[5] ?? 0) : 0),
-        0,
-      ) >= 3,
-  )
   const hourlyRequests = Array<number>(24).fill(0)
   if (requests)
     for (const a of cohort) {
@@ -387,122 +471,140 @@ export function forecast(
     }
   const requestCount = hourlyRequests.reduce((n, v) => n + v, 0)
   const rhythmic = mode === 'rhythm'
-  const dual = !!(
-    !recent &&
-    horizon <= 24 &&
-    paired &&
-    s.applicable === w.applicable &&
-    s.applicable &&
-    short &&
-    w.normal &&
-    weekly &&
-    w.normal > 0
-  )
-  const ratio = dual ? s.normal! / w.normal! : 0
-  const pool = cohort
-    .filter((a) => a.row.enabled && a.week.left !== null && (!dual || a.short.left !== null))
-    .map((a) => ({
-      week: a.week.limited ? 0 : a.week.left! / 100,
-      short: a.short.limited ? 0 : (a.short.left ?? 0) / 100,
-      ratio: windowRatio(estimates?.get(a.row.id)) ?? ratio,
-      wr: a.week.reset!,
-      sr: a.short.reset!,
-      id: a.row.id,
-    }))
-    .sort((a, b) => a.wr - b.wr)
-  const points = [] as {
-    time: number
-    left: number
-    short: number
-    gap: number
-    ids: string[]
-    resets: string[]
-    shortResets: string[]
-    before: number
-    beforeShort: number
-    gapAt: number | null
-  }[]
-  const report = { points, dual, ...coverage, sparse: w.sparse, requestCount, weekly }
+  const points: Point[] = []
+  const gaps: Gap[] = []
+  const report = {
+    points,
+    dual,
+    dualCount,
+    unmatched,
+    included: cohort.length,
+    total: enabled.length,
+    excluded,
+    sparse: w.sparse,
+    requestCount,
+    weekly,
+    gaps,
+    demand: 0,
+    inferred: 0,
+    // The harmonic mean converts a pool of identical weekly budgets into baseline workloads.
+    factor: pool.length ? pool.length / pool.reduce((sum, a) => sum + 1 / a.weekFactor, 0) : 1,
+  }
   if (
-    !Number.isFinite(weekly) ||
     !weekly ||
+    !Number.isFinite(weekly) ||
     weekly < 0 ||
     !pool.length ||
-    !rows[0]?.plan ||
     (rhythmic && !requestCount)
   )
     return report
-  let gap = 0
-  const steps = horizon === 5 ? 20 : horizon === 24 ? 24 : 28
-  const step = (hour * horizon) / steps
-  // Keep exact reset times in a normal pool. In a large pool round late, never early.
-  const events = new Set(Array.from({ length: steps + 1 }, (_, i) => end + i * step))
-  if (rhythmic && horizon === 168) for (let h = 1; h < horizon; h++) events.add(end + h * hour)
-  for (const a of pool) {
-    for (const t of dual && a.sr <= end + 5 * hour ? [a.wr, a.sr] : [a.wr]) {
-      if (t > end && t <= end + horizon * hour)
-        events.add(pool.length > 256 ? end + (Math.ceil((t - end) / (step / 4)) * step) / 4 : t)
-    }
+
+  const step = horizon === 5 ? hour / 4 : hour
+  const until = end + horizon * hour
+  const events = new Set<number>([end, until])
+  for (let t = end + step; t < until; t += step) events.add(t)
+  // Round late in very large pools. Never grant capacity before the reset.
+  const schedule = (t: number) => {
+    if (t > end && t <= until)
+      events.add(pool.length > 64 ? end + Math.ceil((t - end) / (step / 4)) * (step / 4) : t)
   }
-  let prev = end
+  for (const a of pool) {
+    schedule(a.wr)
+    schedule(a.sr)
+    if (a.shortFactor > 0) for (let t = a.sr + 5 * hour; t <= until; t += 5 * hour) schedule(t)
+  }
+  let prev = end,
+    gap = 0
+  let outage: Gap | null = null
   for (const t of [...events].sort((a, b) => a - b)) {
-    let demand = 0
-    for (let cursor = prev; cursor < t; ) {
-      const i = Math.floor((cursor - end) / hour)
-      const next = Math.min(t, end + (i + 1) * hour)
-      demand +=
-        ((weekly * (next - cursor)) / hour) *
-        (rhythmic ? (hourlyRequests[i % 24] * 24) / requestCount : 1)
-      cursor = next
+    const segment = Math.floor((prev - end) / hour) % 24
+    const due =
+      ((weekly * (t - prev)) / hour) *
+      (rhythmic ? (hourlyRequests[segment] * 24) / requestCount : 1)
+    report.demand += due
+    let demand = due
+    const p: Point = {
+      time: t,
+      ids: [],
+      resets: [],
+      shortResets: [],
+      inferred: [],
+      gap: 0,
+      gapAt: null,
+      left: 0,
+      short: 0,
+      before: 0,
+      beforeShort: 0,
     }
-    const due = demand
-    const ids: string[] = [],
-      resets: string[] = [],
-      shortResets: string[] = []
-    let left = 0,
-      available = 0,
-      before = 0,
-      beforeShort = 0
+    const restored: string[] = []
+    const short: string[] = [],
+      week: string[] = []
     for (const a of pool) {
-      const take = Math.max(
-        0,
-        Math.min(demand, a.week, dual && prev < end + 5 * hour ? a.short / a.ratio : Infinity),
-      )
-      a.week -= take
-      if (dual && prev < end + 5 * hour) a.short = Math.max(0, a.short - take * a.ratio)
+      const capacity = a.blocked
+        ? 0
+        : Math.min(a.week / a.weekFactor, a.shortFactor ? a.short / a.shortFactor : Infinity)
+      const take = Math.min(demand, capacity)
+      a.week = Math.max(0, a.week - take * a.weekFactor)
+      a.short = Math.max(0, a.short - take * a.shortFactor)
       demand -= take
-      if (take > 0 || (!due && a.week)) ids.push(a.id)
-      before += a.week
-      beforeShort += dual ? Math.min(a.short, a.week * a.ratio) : a.short
-      const wr = a.wr <= t,
-        sr = dual && a.sr <= t && t <= end + 5 * hour
-      if (wr) resets.push(a.id)
-      if (sr) shortResets.push(a.id)
-      if (wr) {
+      if (take > 0 || (!due && capacity > eps)) p.ids.push(a.id)
+      p.before += a.week
+      if (a.shortFactor) p.beforeShort += Math.min(a.short, (a.week * a.shortFactor) / a.weekFactor)
+      const blockedWeek = a.week <= eps
+      const blockedShort = a.blocked || (!!a.shortFactor && a.short <= eps)
+      if (blockedWeek) week.push(a.id)
+      if (blockedShort) short.push(a.id)
+      if (a.wr <= t) {
+        p.resets.push(a.id)
         a.week = 1
         a.wr = Infinity
       }
-      if (sr) {
+      if (a.sr <= t) {
+        if (a.sr === a.initial) p.shortResets.push(a.id)
+        else {
+          p.inferred.push(a.id)
+          report.inferred++
+        }
         a.short = 1
-        a.sr = Infinity
+        a.blocked = false
+        a.sr = a.shortFactor ? a.sr + 5 * hour : Infinity
       }
-      left += a.week
-      available += dual ? Math.min(a.short, a.week * a.ratio) : a.short
+      if (
+        (blockedWeek || blockedShort) &&
+        a.week > eps &&
+        !a.blocked &&
+        (!a.shortFactor || a.short > eps)
+      )
+        restored.push(a.id)
+      p.left += a.week
+      if (a.shortFactor) p.short += Math.min(a.short, (a.week * a.shortFactor) / a.weekFactor)
     }
-    const gapAt = demand > 1e-8 ? prev + (t - prev) * (1 - demand / due) : null
-    gap += demand
-    points.push({
-      time: t,
-      left,
-      short: available,
-      gap,
-      ids,
-      resets,
-      shortResets,
-      before,
-      beforeShort,
-      gapAt,
-    })
+    if (demand > eps) {
+      p.gapAt = prev + (t - prev) * (1 - demand / due)
+      if (!outage) {
+        outage = {
+          start: p.gapAt,
+          recovered: null,
+          estimatedReset: false,
+          missing: 0,
+          short,
+          week,
+          restored: [],
+        }
+        gaps.push(outage)
+      }
+      gap += demand
+      outage.missing += demand
+      if (!p.ids.length) p.ids = [...new Set([...short, ...week])]
+    }
+    if (outage && restored.length) {
+      outage.recovered = t
+      outage.restored = restored
+      outage.estimatedReset = restored.every((id) => p.inferred.includes(id))
+      outage = null
+    }
+    p.gap = gap
+    points.push(p)
     prev = t
   }
   return report

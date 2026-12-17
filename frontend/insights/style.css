@@ -940,3 +940,153 @@ body .z-modal-panel {
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
+
+/* Account status filters and the two comparison cohorts share the same visible scope. */
+.account-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.account-quick button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 12px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  background: var(--tint);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+}
+.account-quick button:hover,
+.account-quick button[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+  color: var(--accent);
+}
+.account-quick button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.account-quick b {
+  font-weight: 650;
+  font-size: 15px;
+}
+.account-quick button:not([aria-pressed='true']) b {
+  color: var(--fg);
+}
+.account-dot {
+  display: inline-block;
+  vertical-align: 1px;
+  width: 7px;
+  height: 7px;
+  margin-right: 5px;
+  background: var(--muted);
+  border-radius: 50%;
+}
+.account-dot[data-state='有余量'] {
+  background: var(--teal);
+}
+.account-dot[data-state='受限'],
+.account-dot[data-state='待确认'] {
+  background: var(--signal);
+}
+.compare {
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  padding: 14px;
+  background: var(--tint);
+  font-size: 13px;
+}
+.compare .line b {
+  color: var(--fg);
+  font-size: 15px;
+}
+.compare-bar {
+  display: grid;
+  grid-template-columns: 84px minmax(12px, 1fr) minmax(48px, auto) auto;
+  gap: 8px;
+  align-items: center;
+}
+.compare-bar strong {
+  font-size: 14px;
+  text-align: right;
+}
+.compare-bar small {
+  text-align: right;
+}
+.profiles .window-balance {
+  min-width: 0;
+  grid-template-rows: minmax(21px, auto) 6px minmax(17px, auto);
+  align-items: center;
+}
+.profiles .window-head {
+  gap: 4px;
+}
+.window-urgent .window-head b {
+  color: var(--signal);
+}
+.profiles .window-balance .window-date {
+  color: var(--muted);
+  cursor: auto;
+}
+.limit-bar.unknown {
+  background: repeating-linear-gradient(135deg, transparent 0 3px, var(--edge) 3px 6px);
+}
+.window-faded .window-head b {
+  font-size: 13px;
+  color: var(--muted);
+}
+.profiles .limit-amount small {
+  font-size: 12px;
+}
+.pulse-sync {
+  font-variant-numeric: tabular-nums;
+}
+.pulse-grid .tile {
+  min-width: 0;
+}
+@media (max-width: 690px) {
+  .account-quick {
+    gap: 6px;
+  }
+  .account-quick button {
+    flex: 1 1 auto;
+    min-height: 36px;
+    padding: 5px 8px;
+    gap: 8px;
+  }
+  .compare {
+    grid-template-columns: 1fr;
+    gap: 10px;
+    padding: 10px;
+  }
+  .compare .stat + .stat {
+    padding: 10px 0 0;
+    border: 0;
+    border-top: 1px solid var(--edge);
+  }
+}
+
+.account-board {
+  gap: 10px;
+}
+@media (max-width: 690px) {
+  .account-tools {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    width: 100%;
+  }
+  .account-tools .search,
+  .account-tools .filter {
+    width: 100%;
+    min-width: 0;
+  }
+  .account-tools .search,
+  .account-tools > :nth-child(2) {
+    grid-column: 1/-1;
+  }
+}

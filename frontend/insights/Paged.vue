@@ -12,11 +12,11 @@ watch(pages, (n) => (page.value = Math.max(1, Math.min(page.value, n))))
   <div class="paged">
     <slot v-if="items.length" :rows="items.slice(start, start + count)" />
     <ZEmpty v-else size="small" title="暂无符合条件的记录" />
-    <div v-if="items.length > (size ?? 8)" role="group" :aria-label="label + '分页'">
+    <div v-if="items.length > Math.min(count, size ?? 8)" role="group" :aria-label="label + '分页'">
       <ZPagination
         v-model:current-page="page"
         v-model:page-size="count"
-        :page-sizes="[size ?? 8, 20, 50]"
+        :page-sizes="size === 20 ? [10, 20, 50] : [size ?? 8, 20, 50]"
         :total="items.length"
       />
     </div>

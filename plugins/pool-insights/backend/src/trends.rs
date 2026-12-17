@@ -227,7 +227,9 @@ pub async fn report(
     if quota {
         ledger.preview(host).await
     }
-    let estimated_before = ledger.extend_preview(start);
+    // Keep the optional preview inside the rolling billing window. Do not
+    // backfill older history with a price that was only saved recently.
+    let estimated_before = ledger.extend_preview(start.max(end - 7 * DAY));
     let partial = scan(host, start, end, key, None, |r| {
         let d = &r.data;
         let Some(id) = d.account_ref.as_ref() else {
@@ -263,6 +265,8 @@ pub async fn report(
                 model: d.model.clone().unwrap_or_default(),
                 quote: ledger.quote(d),
                 tokens: [0; 3],
+                tier: "",
+                workload: None,
             });
         }
     })
