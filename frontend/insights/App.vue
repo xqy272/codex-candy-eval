@@ -1077,6 +1077,7 @@ function queryMissing() {
         :end="end"
         :accounts="filtered"
         :client-key="key"
+        :days="horizon === 168 ? 7 : 1"
         :loading="(!!status && !background) || busy || (activity !== 'all' && !usage)"
         :error="error"
         :partial="activity !== 'all' && !!usage?.partial"

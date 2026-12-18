@@ -14,14 +14,16 @@ const props = defineProps<{
   loading: boolean
   error: string
   partial: boolean
+  days?: 1 | 7
 }>()
 const emit = defineEmits<{ open: [target: '趋势' | '成本与收支' | '共享影响' | '设置'] }>()
 const result = shallowRef<Report>()
 const issue = ref('')
 const updating = ref(false)
 const ids = computed(() => props.accounts.map((a) => a.row.id).sort())
+const days = computed(() => props.days ?? 1)
 const scope = computed(() =>
-  JSON.stringify([props.scope, props.clientKey, ids.value, props.partial]),
+  JSON.stringify([props.scope, props.clientKey, ids.value, props.partial, days.value]),
 )
 watch(
   [scope, () => props.end, () => props.loading, () => props.error, recomputation, purchaseRevision],
@@ -42,7 +44,7 @@ watch(
     }
     updating.value = true
     try {
-      const r = await costs(ids.value, props.clientKey, props.end)
+      const r = await costs(ids.value, props.clientKey, props.end, days.value)
       if (stale) return
       if (!Array.isArray(r.groups) || !r.plans) throw Error()
       result.value = r
@@ -71,8 +73,8 @@ const incomplete = computed(
 )
 </script>
 <template>
-  <div v-if="updating && !result && !issue" aria-label="正在读取订阅概况" class="pulse stack">
-    <h3>订阅概况</h3>
+  <div v-if="updating && !result && !issue" aria-label="正在读取使用与成本" class="pulse stack">
+    <h3>使用与成本</h3>
     <div class="pulse-grid">
       <ZCard v-for="n in 4" :key="n" padding="compact"
         ><div class="tile"><span>正在读取…</span><strong>—</strong><span>　</span></div></ZCard
@@ -82,14 +84,15 @@ const incomplete = computed(
   <div v-if="issue && !totals?.accounts.length" class="line">
     <span class="warn">{{ issue }}</span>
   </div>
-  <section v-if="result && totals?.accounts.length" class="stack pulse" aria-label="订阅概况">
+  <section v-if="result && totals?.accounts.length" class="stack pulse" aria-label="使用与成本">
     <div class="line">
       <div class="controls">
-        <h3>订阅概况</h3>
+        <h3>使用与成本</h3>
         <small class="pulse-sync" aria-live="polite" :class="{ warn: issue }">
           {{ issue || (loading || updating ? '同步中' : '截至') }} {{ time(result.end) }}
         </small>
-        <ZTag>近 24 小时</ZTag><span>{{ totals.accounts.length }} 个订阅账号</span>
+        <ZTag>近 {{ days === 7 ? '7 天' : '24 小时' }}</ZTag
+        ><span>{{ totals.accounts.length }} 个订阅账号</span>
         <ZTag v-if="totals.pricedOnly" type="warning"
           >按已计价 {{ num(totals.all.priced) }} / {{ num(totals.all.count) }} 条估算</ZTag
         >
@@ -110,7 +113,7 @@ const incomplete = computed(
               viewBox="0 0 96 22"
               width="92"
               height="22"
-              aria-label="近 24 小时请求分布"
+              aria-label="所选时段请求分布"
             >
               <rect
                 v-for="(h, i) in bars"

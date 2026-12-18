@@ -326,7 +326,7 @@ test('按账号、Key 与模型切换，改时段后只展示最新核算', asyn
   await expect(page.locator('table')).toContainText('¥11.20')
   await page.getByRole('radio', { name: '模型', exact: true }).click()
   await expect(page.locator('table')).toContainText('astra')
-  await page.getByRole('radio', { name: '额度效率' }).click()
+  await page.getByRole('button', { name: '额度效率' }).click()
   await expect(page.locator('table')).toContainText('混合模型')
   await expect(page.locator('table')).toContainText('-20%')
   await expect(page.locator('.eff-day')).toHaveCount(7)
@@ -402,11 +402,15 @@ test('订阅三个视图明暗窄屏不溢出', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 860 })
   await mount(page)
   for (const [name, wait] of [
-    ['成本与收支', '个人使用成本'],
+    ['成本与额度', '个人使用成本'],
     ['额度效率', '查看 1 个账号'],
     ['设置', '保存并冻结价格'],
   ]) {
-    await page.getByRole('radio', { name, exact: true }).click()
+    if (name === '额度效率') {
+      await page.getByRole('button', { name: '额度效率', exact: true }).click()
+    } else {
+      await page.getByRole('radio', { name, exact: true }).click()
+    }
     await expect(page.getByText(wait, { exact: true })).toBeVisible()
     await page.screenshot({ path: '../.runtime/dark20-' + name + '.png', fullPage: true })
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
@@ -774,7 +778,7 @@ test('混合区间组成与已计价金额对齐，未匹配记录仅计入全�
   r.participation = { a: [2, 86400000], b: [1, 86400000] }
   r.samples[3].stats.cost = 0.42
   await mount(page, r)
-  await page.getByRole('radio', { name: '额度效率' }).click()
+  await page.getByRole('button', { name: '额度效率' }).click()
   await page.getByRole('button', { name: '混合模型' }).click()
   const details = page.locator('.distribution').first()
   await expect(details).toContainText('10 条 · 66.7%')
@@ -786,7 +790,7 @@ test('混合区间组成与已计价金额对齐，未匹配记录仅计入全�
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.reload()
   await page.getByRole('radio', { name: '订阅', exact: true }).click()
-  await page.getByRole('radio', { name: '额度效率' }).click()
+  await page.getByRole('button', { name: '额度效率' }).click()
   await page.getByRole('button', { name: '混合模型' }).click()
   await expect(details).toContainText('$8.00')
   await page.screenshot({ path: '../.runtime/mobile25.png', fullPage: true })
@@ -800,7 +804,7 @@ test('交付按批获取，切换和自动快照复用，重算强制更新，�
     page.evaluate(() => (window as any).calls.filter(([p]: any) => p === 'api/lifespan').length)
   await delivery.click()
   await expect(page.getByText('$1,040.00')).toBeVisible()
-  await page.getByRole('radio', { name: '成本与收支' }).click()
+  await page.getByRole('radio', { name: '成本与额度' }).click()
   await expect(page.locator('.split-track')).toBeVisible()
   await page.screenshot({ path: '../.runtime/finance25.png', fullPage: true })
   await delivery.click()

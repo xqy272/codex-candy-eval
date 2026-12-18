@@ -116,7 +116,7 @@ try {
     await page.waitForTimeout(350)
     await shot('analysis')
     if (!legacy) {
-      await frame.getByRole('radio', { name: '低命中请求', exact: true }).click()
+      await frame.getByRole('radio', { name: '用量', exact: true }).click(); await frame.getByRole('combobox', { name: '分析内容' }).click(); await frame.getByRole('option', { name: '低命中请求', exact: true }).click()
       await frame.getByRole('radio', { name: '≥ 100K' }).click()
       await frame.locator('table tbody tr').first().waitFor()
       await page.waitForTimeout(350)
@@ -170,7 +170,18 @@ try {
       assert.equal(await frame.locator('.profiles tbody tr').count(), 1)
       await page.setViewportSize({ width: 1440, height: 1024 })
       await navigation.evaluate((e) => e.scrollIntoView({ block: 'center' }))
-      const view = async (name) => frame.getByRole('radio', { name, exact: true }).click()
+      const view = async (name) => {
+        if (name === '额度效率') {
+          await frame.getByRole('button', { name: '额度效率', exact: true }).click()
+        } else if (['模型对比','趋势'].includes(name)) {
+          await frame.getByRole('radio', { name: '分析', exact: true }).click()
+          await frame.getByRole('radio', { name: name === '趋势' ? '趋势' : '额度', exact: true }).click()
+          await frame.getByRole('combobox', { name: '分析内容' }).click()
+          await frame.getByRole('option', { name, exact: true }).click()
+        } else {
+          await frame.getByRole('radio', { name, exact: true }).click()
+        }
+      }
       await view('订阅')
       await frame.getByText('个人使用成本', { exact: true }).waitFor()
       await frame.getByText('切换到全部账号', { exact: true }).click()
@@ -180,7 +191,7 @@ try {
       await page.waitForTimeout(350)
       await navigation.evaluate((e) => e.scrollIntoView({ block: 'center' }))
       await shot('economics')
-      await view('成本与收支')
+      await view('成本与额度')
       await frame.locator('.split-track').waitFor()
       await shot('sharing')
       await view('业务 Key')
@@ -247,11 +258,11 @@ try {
       await frame.locator('.money-grid').getByText('¥0.76', { exact: true }).waitFor()
       await view('自动估算')
       await frame.locator('.money-grid').getByText('¥0.60', { exact: true }).waitFor()
-      for (const name of ['设置', '订阅', '额度效率']) {
+      for (const name of ['设置', '订阅', '成本与额度']) {
         await page.setViewportSize({ width: 320, height: 880 })
         await view(name)
         if (name === '订阅') await frame.getByText('个人使用成本', { exact: true }).waitFor()
-        if (name === '额度效率') await frame.locator('.money-grid').first().waitFor()
+        if (name === '成本与额度') await frame.locator('.money-grid').first().waitFor()
         assert(await frame.locator('html').evaluate((e) => e.scrollWidth <= innerWidth + 1))
       }
     }

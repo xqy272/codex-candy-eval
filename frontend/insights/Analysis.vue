@@ -32,6 +32,29 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ show: [ids: string[], title: string]; retry: []; reset: [] }>()
 const section = defineModel<string>('section', { required: true })
+const groupMap = {
+  用量: ['缓存分布', '低命中请求'],
+  额度: ['已结束窗口', '模型对比'],
+  趋势: ['趋势', '日趋势'],
+} as const
+const analysisGroups = Object.keys(groupMap).map((value) => ({ value, label: value }))
+const analysisGroup = ref<keyof typeof groupMap>('用量')
+const analysisDetails = computed(() =>
+  groupMap[analysisGroup.value].map((value) => ({ value, label: value })),
+)
+watch(
+  () => section.value,
+  (value) => {
+    const group = (Object.keys(groupMap) as (keyof typeof groupMap)[]).find((key) =>
+      groupMap[key].includes(value as never),
+    )
+    if (group) analysisGroup.value = group
+  },
+  { immediate: true },
+)
+watch(analysisGroup, (group) => {
+  if (!groupMap[group].includes(section.value as never)) section.value = groupMap[group][0]
+})
 const expanded = ref<string[]>([])
 function toggle(name: string) {
   expanded.value = expanded.value.includes(name)
@@ -260,18 +283,22 @@ watch(
 const compact = useCompactTable()
 </script>
 <template>
-  <ZSegmented
-    class="analysis-tabs"
-    aria-label="分析内容"
-    v-model="section"
-    size="small"
-    :options="
-      ['缓存分布', '低命中请求', '已结束窗口', '趋势', '模型对比', '日趋势'].map((value) => ({
-        label: value,
-        value,
-      }))
-    "
-  />
+  <div class="analysis-switcher">
+    <ZSegmented
+      class="analysis-groups"
+      aria-label="分析分组"
+      v-model="analysisGroup"
+      size="small"
+      :options="analysisGroups"
+    />
+    <ZSelect
+      class="analysis-detail"
+      size="small"
+      aria-label="分析内容"
+      v-model="section"
+      :options="analysisDetails"
+    />
+  </div>
   <template v-if="section === '日趋势'">
     <Journal v-if="!clientKey && !narrowed" />
     <div v-else class="line">

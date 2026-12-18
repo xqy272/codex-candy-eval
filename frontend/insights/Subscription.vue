@@ -185,15 +185,20 @@ function summary() {
   }
 }
 defineExpose({ summary })
-const views = ['成本与收支', '额度效率', '账号交付'].map((value) => ({
-  value,
-  label: value,
-}))
+const views = [
+  { value: '成本与收支', label: '成本与额度' },
+  { value: '账号交付', label: '账号交付' },
+]
 </script>
 <template>
   <div class="stack subscription">
     <div class="line">
-      <ZSegmented size="small" v-model="page" aria-label="订阅视图" :options="views" />
+      <div class="controls">
+        <ZButton v-if="page === '额度效率'" variant="link" @click="page = '成本与收支'"
+          >返回成本与额度</ZButton
+        >
+        <ZSegmented size="small" v-model="page" aria-label="订阅视图" :options="views" />
+      </div>
       <div class="controls" v-if="reporting">
         <ZSegmented
           size="small"
@@ -361,8 +366,12 @@ const views = ['成本与收支', '额度效率', '账号交付'].map((value) =>
               <p v-if="!clientKey && mode === '自动估算' && report.registered" class="cost-source">
                 {{ report.registered }} 个账号按实付分摊
               </p>
-              <template #actions
-                ><ZButton variant="link" @click="emit('settings')">成本设置</ZButton></template
+              <template #actions>
+                <div class="controls">
+                  <ZButton variant="link" @click="page = '额度效率'">额度效率</ZButton>
+                  <ZButton variant="link" @click="emit('settings')">成本设置</ZButton>
+                </div>
+              </template>
               >
               <div class="stack">
                 <details
