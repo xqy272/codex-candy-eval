@@ -88,6 +88,14 @@ try {
     }
     await frame.getByRole('spinbutton').first().fill('2.4')
     await frame.getByRole('spinbutton').first().blur()
+    if (!legacy) {
+      await frame.getByRole('button', { name: '预测依据' }).first().click()
+      const basis = frame.getByRole('dialog')
+      await basis.getByText(/同时检查两窗/).waitFor()
+      assert.match(await basis.innerText(), /自身配对不足/)
+      await page.keyboard.press('Escape')
+      await basis.waitFor({ state: 'hidden' })
+    }
     await frame
       .getByText(/首个缺口时段|出现缺口/)
       .first()

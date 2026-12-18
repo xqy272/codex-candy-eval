@@ -70,8 +70,14 @@ export function deferredCheck(a: Account, last: Result | undefined, now: number)
 export function needsCheck(a: Account) {
   return (
     !a.row.quota?.observed ||
+    windows.some((k) => {
+      const w = a[k]
+      return !!w.deduction && ((w.left ?? 100) <= 10 || (w.deduction.error ?? 0) >= 10)
+    }) ||
     windows.some((k) =>
       [
+        '消耗样本不足',
+        '消耗待确认',
         '未知',
         '重置未知',
         '观测过期',

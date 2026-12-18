@@ -26,7 +26,7 @@ import {
   Calculator,
   Settings,
 } from '@lucide/vue'
-import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
+import { ref, shallowRef, computed, watch, nextTick, onUnmounted } from 'vue'
 import { trackDialogViewport } from '../src/dialogViewport'
 import { usePool } from './data'
 import { deferredCheck, needsCheck, type Outcome } from './refresh'
@@ -50,7 +50,7 @@ import Pricing from './Pricing.vue'
 import Journal from './Journal.vue'
 import Dashboard from './Dashboard.vue'
 import { updateJournal } from './journal'
-import { useLimits, effectiveTotals } from './limits'
+import { consumption, type Balances, useLimits, effectiveTotals } from './limits'
 import { clearReports, recompute, activeReports, lastReport, useBackgroundReports } from './reports'
 import AccountPanel from './AccountPanel.vue'
 import Accounts from './Accounts.vue'
@@ -98,8 +98,7 @@ const accountPage = ref('账号列表'),
   pricingMounted = ref(false)
 const subscriptionStart = ref('成本与收支'),
   analysisStart = ref('缓存分布')
-const includeIdle = ref('含闲置推算'),
-  autoSummary = ref('显示概况')
+const autoSummary = ref('显示概况')
 function open(target: string) {
   if (target === '趋势') {
     analysisStart.value = '趋势'
@@ -164,8 +163,10 @@ watch(tab, () => {
   cacheCleared.value = false
 })
 const clock = setInterval(() => (now.value = Date.now()), 15000)
+const balances = shallowRef<Balances>()
+const deduct = computed(() => consumption(balances.value))
 const accounts = computed(() =>
-  rows.value.map((row) => inspect(row, Math.max(end.value, now.value))),
+  rows.value.map((row) => inspect(row, Math.max(end.value, now.value), deduct.value)),
 )
 const plans = computed(() =>
   [...new Set(accounts.value.map((a) => (a.classified ? a.plan : '')))].sort(),
@@ -280,6 +281,7 @@ const {
   scope,
   model,
   blend,
+  balances,
 )
 watch(scenario, (value) => {
   if (value === 'mix') {
@@ -311,12 +313,10 @@ const groups = computed(() => {
     .map(([plan, rows]) => ({ plan, rows }))
 })
 const counts = computed(() =>
-  ['有余量', '受限', '待确认', '停用', '可参考']
-    .map((state) => ({
-      state,
-      ids: filtered.value.filter((a) => a.state === state).map((a) => a.row.id),
-    }))
-    .filter((c) => c.state !== '可参考' || c.ids.length),
+  ['有余量', '受限', '预计耗尽', '待确认', '停用'].map((state) => ({
+    state,
+    ids: filtered.value.filter((a) => a.state === state).map((a) => a.row.id),
+  })),
 )
 const scheduleFilter = ref('全部')
 const schedule = computed(() => {
@@ -342,7 +342,7 @@ const schedule = computed(() => {
         items.set(slot, { accounts: new Set(), released: new Set(), titles: new Set() })
       const item = items.get(slot)!
       item.accounts.add(a.row.id)
-      item.titles.add(label[k])
+      item.titles.add(label[k] + (w.basis === '预计重置' ? ' · 推算' : ''))
       if (a.recovery === w.reset) item.released.add(a.row.id)
     }
   return [...items].sort((a, b) => a[0] - b[0])
@@ -417,7 +417,11 @@ const results = computed(() =>
     }))
     .filter((v) => v.ids.length),
 )
-const pendingChecks = computed(() => active.value.filter(needsCheck))
+const pendingChecks = computed(() =>
+  active.value
+    .filter(needsCheck)
+    .sort((a, b) => Number(b.state === '预计耗尽') - Number(a.state === '预计耗尽')),
+)
 const paused = computed(
   () =>
     new Set(
@@ -475,8 +479,8 @@ function observedRate(id: string) {
     '周窗平均每小时消耗 ' +
     num(p.rate) +
     ' 个百分点，按此速度' +
-    (hours * hour + p.a.row.quota!.observed! < p.reset
-      ? '预计 ' + time(p.a.row.quota!.observed! + hours * hour) + ' 用尽'
+    (hours * hour + end.value < p.reset
+      ? '预计 ' + time(end.value + hours * hour) + ' 用尽'
       : '预计重置前仍有余量')
   )
 }
@@ -506,6 +510,13 @@ function exportSummary() {
             valid: s.known,
             estimatedShares: g.plan && (s.known || s.references) ? s.estimatedShares : null,
             inferredAccounts: s.references,
+            inferredShares: s.referenceShares,
+            bySource: Object.fromEntries(
+              ['闲置推算', '用量推算', '预计重置'].map((source) => [
+                source,
+                g.rows.filter((a) => a.row.enabled && a[k].basis === source).length,
+              ]),
+            ),
             averageRemainingPercent: s.average,
             applicable: s.applicable,
             unknown: s.unknown,
@@ -592,7 +603,7 @@ function queryMissing() {
           class="updated"
           aria-label="查看更新时间和设置"
           :title="
-            '快照 ' +
+            '同步 CPR 记录 ' +
             time(end) +
             ' · 最近重算 ' +
             (lastReport ? time(lastReport) : '—') +
@@ -608,7 +619,7 @@ function queryMissing() {
             }"
           ></span>
           <span role="status"
-            >{{ background ? '同步中' : end ? stamp(end).slice(0, 5) + ' 更新' : '正在读取' }}
+            >{{ background ? '同步中' : end ? stamp(end).slice(0, 5) + ' 同步' : '正在读取' }}
             <span class="visually-hidden">历史覆盖 {{ covered }} / {{ rows.length }}</span></span
           >
         </button>
@@ -690,7 +701,7 @@ function queryMissing() {
               ? 'success'
               : c.state === '受限'
                 ? 'danger'
-                : c.state === '待确认'
+                : c.state === '待确认' || c.state === '预计耗尽'
                   ? 'warning'
                   : 'default'
           "
@@ -882,7 +893,7 @@ function queryMissing() {
             ><History :size="15" />上次查询</ZButton
           >
           <ZButton v-if="stale.length" :disabled="busy || !!status || !!error" @click="queryMissing"
-            >补查过期或缺测 ({{ stale.length }})</ZButton
+            >补查待确认或低余量 ({{ stale.length }})</ZButton
           >
         </div>
         <small>本页可见时自动更新。查询额度和补查会访问上游。</small>
@@ -975,7 +986,6 @@ function queryMissing() {
           :horizon="horizon"
           :detail="tab === '账号'"
           :estimates="estimates"
-          :include-idle="includeIdle === '含闲置推算'"
           @show="show"
         />
         <Dashboard
@@ -1163,14 +1173,6 @@ function queryMissing() {
     />
     <ZCard v-if="tab === '设置' && settingsPage === '统计偏好'" title="本次浏览偏好">
       <div class="stack">
-        <div class="line">
-          <span>5H 余量</span
-          ><ZSegmented
-            v-model="includeIdle"
-            aria-label="余量口径"
-            :options="['含闲置推算', '仅看实测'].map((value) => ({ label: value, value }))"
-          />
-        </div>
         <div class="line">
           <span>总览 · 近 24 小时订阅统计</span
           ><ZSegmented

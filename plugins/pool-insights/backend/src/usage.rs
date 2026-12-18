@@ -192,9 +192,80 @@ async fn statistics(
     }))
 }
 
-// Quota is shared by all keys. Only return whether the scoped account has been idle.
-// Include earlier starts to catch requests whose completion crossed the observation.
-pub async fn idle_since(host: &HostClient, id: &str, at: i64, end: i64) -> Option<bool> {
+// A completed request exactly at the observation is already in that reading.
+// A reset starts a new period, including completions at the boundary.
+fn cutoff(at: i64, end: i64, reset: Option<i64>, duration: i64) -> i64 {
+    match reset {
+        Some(r) if r > at && r <= end => r + (end - r) / duration * duration,
+        _ => at + 1,
+    }
+}
+
+#[derive(Default, Serialize)]
+struct Pending {
+    work: BTreeMap<String, u128>,
+    unknown: bool,
+}
+
+impl Pending {
+    fn record(&mut self, r: &UsageRecordFact, end: i64, all_keys: bool) {
+        let d = &r.data;
+        if !all_keys
+            || !r.usage_counted
+            || !d
+                .completed_at_ms
+                .is_some_and(|v| v >= d.started_at_ms && v <= end)
+        {
+            self.unknown = true;
+            return;
+        }
+        let Some(work) = crate::economics::workload(d).filter(|v| *v > 0) else {
+            self.unknown = true;
+            return;
+        };
+        let model = d
+            .model
+            .as_deref()
+            .filter(|m| m.len() <= 160)
+            .unwrap_or_default();
+        let group = format!("{} · {}", model, crate::economics::service_tier(d));
+        if self.work.len() >= 32 && !self.work.contains_key(&group) {
+            self.unknown = true;
+            return;
+        }
+        *self.work.entry(group).or_default() += work;
+    }
+}
+
+pub async fn since_observation(
+    host: &HostClient,
+    id: &str,
+    at: i64,
+    end: i64,
+    details: &Value,
+    all_keys: bool,
+) -> Option<Value> {
+    let start = |key: &str, duration| {
+        let reset = details["windows"]
+            .as_array()?
+            .iter()
+            .find(|w| w["key"] == key)?["reset_at_ms"]
+            .as_i64();
+        Some(cutoff(at, end, reset, duration))
+    };
+    let mut windows = [
+        (
+            "week",
+            start(crate::history::WEEK, 7 * DAY),
+            Pending::default(),
+        ),
+        (
+            "short",
+            start(crate::history::SHORT, 5 * HOUR),
+            Pending::default(),
+        ),
+    ];
+    let mut seen = HashSet::new();
     let filter = UsageReadFilter {
         routing_group_ref: None,
         records: UsageRecordFilter {
@@ -213,11 +284,11 @@ pub async fn idle_since(host: &HostClient, id: &str, at: i64, end: i64) -> Optio
         })
         .await
         .ok()?;
-    let mut idle = None;
+    let mut complete = false;
     'scan: for _ in 0..32 {
         match reader.next_batch().await {
             Ok(None) => {
-                idle = Some(true);
+                complete = true;
                 break;
             }
             Ok(Some(batch)) => {
@@ -231,9 +302,15 @@ pub async fn idle_since(host: &HostClient, id: &str, at: i64, end: i64) -> Optio
                     {
                         break 'scan;
                     }
-                    if d.started_at_ms >= at || d.completed_at_ms.is_none_or(|t| t >= at) {
-                        idle = Some(false);
-                        break 'scan;
+                    if !seen.insert(r.id.clone()) {
+                        continue;
+                    }
+                    for (_, from, pending) in &mut windows {
+                        if from.is_some_and(|t| {
+                            d.completed_at_ms.is_none_or(|v| v >= t) || d.started_at_ms >= t
+                        }) {
+                            pending.record(&r, end, all_keys);
+                        }
                     }
                 }
             }
@@ -241,7 +318,21 @@ pub async fn idle_since(host: &HostClient, id: &str, at: i64, end: i64) -> Optio
         }
     }
     reader.close().await.ok()?;
-    idle
+    complete.then(|| {
+        Value::Object(
+            windows
+                .into_iter()
+                .filter_map(|(k, from, v)| from.map(|_| (k.to_owned(), json!(v))))
+                .collect(),
+        )
+    })
+}
+
+#[test]
+fn projection_excludes_observed_completions_and_restarts_at_last_reset() {
+    assert_eq!(cutoff(10, 14, Some(15), 5), 11);
+    assert_eq!(cutoff(10, 15, Some(15), 5), 15);
+    assert_eq!(cutoff(10, 27, Some(15), 5), 25);
 }
 
 pub async fn analyze(
@@ -378,6 +469,22 @@ mod tests {
                     },
                 },
             };
+            if id == "1" {
+                let mut pending = Pending::default();
+                pending.record(&row, DAY, true);
+                assert!(pending.unknown);
+                let mut completed = row.clone();
+                completed.data.completed_at_ms = Some(30);
+                completed.data.model = Some("demo".into());
+                completed.data.tokens.output_tokens = Some(UsageCount(50));
+                let mut scoped = Pending::default();
+                scoped.record(&completed, DAY, false);
+                assert!(scoped.unknown && scoped.work.is_empty());
+                let mut full = Pending::default();
+                full.record(&completed, DAY, true);
+                assert!(!full.unknown);
+                assert_eq!(full.work["demo · Standard"], 5050);
+            }
             if id == "2" {
                 let mut paged = Scan {
                     page: Page {

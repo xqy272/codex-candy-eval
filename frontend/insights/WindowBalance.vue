@@ -39,10 +39,10 @@ const countdown = computed(() => {
     <div class="window-head">
       <span
         ><template v-if="mobile">{{ period === 'short' ? '5H 剩余 ' : '周剩余 ' }}</template>
-        <b v-if="w.left !== null">{{ num(w.left) }}%</b>
-        <b v-else-if="w.previous !== null"
-          >{{ w.reference ? '参考' : '上次' }} {{ num(w.previous) }}%</b
+        <b v-if="w.left !== null" :title="w.basis"
+          >{{ w.reference ? '约 ' : '' }}{{ num(w.left) }}%</b
         >
+        <b v-else-if="w.previous !== null">上次 {{ num(w.previous) }}%</b>
         <small v-else>{{ w.reason }}</small>
       </span>
       <small :title="w.left !== null ? '预计重置 ' + time(w.reset) : w.reason">
@@ -65,9 +65,11 @@ const countdown = computed(() => {
         >{{ info.full === null ? '—' : '≈' + amount(info.full) }}</span
       >
     </small>
-    <small v-else-if="w.left !== null" class="window-date">重置 {{ time(w.reset) }}</small>
+    <small v-else-if="w.left !== null" class="window-date"
+      >{{ w.basis || '重置' }} {{ time(w.reset) }}</small
+    >
     <small v-else class="window-date">{{
-      w.applies === false ? '无此限制' : w.reference ? '仅供参考' : '暂无有效余量'
+      w.applies === false ? '无此限制' : '暂无有效余量'
     }}</small>
   </div>
 </template>

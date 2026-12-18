@@ -83,24 +83,32 @@ function lock(v: boolean) {
             <b>{{ label[k] }}</b
             ><strong>{{
               a[k].previous !== null
-                ? (a[k].reference ? '参考' : '上次') + '剩余 ' + num(a[k].previous!) + '%'
-                : a[k].reason || num(a[k].left!) + '% 剩余'
+                ? '上次剩余 ' + num(a[k].previous!) + '%'
+                : a[k].reason || (a[k].reference ? '约 ' : '') + num(a[k].left!) + '% 剩余'
             }}</strong>
           </div>
           <span class="track"><i :style="{ width: (a[k].left ?? 0) + '%' }" /></span>
           <div class="line">
-            <small>{{ a[k].previous !== null ? a[k].age : '' }}</small
+            <small>{{ '观测 ' + time(a.row.quota?.observed) }}</small
             ><small>{{ a[k].reset ? time(a[k].reset) + ' 重置' : '重置时间未知' }}</small>
           </div>
-          <small v-if="a[k].reference">快照后未见新请求，最多参考 2 小时，未计入实测。</small>
+          <small v-if="a[k].reference">
+            {{ a[k].basis }} · 上次实测剩余 {{ num(a[k].observedLeft!) }}%
+            {{ a[k].basis === '预计重置' ? ' · 新窗按 100% 起算' : '' }}
+            <template v-if="a[k].deduction">
+              · 按{{ a[k].deduction!.source }}扣减 {{ num(a[k].deduction!.points) }} 个百分点
+              <template v-if="a[k].deduction!.error != null">
+                · 本账号近 7 天组合平均绝对误差 {{ num(a[k].deduction!.error!) }} 个百分点
+              </template>
+            </template>
+            <template v-else> · 未见新请求</template>
+          </small>
           <small v-else-if="a[k].previous !== null" class="warn"
-            >观测过期{{
-              k === 'short' && a.row.idle === false ? '，快照后有请求或未完成记录' : ''
-            }}，旧读数仅供回看。</small
+            >{{ a[k].reason }}，旧读数仅供回看。</small
           >
         </div>
       </div>
-      <p v-if="a.recovery" class="warn">预计 {{ time(a.recovery) }} 解除已知限制</p>
+      <p v-if="a.recovery" class="warn">预计 {{ time(a.recovery) }} 恢复供给</p>
       <template v-if="!multi">
         <div v-if="profile && source" class="profile-usage">
           <div>

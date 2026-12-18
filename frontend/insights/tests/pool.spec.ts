@@ -1,4 +1,4 @@
-import { limits, effectiveTotals } from '../limits'
+import { consumption, limits, effectiveTotals } from '../limits'
 import { reconcile, deferredCheck, needsCheck } from '../refresh'
 import { test, expect, type Page } from '@playwright/test'
 import { series, profiles } from '../portfolio'
@@ -119,9 +119,9 @@ test('两窗独立约束，缺少配对时保留已知限制', () => {
   row.short.increases = []
   expect(forecast([inspect(row, t)], t, 24, 'normal', 1).dual).toBe(false)
 })
-async function mount(page: Page, n = 9, large = false, realistic = false) {
+async function mount(page: Page, n = 9, large = false, realistic = false, supplied?: Row[]) {
   await page.addInitScript(
-    ({ fixture, n, t, large, realistic }) => {
+    ({ fixture, n, t, large, realistic, supplied }) => {
       const rows = Array.from({ length: n }, (_, i) =>
         i < 9 ? fixture[i] : { ...fixture[0], id: String(i) },
       )
@@ -187,6 +187,7 @@ async function mount(page: Page, n = 9, large = false, realistic = false) {
         rows[2].quota!.windows[0].used_percent = 97
         rows[2].quota!.windows[1].used_percent = 0
       }
+      if (supplied) rows.splice(0, rows.length, ...supplied)
       let views: any = { items: [], version: null }
       const calls: any[] = []
       ;(window as any).calls = calls
@@ -384,7 +385,7 @@ async function mount(page: Page, n = 9, large = false, realistic = false) {
         },
       }
     },
-    { fixture, n, t, large, realistic },
+    { fixture, n, t, large, realistic, supplied },
   )
   await page.goto('/')
   await expect(page.getByRole('status')).toContainText(n + ' / ' + n)
@@ -596,6 +597,7 @@ test('缺测账号不阻断预测，需求和余量限定到相同账号', () =>
     4 * hour,
     'plus',
   ])
+  a.short = { ...a.week!, increases: a.week!.increases.map(([t, d, h, p]) => [t, d, h, p, 1, 1]) }
   a.week!.partial = true
   a.week!.omittedEnds = 2
   const rows = [inspect(a, t), inspect(fixture[1], t)]
@@ -708,14 +710,15 @@ test('跨页对比和热力图在不同宽度可用', async ({ page }) => {
 
 test('短历史可按观测速率推演，读取不完整的账号不外推', () => {
   const a = structuredClone(fixture[0])
-  a.week!.increases = [[t - 1, 10, hour, 'plus']]
+  a.week!.increases = [[t - 1, 10, hour, 'plus', 3, 3]]
+  a.short = { ...a.week!, increases: [[t - 1, 1, hour, 'plus', 3, 3]] }
   const b = structuredClone(a)
   b.id = 'other'
   b.week!.readIncomplete = true
   const result = forecast([inspect(a, t), inspect(b, t)], t, 5, 'observed', 1)
   expect(result.included).toBe(1)
   expect(result.points.at(-1)!.left).toBeCloseTo(0.24)
-  expect(result.dual).toBe(false)
+  expect(result.dual).toBe(true)
 })
 test('前台定时同步不查上游，补查只选缺测项', async ({ page }) => {
   await page.clock.install({ time: new Date(t) })
@@ -732,7 +735,7 @@ test('前台定时同步不查上游，补查只选缺测项', async ({ page }) 
     await page.evaluate(() => (window as any).calls.some(([p]: string[]) => p === 'api/refresh')),
   ).toBe(false)
   await page.getByRole('button', { name: '更新与更多' }).click()
-  await page.getByRole('button', { name: /补查过期/ }).click()
+  await page.getByRole('button', { name: /补查待确认/ }).click()
   await expect
     .poll(() =>
       page.evaluate(
@@ -786,7 +789,8 @@ test('高频池按完整聚合参与预测，时间轴与同一行的热力图�
 })
 test('请求分布随时段变化，重置按真实时点生效，缺口不跨重置抵销', () => {
   const a = structuredClone(fixture[0])
-  a.week!.increases = [[t - 2000, 24, 3600000, 'plus', 600, 0]]
+  a.week!.increases = [[t - 2000, 24, 3600000, 'plus', 600, 3]]
+  a.short = { ...a.week!, increases: [[t - 2000, 1, hour, 'plus', 3, 3]] }
   a.quota!.windows[0].reset_at_ms = t + hour * 1.5
   a.quota!.windows[0].used_percent = 99
   const rows = [inspect(a, t)]
@@ -813,14 +817,14 @@ test('状态明细能直接转到名单并恢复范围', async ({ page }) => {
   await expect(page.locator('.compare')).toContainText('其余 · 8 个')
 })
 
-test('旧快照有明确闲置证据时仅作参考，跨重置、使用、读取不全或超过两小时即失效', () => {
+test('闲置余量纳入可用，超过两小时保留，重置后按新窗推算', () => {
   const row = structuredClone(fixture[0])
   const now = t + 45 * 60000
   row.checkedAt = now
-  row.idle = true
+  row.activity = { short: { work: {}, unknown: false } }
   const a = inspect(row, now)
-  expect(a.short).toMatchObject({ left: null, previous: 6, reason: '闲置参考', age: '45 分钟前' })
-  expect(a.state).toBe('可参考')
+  expect(a.short).toMatchObject({ left: 6, observedLeft: 6, basis: '闲置推算', age: '45 分钟前' })
+  expect(a.state).toBe('有余量')
   expect(needsCheck(a)).toBe(false)
   expect(summarize([a], 'short', now)).toMatchObject({
     shares: 0,
@@ -828,19 +832,20 @@ test('旧快照有明确闲置证据时仅作参考，跨重置、使用、读�
     references: 1,
     referenceShares: 0.06,
   })
-  for (const idle of [false, null, undefined]) {
-    expect(needsCheck(inspect({ ...row, idle }, now))).toBe(true)
+  for (const activity of [{ short: { unknown: true, work: {} } }, null, undefined]) {
+    expect(needsCheck(inspect({ ...row, activity }, now))).toBe(true)
   }
-  expect(inspect(row, now + 5 * 60000).short.reference).toBe(false)
-  expect(inspect({ ...row, checkedAt: t + 2 * hour }, t + 2 * hour + 1).short.reference).toBe(false)
+  expect(inspect(row, now + 5 * 60000).short.reference).toBe(true)
+  expect(inspect({ ...row, checkedAt: t + 2 * hour }, t + 2 * hour + 1).short.reference).toBe(true)
   row.quota!.limited = true
-  expect(inspect(row, now).short.reference).toBe(false)
+  expect(inspect(row, now).state).toBe('受限')
   row.quota!.limited = false
   row.quota!.windows[1].reset_at_ms = now
   expect(inspect(row, now).short).toMatchObject({
-    reference: false,
-    previous: null,
-    reason: '重置待确认',
+    reference: true,
+    left: 100,
+    reset: now + 5 * hour,
+    basis: '预计重置',
   })
 })
 
@@ -908,7 +913,7 @@ test('连续两次查询同一旧快照，刷新只读不催第三次，新快�
   await page.getByText('重新读取', { exact: true }).click()
   await expect(page.getByRole('dialog', { name: '更新与更多' })).toHaveCount(0)
   await page.getByRole('button', { name: '更新与更多' }).click()
-  const fill = page.getByRole('button', { name: /补查过期/ })
+  const fill = page.getByRole('button', { name: /补查待确认/ })
   await fill.click()
   await expect(page.getByText(/无新观测 1/)).toBeVisible()
   await expect(page.getByRole('dialog')).toContainText('无新观测')
@@ -957,7 +962,7 @@ test('未见新请求的老快照在总览、详情与账号表格可见，无�
       const w = window as any
       const prior = w.codexProxyPlugin.request
       row.quota!.observed = t - 45 * 60000
-      row.idle = true
+      row.activity = { short: { work: {}, unknown: false } }
       row.checkedAt = t
       w.codexProxyPlugin.request = async (input: any) => {
         const answer = await prior(input)
@@ -974,18 +979,18 @@ test('未见新请求的老快照在总览、详情与账号表格可见，无�
   await page.getByRole('button', { name: '更新与更多' }).click()
   await page.getByText('重新读取', { exact: true }).click()
   await expect(page.getByRole('dialog', { name: '更新与更多' })).toHaveCount(0)
-  await expect(page.locator('.balances')).toContainText('参考 0.06 份')
+  await expect(page.locator('.balances')).toContainText('闲置推算 1 个 · 约 0.06 份')
   await expect(page.locator('.balances')).toContainText('45 分钟前')
   await page.getByRole('button', { name: '更新与更多' }).click()
-  await expect(page.getByRole('button', { name: /补查过期/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /补查待确认/ })).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog', { name: '更新与更多' })).toHaveCount(0)
-  await page.getByRole('button', { name: /可参考 / }).click()
-  await expect(page.getByRole('dialog')).toContainText('参考剩余 6%')
+  await page.getByRole('button', { name: /有余量 / }).click()
+  await expect(page.getByRole('dialog')).toContainText('上次实测剩余 6%')
   await page.keyboard.press('Escape')
   await page.getByRole('radio', { name: '账号', exact: true }).click()
-  await expect(page.locator('.profiles')).toContainText('参考 6%')
-  await expect(page.locator('.profiles')).toContainText('45 分钟前')
+  await expect(page.locator('.profiles')).toContainText('约 6%')
+  await expect(page.locator('.profiles b[title=闲置推算]')).toBeVisible()
 })
 
 test('确认移除共享范围，取消不写入', async ({ page }) => {
@@ -1094,7 +1099,7 @@ test('5H 余量区分实测与推算，跨重置后不延用', () => {
     row.quota!.windows[1].used_percent = i < 3 ? 73 : 38
     if (i >= 3) {
       row.checkedAt = t
-      row.idle = true
+      row.activity = { short: { work: {}, unknown: false } }
       row.quota!.observed = t - 45 * 60000
     }
     return inspect(row, t)
@@ -1272,4 +1277,166 @@ test('后台历史失败不显示半批数据，权限失败清除旧范围', as
   await page.clock.fastForward(210000)
   await expect(page.getByRole('status')).toContainText('0 / 0')
   await expect(node).toHaveCount(0)
+})
+
+test('4 个近期实测和 10 个闲置账号统一参与估值与推演，页面不额外查询上游', async ({ page }) => {
+  const rows = Array.from({ length: 14 }, (_, i) => {
+    const row = structuredClone(fixture[0])
+    row.id = String(i)
+    row.name = 'Plus ' + i
+    row.checkedAt = t
+    row.quota!.windows[1].used_percent = i < 3 ? 20 : i === 3 ? 22 : 0
+    row.quota!.windows[1].reset_at_ms = t + 2 * hour
+    row.activity = { short: { unknown: false, work: {} }, week: { unknown: false, work: {} } }
+    if (i >= 4) {
+      row.quota!.observed = t - 3 * hour
+    } else {
+      row.week!.increases = [1, 2, 3].map((j) => [t - j * hour, 2, hour, 'plus', 1, 1])
+      row.short = {
+        ...row.week!,
+        increases: [1, 2, 3].map((j) => [t - j * hour, 8, hour, 'plus', 1, 1]),
+      }
+    }
+    return row
+  })
+  await page.setViewportSize({ width: 1440, height: 940 })
+  await mount(page, 14, false, true, rows)
+  await expect(page.getByRole('status')).toContainText('同步')
+  await expect(page.locator('.pool-state')).toContainText('有余量 14')
+  await expect(page.locator('.balances')).toContainText('闲置推算 10 个')
+  const totals = page.locator('.limit-summary')
+  await expect(totals).toContainText('13.18 份')
+  await expect(totals).toContainText('$659.00')
+  await expect(totals).not.toContainText('部分')
+  await page.screenshot({ path: '../.runtime/projected28.png' })
+  await page.getByRole('button', { name: '预测依据' }).click()
+  await expect(page.getByRole('dialog')).toContainText('10 个闲置账号仅提供余量')
+  await expect(page.getByRole('dialog')).toContainText('$159.00')
+  await expect(page.getByRole('dialog')).toContainText('$500.00')
+  await page.keyboard.press('Escape')
+  await page.setViewportSize({ width: 320, height: 860 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  expect(
+    await page.evaluate(() => (window as any).calls.filter(([p]: string[]) => p === 'api/refresh')),
+  ).toEqual([])
+})
+
+test('有用量时按模型扣减，同套餐回退，预测耗尽不改写观测', () => {
+  const row = structuredClone(fixture[1])
+  const original = structuredClone(row.quota)
+  const model = 'Astra · Standard'
+  row.checkedAt = t + 60000
+  row.activity = {
+    short: { unknown: false, work: { [model]: 100 } },
+    week: { unknown: false, work: { [model]: 100 } },
+  }
+  const sample = {
+    points: 10,
+    value: 5,
+    used: 1,
+    reset: t + 10000,
+    missing: 0,
+    work: 500,
+    workPoints: 10,
+    models: { [model]: { points: 10, value: 5, work: 100, workPoints: 10 } },
+    checks: 2,
+    absoluteError: 6,
+  }
+  const data = {
+    plans: { A: 'plus', B: 'plus' },
+    balances: { A: { short: sample, week: { ...sample, models: {}, value: 30 } } },
+    partial: false,
+    unmatched: 0,
+  }
+  const project = () => inspect(row, row.checkedAt!, consumption(data))
+  const account = project()
+  expect(account.short).toMatchObject({
+    basis: '用量推算',
+    left: 57,
+    deduction: { points: 10, source: '同套餐同模型' },
+  })
+  expect(account.week.left).toBe(36)
+  expect(limits([account], data).get('B')!.available).toBeCloseTo(28.5)
+  expect(needsCheck(account)).toBe(false)
+  row.activity.short!.work[model] = 600
+  expect(needsCheck(project())).toBe(true)
+  row.activity.short!.work[model] = 700
+  expect(project()).toMatchObject({ state: '预计耗尽', short: { left: 0, limited: false } })
+  expect(row.quota).toEqual(original)
+  expect(inspect(row, row.checkedAt, consumption({ ...data, partial: true })).state).toBe('待确认')
+  row.quota!.windows[1].limit_reached = true
+  expect(project().state).toBe('受限')
+})
+
+test('新观测替换推算，跨重置从满额扣减，缺少 5H 换算时不按无限供给处理', () => {
+  const row = structuredClone(fixture[0])
+  row.checkedAt = t + 3 * hour
+  row.activity = { short: { unknown: false, work: { model: 200 } } }
+  const sample = {
+    points: 10,
+    value: 5,
+    used: 0,
+    missing: 0,
+    reset: t,
+    work: 200,
+    workPoints: 10,
+    checks: 2,
+    absoluteError: 24,
+  }
+  const data = {
+    plans: { A: 'plus' },
+    balances: { A: { short: sample, week: { ...sample, value: 30 } } },
+    partial: false,
+    unmatched: 0,
+  }
+  const account = inspect(row, row.checkedAt, consumption(data))
+  expect(account.short).toMatchObject({
+    left: 90,
+    basis: '预计重置',
+    deduction: { points: 10, error: 12 },
+  })
+  expect(needsCheck(account)).toBe(true)
+  expect(forecast([account], row.checkedAt, 5, 'custom', 1).included).toBe(0)
+  const forecasted = forecast(
+    [account],
+    row.checkedAt,
+    5,
+    'custom',
+    1,
+    undefined,
+    limits([account], data),
+  )
+  expect(forecasted.dual).toBe(true)
+  expect(forecasted.points.flatMap((p) => p.inferred)).toContain('A')
+  row.quota!.observed = row.checkedAt
+  Object.assign(row.quota!.windows[1], { used_percent: 18, reset_at_ms: t + 7 * hour })
+  row.activity.short!.work = {}
+  expect(inspect(row, row.checkedAt, consumption(data)).short).toMatchObject({
+    left: 82,
+    reference: false,
+    deduction: null,
+  })
+})
+
+test('本地用量换算在总览和账号详情一致，校准建议不自动查询', async ({ page }) => {
+  const row = structuredClone(fixture[1])
+  row.id = '0'
+  row.checkedAt = t
+  row.quota!.observed = t - hour
+  row.activity = {
+    short: { unknown: false, work: { 'Astra · Standard': 90000 } },
+    week: { unknown: false, work: { 'Sol · Fast': 2500 } },
+  }
+  await mount(page, 1, false, true, [row])
+  await expect(page.locator('.limit-summary')).toContainText('$3.50')
+  await expect(page.locator('.limit-summary')).toContainText('0.07 份')
+  await page.getByRole('button', { name: /有余量 1/ }).click()
+  await expect(page.getByRole('dialog')).toContainText('本账号同模型扣减 60 个百分点')
+  await expect(page.getByRole('dialog')).toContainText('约 7% 剩余')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: '更新与更多' }).click()
+  await expect(page.getByRole('button', { name: /补查待确认或低余量 \(1\)/ })).toBeVisible()
+  expect(
+    await page.evaluate(() => (window as any).calls.filter(([p]: string[]) => p === 'api/refresh')),
+  ).toEqual([])
 })

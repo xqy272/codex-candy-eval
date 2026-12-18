@@ -23,7 +23,11 @@ const canShowShort = computed(
 const short = computed(() => canShowShort.value && preference.value === 'short')
 const stats = computed(() => props.stats[short.value ? 1 : 0])
 const points = computed(() =>
-  props.projection.points.map((p) => ({ ...p, resets: short.value ? p.shortResets : p.resets })),
+  props.projection.points.map((p) => ({
+    ...p,
+    inferred: short.value ? p.inferred : p.inferredWeek,
+    resets: short.value ? p.shortResets : p.resets,
+  })),
 )
 const clock = (t: number) => time(t).slice(-5)
 const stamp = (t: number) => (props.horizon > 24 ? time(t).slice(0, 5) : clock(t))
@@ -68,7 +72,7 @@ const describe = (p: (typeof points.value)[number]) =>
   num(left(p)) +
   ' 份' +
   (p.resets.length ? ' · ' + p.resets.length + ' 个' + period.value + '重置' : '') +
-  (short.value && p.inferred.length ? ' · 模拟重置 ' + p.inferred.length + ' 个' : '') +
+  (p.inferred.length ? ' · 模拟重置 ' + p.inferred.length + ' 个' : '') +
   (p.gap > 1e-8 ? ' · 累计缺口 ' + num(p.gap) + ' 周份额' : '')
 function select(e: PointerEvent) {
   const box = (e.currentTarget as HTMLElement).getBoundingClientRect()
@@ -80,7 +84,7 @@ function unhover(e: PointerEvent) {
 function open() {
   const p = chosen.value
   if (!p) return
-  const ids = p.resets.length ? p.resets : short.value && p.inferred.length ? p.inferred : p.ids
+  const ids = p.resets.length ? p.resets : p.inferred.length ? p.inferred : p.ids
   emit('show', ids, describe(p))
 }
 const descBin = (i: number) =>
@@ -89,7 +93,7 @@ const descBin = (i: number) =>
   (stats.value.bins[i].ids.size ? num(stats.value.bins[i].points / 100) + ' 份' : '缺测')
 const hover = ref(-1)
 const resets = computed(() => points.value.filter((p) => p.resets.length))
-const inferred = computed(() => (short.value ? points.value.filter((p) => p.inferred.length) : []))
+const inferred = computed(() => points.value.filter((p) => p.inferred.length))
 const risks = computed(() => props.projection.gaps)
 const markerPath = (list: typeof points.value) =>
   list.map((p) => 'M' + x(p.time) + ',0v100').join(' ')

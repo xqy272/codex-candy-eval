@@ -18,7 +18,6 @@ const props = defineProps<{
   mode: string
   horizon: number
   detail: boolean
-  includeIdle: boolean
 }>()
 const emit = defineEmits<{ show: [ids: string[], title: string] }>()
 const effective = computed(() => effectiveTotals(props.rows, props.estimates))
@@ -55,6 +54,7 @@ const sizing = computed(() => {
     !q.points.length ||
     !target.value ||
     q.included !== q.total ||
+    q.reserves.length ||
     q.unmatched.length ||
     (props.mode !== 'custom' && (!week.samples || q.sparse))
   )
@@ -92,6 +92,7 @@ const coverage = computed(() => {
 const limitedEvidence = computed(
   () =>
     partial.value ||
+    projection.value.reserves.length ||
     projection.value.unmatched.length ||
     (projection.value.sparse && props.mode !== 'custom'),
 )
@@ -101,11 +102,13 @@ const caption = computed(() => {
   if (!last.value)
     return props.scenario && !q.included
       ? '缺少该模型的可比样本'
-      : props.mode === 'custom'
-        ? '请检查每日周份额和可用余量'
-        : q.included
-          ? '未观测到正消耗'
-          : '可用历史不足'
+      : q.excluded.has('5H 换算样本不足')
+        ? '5H 换算样本不足'
+        : props.mode === 'custom'
+          ? '请检查每日周份额和可用余量'
+          : q.included
+            ? '未观测到正消耗'
+            : '可用历史不足'
   if (risk.value)
     return (
       (partial.value ? '样本内 · ' : '') +
@@ -205,7 +208,7 @@ const next = computed(
       <div v-if="plan" class="limit-summary">
         <div>
           <small
-            >当前可用估值<span
+            >预计可用估值<span
               v-if="effective.usd.count && effective.usd.count < effective.total"
               class="warn"
               :title="'仅覆盖 ' + effective.usd.count + ' / ' + effective.total + ' 个账号'"
@@ -250,8 +253,7 @@ const next = computed(
                 >{{ label[s.k] }} ·
                 {{
                   plan
-                    ? (s.k === 'short' ? '账面' : '') +
-                      (includeIdle && s.references ? '预计余量' : '实测余量')
+                    ? (s.k === 'short' ? '账面' : '') + (s.references ? '预计余量' : '实测余量')
                     : '平均剩余'
                 }}</span
               ></ZButton
@@ -259,7 +261,7 @@ const next = computed(
             <strong>{{
               !plan && s.average !== null
                 ? num(s.average) + '%'
-                : plan && includeIdle && s.references
+                : plan && s.references
                   ? num(s.estimatedShares) + ' 份'
                   : s.known
                     ? num(s.shares) + ' 份'
@@ -270,17 +272,14 @@ const next = computed(
                         : '不适用'
             }}</strong>
           </div>
-          <span
-            v-if="s.average !== null || (plan && includeIdle && s.references)"
-            class="track quota-track"
-          >
+          <span v-if="s.average !== null || (plan && s.references)" class="track quota-track">
             <i
               :style="{
                 width: (plan ? (100 * s.shares) / (s.applicable || 1) : (s.average ?? 0)) + '%',
               }"
             />
             <i
-              v-if="plan && includeIdle && s.references"
+              v-if="plan && s.references"
               class="inferred"
               :style="{ width: (100 * s.referenceShares) / (s.applicable || 1) + '%' }"
             />
@@ -292,17 +291,15 @@ const next = computed(
                 emit(
                   'show',
                   rows.filter((a) => a[s.k].reference).map((a) => a.row.id),
-                  '闲置推算 · 未见新请求',
+                  label[s.k] + ' · 推算依据',
                 )
               "
-              >{{ s.references }} 个闲置账号{{
-                plan ? ' · 参考 ' + num(s.referenceShares) + ' 份' : ''
-              }}</ZButton
+              >实测 {{ s.known }} 个 · {{ s.breakdown
+              }}{{ plan ? ' · 约 ' + num(s.referenceShares) + ' 份' : '' }}</ZButton
             >
             <span v-if="s.references === 1">
               · {{ rows.find((a) => a[s.k].reference)?.[s.k].age }}</span
             >
-            <span v-if="!includeIdle">（未计入）</span>
           </div>
           <small v-else-if="!plan || s.known < s.applicable || s.unknown"
             >实测 {{ s.known }} / {{ s.applicable
@@ -403,9 +400,14 @@ const next = computed(
           projection.inferred ? '含模拟重置。' : ''
         }}
       </p>
+      <div v-if="projection.reserves.length">
+        <ZButton variant="link" @click="drill(projection.reserves, '闲置供给')">
+          {{ projection.reserves.length }} 个闲置账号仅提供余量，不外推需求
+        </ZButton>
+      </div>
       <div v-if="projection.unmatched.length">
         <ZButton variant="link" @click="drill(projection.unmatched, '5H 配对样本不足')"
-          >{{ projection.unmatched.length }} 个缺少 5H 配对，仅计已知限制</ZButton
+          >{{ projection.unmatched.length }} 个自身配对不足，按有限样本、同套餐或估值换算</ZButton
         >
       </div>
       <p v-if="projection.sparse && mode !== 'custom'" class="warn">
@@ -441,6 +443,10 @@ const next = computed(
         当前 API 估值覆盖 {{ effective.usd.count }} / {{ effective.total }} 个账号，周估值覆盖
         {{ effective.week.count }} 个。有效 5H 余量覆盖 {{ effective.shares.count }} 个，其中
         {{ effective.fallback }} 个按美元估值换算。
+      </p>
+      <p v-if="stats.some((s) => s.references) && effective.usd.count">
+        其中仅用实测余量的账号合计 {{ amount(effective.measuredUSD) }}，含推算的账号合计
+        {{ amount((effective.usd.value ?? 0) - effective.measuredUSD) }}。
       </p>
       <div class="controls">
         <ZButton
@@ -478,14 +484,16 @@ const next = computed(
       </p>
       <p>
         一周份额相当于同套餐单号完整周额度。每个账号按近一天两窗同时正增至少 3
-        段的小时数据估算消耗比例。有效 5H
-        份数优先用双窗消耗比约束，缺配对时参考美元估值。供需预测在配对不足时仍保留已知的 5H
-        阻塞，但可能漏掉新的短时缺口。闲置推算只用于余量展示。
+        段的小时数据估算消耗比例。若同套餐都不足 3 段，可参考两窗各消耗至少 5
+        个百分点的配对样本。有效 5H 份数优先用本账号或同套餐的双窗消耗比约束，缺配对时依次参考每点
+        Token
+        量、满窗美元估值。闲置账号沿用上次读数，有用量时按历史非缓存输入与输出扣减。跨过重置点按新窗估算。推算用于余量、估值与预测，不写入历史。CPR
+        外的请求可能使余量偏高。
       </p>
       <p>
         账号数按当前情景的日需求乘 7，再除以目标利用率向上取整。未考虑并发与峰值。模型情景按等量
-        Token 在各窗消耗的百分点换算，需求和缺口都以近期组合的周份额为单位。API
-        金额独立估算，不决定消耗速度。
+        Token
+        在各窗消耗的百分点换算，需求和缺口都以近期组合的周份额为单位。未取得双窗样本、用量和估值换算依据的账号，不计入双窗预测。
       </p>
     </div>
   </ZDialog>

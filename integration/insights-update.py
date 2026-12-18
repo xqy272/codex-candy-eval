@@ -1,4 +1,4 @@
-"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.26."""
+"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.27."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 import hashlib
@@ -14,7 +14,7 @@ state = json.loads(state_path.read_text())
 plugin = "cloudops.codex-pool-insights"
 prefix = "/api/admin/plugins/"
 target = "x86_64-unknown-linux-gnu"
-old = ROOT / f"dist/{plugin}-1.4.26-{target}.tar.gz"
+old = ROOT / f"dist/{plugin}-1.4.27-{target}.tar.gz"
 version = json.loads((ROOT / "plugins/pool-insights/plugin.json").read_text())["version"]
 archive = ROOT / f"dist/{plugin}-{version}-{target}.tar.gz"
 payload = archive.read_bytes()
@@ -53,7 +53,7 @@ filters = {"items": [{"name": "Fixture", "key": scope["clientKeyId"], "plan": "*
                        "group": snapshot["bindings"][0], "ids": [snapshot["rows"][0]["id"]]}], "version": None}
 code, result = client.route("api/views", filters)
 assert code == 200 and result["items"] == filters["items"]
-# Create the original v1.4.26 price record before the same-instance switch.
+# Create the original v1.4.27 price record before the same-instance switch.
 ids = [r["id"] for r in snapshot["rows"]]
 code, usage = client.route("api/usage", scope)
 assert code == 200
@@ -89,6 +89,7 @@ print("PASS remote verification, install and explicit same-instance switch", dig
 scope = {"clientKeyId": state["poolSourceId"]}
 code, snapshot = client.route("api/snapshot", scope)
 assert code == 200 and len(snapshot["rows"]) == 3
+assert all(not v["work"] for r in snapshot["rows"] for v in (r["activity"] or {}).values())
 print("profiles, plans, groups, bindings", sum(bool(r["profile"]) for r in snapshot["rows"]),
       sum(bool((r["profile"] or {}).get("plan")) for r in snapshot["rows"]),
       sum(bool(r["groups"]) for r in snapshot["rows"]), len(snapshot["bindings"] or []), flush=True)
@@ -125,6 +126,8 @@ for _ in range(2):
     assert code == 200
     row = next(r for r in latest["rows"] if r["id"] == account)
     assert row["quota"]["observed"] == receipt["observed"]
+    assert row["checkedAt"] == latest["end"]
+    assert row["activity"]["week"] == {"work": {}, "unknown": False}
 assert ledger() == (before[0], before[1]+2)
 print("PASS two explicit refreshes advanced the shared snapshot with exactly two quota reads")
 

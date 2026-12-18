@@ -37,7 +37,7 @@ function account(id: string, paired: boolean, short: number, week = 100, resetHo
 }
 test('单号独立检查短窗，未配对账号也不能在短窗重置前供给', () => {
   const q = forecast([account('a', true, 5), account('b', false, 0)], now, 5, 'custom', 0.24)
-  expect(q.dualCount).toBe(1)
+  expect(q.dualCount).toBe(2)
   expect(q.unmatched).toEqual(['b'])
   expect(q.gaps[0]).toMatchObject({
     short: ['a', 'b'],
@@ -116,4 +116,16 @@ test('直接观测的有效余量不受价格变动或缺价影响', async () =>
     expect(limit?.effective).toBeCloseTo(0.3)
     if (!value) expect(limit?.available).toBeNull()
   }
+})
+
+test('单 Key 一段明确消耗可用于有限样本推演，微小波动仍不外推', () => {
+  const a = account('G', true, 60, 25)
+  a.week.history!.increases = [[now - hour, 10, hour, 'plus', 1, 1]]
+  a.short.history!.increases = [[now - hour, 20, hour, 'plus', 1, 1]]
+  const q = forecast([a], now, 24, 'custom', 2.4)
+  expect(q.dualCount).toBe(1)
+  expect(q.unmatched).toEqual(['G'])
+  expect(q.gaps[0].start).toBe(now + 2.5 * hour)
+  a.week.history!.increases[0][1] = 1
+  expect(forecast([a], now, 24, 'custom', 2.4).included).toBe(0)
 })

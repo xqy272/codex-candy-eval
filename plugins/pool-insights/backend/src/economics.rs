@@ -348,20 +348,7 @@ impl Scan {
                     at,
                     model,
                     quote,
-                    tier: match d
-                        .service_tier
-                        .as_deref()
-                        .unwrap_or_default()
-                        .trim()
-                        .to_ascii_lowercase()
-                        .as_str()
-                    {
-                        "" | "standard" | "default" => "Standard",
-                        "priority" | "fast" => "Fast",
-                        "flex" => "Flex",
-                        "ultrafast" => "Ultrafast",
-                        _ => "",
-                    },
+                    tier: service_tier(&d),
                     workload: workload(&d),
                     tokens: [
                         d.tokens.input_tokens.unwrap_or_default().0,
@@ -375,7 +362,24 @@ impl Scan {
     }
 }
 
-fn workload(d: &UsageRecordData) -> Option<u128> {
+pub fn service_tier(d: &UsageRecordData) -> &'static str {
+    match d
+        .service_tier
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "" | "standard" | "default" => "Standard",
+        "priority" | "fast" => "Fast",
+        "flex" => "Flex",
+        "ultrafast" => "Ultrafast",
+        _ => "",
+    }
+}
+
+pub fn workload(d: &UsageRecordData) -> Option<u128> {
     let t = &d.tokens;
     if t.image_input_tokens.is_some_and(|n| n.0 > 0)
         || t.image_output_tokens.is_some_and(|n| n.0 > 0)
@@ -393,6 +397,8 @@ struct CapacitySample {
     value: f64,
     work_points: f64,
     work: u128,
+    checks: usize,
+    absolute_error: f64,
 }
 impl CapacitySample {
     fn add(&mut self, span: &Span, matched: &[Completion]) {
@@ -405,6 +411,12 @@ impl CapacitySample {
             self.value += value;
         }
         if let Some(work) = matched.iter().map(|r| r.workload).sum::<Option<u128>>() {
+            // Score each completed block against earlier observations only.
+            if self.work_points >= 5. && self.work > 0 && work > 0 {
+                let predicted = work as f64 * self.work_points / self.work as f64;
+                self.absolute_error += (predicted - span.delta).abs();
+                self.checks += 1;
+            }
             self.work_points += span.delta;
             self.work += work;
         }
@@ -465,7 +477,7 @@ fn window_stats(
         },
     );
     json!({"reset":reset,"used":used,"missing":missing,"points":total.points,"value":total.value,
-    "workPoints":total.work_points,"work":total.work,"models":models})
+    "checks":total.checks,"absoluteError":total.absolute_error,"workPoints":total.work_points,"work":total.work,"models":models})
 }
 
 pub enum Basis {
@@ -750,6 +762,16 @@ mod tests {
             }),
         }
     }
+    #[test]
+    fn calibration_compares_prior_rate_before_learning_from_the_next_block() {
+        let mut sample = CapacitySample::default();
+        sample.add(&span(10, 20, 6.), &[fact(20, "a")]);
+        sample.add(&span(20, 30, 4.), &[fact(30, "a")]);
+        assert_eq!((sample.checks, sample.absolute_error), (1, 2.));
+        sample.add(&span(30, 40, 5.), &[fact(40, "a")]);
+        assert_eq!((sample.checks, sample.absolute_error), (2, 2.));
+    }
+
     #[test]
     fn matched_interval_includes_right_boundary_and_retains_zero_deltas() {
         let mut out = Series::new();

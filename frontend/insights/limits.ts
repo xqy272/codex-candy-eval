@@ -1,13 +1,15 @@
-import { computed, shallowRef, watch, type ComputedRef } from 'vue'
+import { computed, shallowRef, watch, type ShallowRef, type ComputedRef } from 'vue'
 import { ScopeError } from './data'
 import { readReport, recomputation } from './reports'
-import { num, shortPerWeek, type Account, type Period } from './metrics'
+import { num, pairedRates, type Account, type Deduct, type Period } from './metrics'
 
 type Rate = { points: number; value: number; work?: number; workPoints?: number }
 type Sample = Rate & {
   reset: number | null
   used: number
   missing: number
+  checks?: number
+  absoluteError?: number
   models?: Record<string, Rate>
 }
 function workRate(s?: Rate | null) {
@@ -30,6 +32,48 @@ export type Balances = {
   partial: boolean
   unmatched: number
 }
+// Calibrate only from completed observation blocks. Scenario prices never change
+// what was consumed between the last reading and this snapshot.
+export function consumption(data?: Balances): Deduct | undefined {
+  if (!data || data.partial) return
+  const pools = new Map<string, Rate[]>()
+  const rates = new Map<string, number | null>()
+  for (const [id, pair] of Object.entries(data.balances)) {
+    for (const k of ['short', 'week'] as const) {
+      const sample = pair[k]
+      if (!sample) continue
+      for (const [name, rate] of [['', sample] as const, ...Object.entries(sample.models ?? {})]) {
+        const key = JSON.stringify([data.plans[id], k, name])
+        if (!pools.has(key)) pools.set(key, [])
+        pools.get(key)!.push(rate)
+      }
+    }
+  }
+  for (const [key, samples] of pools) rates.set(key, workRate(combine(samples)))
+  return (id, plan, k, work) => {
+    if (data.plans[id] !== plan) return null
+    const sample = data.balances[id]?.[k]
+    const pool = (model: string) => rates.get(JSON.stringify([plan, k, model]))
+    const sources = new Set<string>()
+    let points = 0
+    for (const [model, tokens] of Object.entries(work)) {
+      const options = [
+        [workRate(sample?.models?.[model]), '本账号同模型'],
+        [pool(model), '同套餐同模型'],
+        [workRate(sample), '本账号近期组合'],
+        [pool(''), '同套餐近期组合'],
+      ] as const
+      const found = options.find(([v]) => v && v > 0)
+      if (!found || !Number.isFinite(tokens) || tokens <= 0) return null
+      points += tokens / found[0]!
+      sources.add(found[1])
+    }
+    const error =
+      sample?.checks && sample.absoluteError != null ? sample.absoluteError / sample.checks : null
+    return { points, source: [...sources].join('、'), error }
+  }
+}
+
 export type Blend = { first: string; second: string; weight: number }
 export function limits(
   accounts: Account[],
@@ -62,6 +106,7 @@ export function limits(
       },
     ]),
   )
+  const rate = end ? pairedRates(accounts, end) : undefined
   for (const a of accounts) {
     const id = a.row.id
     if (!a.classified || data.plans[id] !== a.plan) continue
@@ -105,6 +150,7 @@ export function limits(
             : null
       return {
         full,
+        actualWork,
         factor,
         used,
         missing: !!sample?.missing || !!data!.unmatched,
@@ -137,7 +183,9 @@ export function limits(
             : Math.min(w, h)
     // A measured percentage ratio is independent of pricing. Retain the
     // legacy monetary conversion only where paired evidence is insufficient.
-    const measured = end && a.short.applies !== false ? shortPerWeek(a, end) : null
+    const workloadRatio =
+      week.actualWork && short.actualWork ? week.actualWork / short.actualWork : null
+    const measured = a.short.applies !== false ? (rate?.(a) ?? workloadRatio) : null
     const ratio =
       measured && (!model || (week.factor && short.factor))
         ? measured * (model ? short.factor! / week.factor! : 1)
@@ -171,6 +219,7 @@ export function limits(
       available,
       effective,
       paired: !!ratio,
+      workloadRatio,
       reason,
       weekly: w,
       scenario: model ? { model, weekFactor: week.factor, shortFactor: short.factor } : undefined,
@@ -184,6 +233,7 @@ export type Limit = Record<Period, Estimate> & {
   scenario?: { model: string; weekFactor: number | null; shortFactor: number | null }
   effective: number | null
   paired?: boolean
+  workloadRatio?: number | null
   reason: string
   weekly: number | null
 }
@@ -195,8 +245,8 @@ export function useLimits(
   scope: ComputedRef<string>,
   model: ComputedRef<string>,
   blend: ComputedRef<Blend | undefined>,
+  report: ShallowRef<Balances | undefined>,
 ) {
-  const report = shallowRef<Balances>()
   const issue = shallowRef('')
   let signature = ''
   const ids = computed(() => JSON.stringify(rows.value.map((a) => a.row.id).sort()))
@@ -208,7 +258,7 @@ export function useLimits(
         stale = true
       })
       const next = JSON.stringify([list, scope.value])
-      if (signature !== next || !end) report.value = undefined
+      if (signature !== next) report.value = undefined
       signature = next
       issue.value = ''
       if (!end || !rows.value.length) return
@@ -246,7 +296,13 @@ export function useLimits(
   )
   return {
     estimates: computed(() =>
-      limits(rows.value, report.value, model.value, blend.value, snapshot.value),
+      limits(
+        rows.value,
+        snapshot.value ? report.value : undefined,
+        model.value,
+        blend.value,
+        snapshot.value,
+      ),
     ),
     issue,
     models,
@@ -255,6 +311,7 @@ export function useLimits(
 
 export function effectiveTotals(rows: Account[], estimates: Limits) {
   const enabled = rows.filter((a) => a.row.enabled)
+  const measured = enabled.filter((a) => !a.short.reference && !a.week.reference)
   const values = enabled.map((a) => estimates.get(a.row.id))
   const sum = (k: 'available' | 'effective' | 'weekly') => {
     const numbers = values.flatMap((v) => (v?.[k] == null ? [] : [v[k]]))
@@ -264,6 +321,7 @@ export function effectiveTotals(rows: Account[], estimates: Limits) {
     }
   }
   return {
+    measuredUSD: measured.reduce((s, a) => s + (estimates.get(a.row.id)?.available ?? 0), 0),
     usd: sum('available'),
     shares: sum('effective'),
     fallback: values.filter((v) => v?.effective != null && v.effective > 0 && !v.paired).length,

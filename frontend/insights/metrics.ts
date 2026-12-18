@@ -51,7 +51,7 @@ export type Row = {
   short?: History
   week?: History
   retained?: boolean
-  idle?: boolean | null
+  activity?: Partial<Record<Period, { unknown: boolean; work: Record<string, number> }>> | null
   checkedAt?: number
 }
 
@@ -62,7 +62,14 @@ export function ageText(ms: number) {
   return Math.floor(ms / (24 * hour)) + ' 天前'
 }
 
-function read(row: Row, k: Period, now: number, plan: string, current: boolean) {
+export type Deduct = (
+  id: string,
+  plan: string,
+  k: Period,
+  work: Record<string, number>,
+) => { points: number; source: string; error: number | null } | null
+
+function read(row: Row, k: Period, now: number, plan: string, current: boolean, deduct?: Deduct) {
   const seconds = k === 'week' ? 604800 : 18000
   const key = 'codex:' + seconds + 's'
   const q = row.quota,
@@ -99,49 +106,81 @@ function read(row: Row, k: Period, now: number, plan: string, current: boolean) 
     if (used == null || !Number.isFinite(used) || used < 0 || used > 100) return '读数未知'
     return reset ? '' : '重置未知'
   }
-  const reason = quality()
-  const previous =
-    reason === '观测过期' && reset && reset > now && used != null && used >= 0 && used <= 100
-      ? 100 - used
-      : null
-  const reference =
-    k === 'short' &&
-    previous !== null &&
-    previous > 0 &&
-    !w?.limit_reached &&
-    !q?.limited &&
-    row.idle === true &&
-    !!row.checkedAt &&
-    !!at &&
-    at <= row.checkedAt &&
-    row.checkedAt <= now &&
-    now - row.checkedAt <= 4 * 60000 &&
-    now - at <= 2 * hour
+  let reason = quality()
   const age = at && at <= now ? ageText(now - at) : ''
-  const left = !reason && used != null ? 100 - used : null
+  const valid = used != null && Number.isFinite(used) && used >= 0 && used <= 100
+  const previous = valid && (reason === '观测过期' || reason === '重置待确认') ? 100 - used : null
+  const checked = row.checkedAt
+  const activity = row.activity?.[k]
+  const verified = !!(
+    activity &&
+    !activity.unknown &&
+    checked &&
+    at &&
+    at <= checked &&
+    checked <= now
+  )
+  const rolled = !!(verified && reset && at && reset > at && reset <= checked! && valid)
+  const duration = seconds * 1000
+  const next = rolled ? reset! + (1 + Math.floor((checked! - reset!) / duration)) * duration : reset
   const limited = !!(
     w &&
-    fresh &&
+    at &&
+    at <= now &&
+    !row.retained &&
     matches.length === 1 &&
     w.window_seconds === seconds &&
-    (!reset || reset > now) &&
+    (reset ? reset > now : fresh) &&
     (w.limit_reached || used === 100)
   )
+  let left = !reason && valid ? 100 - used : null
+  let basis = ''
+  let deduction: ReturnType<Deduct> = null
+  if (limited) {
+    left = 0
+    reason = ''
+  } else if (
+    verified &&
+    next &&
+    next > now &&
+    valid &&
+    (!reason || reason === '观测过期' || (rolled && reason === '重置待确认'))
+  ) {
+    const work = activity!.work
+    const active = Object.keys(work).length > 0
+    if (active) deduction = deduct?.(row.id, plan, k, work) ?? null
+    if (!active || deduction) {
+      const base = rolled ? 100 : 100 - used
+      left = Math.max(0, base - (deduction?.points ?? 0))
+      basis = rolled ? '预计重置' : active ? '用量推算' : reason ? '闲置推算' : ''
+      reason = ''
+    } else {
+      left = null
+      reason = '消耗样本不足'
+    }
+  } else if (activity?.unknown && !reason) {
+    left = null
+    reason = '消耗待确认'
+  }
+  const reference = !!basis
   return {
     left,
-    previous,
+    previous: left !== null ? null : previous,
+    observedLeft: valid ? 100 - used : null,
+    basis,
+    deduction,
     applies,
     limited,
-    reset,
+    reset: reference ? next : reset,
     raw: matches,
     key,
-    reason: reference ? '闲置参考' : reason,
+    reason,
     reference,
     age,
     history: row[k],
   }
 }
-export function inspect(row: Row, now: number) {
+export function inspect(row: Row, now: number, deduct?: Deduct) {
   const evidence = windows
     .flatMap((k) => row[k]?.latest ?? [])
     .sort((a, b) => b.observed_at_ms - a.observed_at_ms)
@@ -188,17 +227,18 @@ export function inspect(row: Row, now: number) {
     Math.abs(at - row.quota.observed) <= hour / 2 &&
     !row.retained &&
     windows.every((k) => row[k] && !row[k]?.readIncomplete)
-  const week = read(row, 'week', now, plan, current),
-    short = read(row, 'short', now, plan, current)
+  const week = read(row, 'week', now, plan, current, classified ? deduct : undefined),
+    short = read(row, 'short', now, plan, current, classified ? deduct : undefined)
   const required = [week, short].filter((w) => w.applies !== false)
   const blockers = required.filter((w) => w.limited)
   const anonymous =
     row.quota?.limited &&
     !blockers.length &&
-    !required.some((w) => w.reason === '重置待确认') &&
+    !required.some(
+      (w) => w.basis === '预计重置' && (w.raw[0]?.limit_reached || w.observedLeft === 0),
+    ) &&
     !!row.quota.observed &&
-    row.quota.observed <= now &&
-    now - row.quota.observed <= hour / 2
+    row.quota.observed <= now
   const state = !row.enabled
     ? '停用'
     : row.retained
@@ -207,14 +247,16 @@ export function inspect(row: Row, now: number) {
         ? '受限'
         : required.every((w) => w.left != null && w.left > 0)
           ? '有余量'
-          : short.reference && week.left !== null && week.left > 0
-            ? '可参考'
+          : required.some((w) => w.reference && w.left === 0)
+            ? '预计耗尽'
             : '待确认'
+  const exhausted = required.filter((w) => w.limited || w.left === 0)
   const recovery =
-    state === '受限' &&
-    blockers.length &&
-    required.every((w) => w.reset && w.reset > now && !w.reason && (w.limited || w.left! > 0))
-      ? Math.max(...blockers.map((w) => w.reset!))
+    (state === '受限' || state === '预计耗尽') &&
+    !anonymous &&
+    exhausted.length &&
+    required.every((w) => w.reset && w.reset > now && !w.reason && w.left !== null)
+      ? Math.max(...exhausted.map((w) => w.reset!))
       : null
   return {
     row,
@@ -235,11 +277,12 @@ export function inspect(row: Row, now: number) {
 export type Account = ReturnType<typeof inspect>
 export function summarize(rows: Account[], k: Period, end: number) {
   const enabled = rows.filter((a) => a.row.enabled)
-  const known = enabled.filter((a) => a[k].left != null)
+  const usable = enabled.filter((a) => a[k].left != null)
+  const known = usable.filter((a) => !a[k].reference)
   const references = enabled.filter((a) => a[k].reference)
-  const referenceShares = references.reduce((s, a) => s + a[k].previous! / 100, 0)
+  const referenceShares = references.reduce((s, a) => s + a[k].left! / 100, 0)
   const shares = known.reduce((s, a) => s + a[k].left! / 100, 0)
-  const frozen = known.reduce((s, a) => s + (a.state === '受限' ? a[k].left! / 100 : 0), 0)
+  const frozen = usable.reduce((s, a) => s + (a.state === '受限' ? a[k].left! / 100 : 0), 0)
   const bins = Array.from({ length: 24 }, () => ({ points: 0, ids: new Set<string>() }))
   let sparse = 0
   let samples = 0,
@@ -288,9 +331,15 @@ export function summarize(rows: Account[], k: Period, end: number) {
     sparse,
     covered,
     exclusions,
-    average: known.length ? (shares * 100) / known.length : null,
+    average: usable.length ? ((shares + referenceShares) * 100) / usable.length : null,
     shares,
     references: references.length,
+    breakdown: ['闲置推算', '用量推算', '预计重置']
+      .flatMap((basis) => {
+        const n = references.filter((a) => a[k].basis === basis).length
+        return n ? [basis + ' ' + n + ' 个'] : []
+      })
+      .join(' · '),
     referenceShares,
     estimatedShares: shares + referenceShares,
     frozen,
@@ -322,7 +371,7 @@ export function observedRate(a: Account) {
 
 // Estimate the conversion between quota percentages directly from simultaneous
 // activity. API list prices may change without a change in either allowance.
-export function shortPerWeek(a: Account, end: number) {
+export function shortPerWeek(a: Account, end: number, allowSparse = false) {
   const h = a.short.history
   if (
     !h ||
@@ -353,7 +402,8 @@ export function shortPerWeek(a: Account, end: number) {
     paired += matches
     short += delta
   }
-  return paired >= 3 && short > 0 && week > 0 ? short / week : null
+  const enough = paired >= 3 || (allowSparse && paired > 0 && short >= 5 && week >= 5)
+  return enough && short > 0 && week > 0 ? short / week : null
 }
 
 type Gap = {
@@ -365,6 +415,30 @@ type Gap = {
   week: string[]
   restored: string[]
 }
+// A missing short-window conversion must not turn into unlimited supply.
+export function pairedRates(rows: Account[], end: number) {
+  const byPlan = new Map<string, number[]>()
+  const sparse = new Map<string, number[]>()
+  const own = new Map<string, number>()
+  for (const a of rows) {
+    if (!a.classified || !a.row.enabled || a.short.applies !== true) continue
+    const ratio = shortPerWeek(a, end)
+    const value = ratio ?? shortPerWeek(a, end, true)
+    if (!value) continue
+    const groups = ratio ? byPlan : sparse
+    if (ratio) own.set(a.row.id, ratio)
+    if (!groups.has(a.plan)) groups.set(a.plan, [])
+    groups.get(a.plan)!.push(value)
+  }
+  for (const groups of [byPlan, sparse]) {
+    for (const list of groups.values()) list.sort((a, b) => a - b)
+  }
+  return (a: Account) => {
+    const list = byPlan.get(a.plan) ?? sparse.get(a.plan)
+    return own.get(a.row.id) ?? (list ? list[Math.floor(list.length / 2)] : null)
+  }
+}
+
 type Point = {
   time: number
   left: number
@@ -373,6 +447,7 @@ type Point = {
   ids: string[]
   resets: string[]
   shortResets: string[]
+  inferredWeek: string[]
   inferred: string[]
   before: number
   beforeShort: number
@@ -395,12 +470,21 @@ export function forecast(
   const excluded = new Map<string, string[]>()
   const unmatched: string[] = []
   const cohort: Account[] = []
+  const reserves: string[] = []
   const pool = []
+  const rate = pairedRates(enabled, end)
   for (const a of enabled) {
     const id = a.row.id
     const relevant = a.short.applies !== false
-    const ratio = relevant ? shortPerWeek(a, end) : null
-    const selected = estimates?.get(id)?.scenario
+    const limit = estimates?.get(id)
+    const paired = relevant ? rate(a) : null
+    const ratio =
+      paired ??
+      (relevant ? limit?.workloadRatio : null) ??
+      (relevant && !scenario && limit?.short.full && limit.week.full
+        ? limit.week.full / limit.short.full
+        : null)
+    const selected = limit?.scenario
     const model = selected?.model === scenario ? selected : undefined
     const weekFactor = scenario ? model?.weekFactor : 1
     const shortFactor = scenario ? model?.shortFactor : 1
@@ -410,15 +494,32 @@ export function forecast(
         ? '受限窗口未知'
         : a.week.left === null
           ? a.week.reason || '周余量未知'
-          : a.short.limited && !a.short.reset
-            ? '5H 重置未知'
-            : ''
+          : !a.week.reset
+            ? '周重置未知'
+            : relevant && a.short.left === null
+              ? '5H 余量未知'
+              : relevant && !a.short.reset
+                ? '5H 重置未知'
+                : ''
+    let reserve = false
     if (!reason && mode !== 'custom') {
       reason = recent
         ? observedRate(a) === null
           ? '同套餐观测不足 1 小时'
           : ''
         : (eligible.exclusions.get(id) ?? '')
+      // A confirmed idle window can supply demand even without enough
+      // increments to estimate its own consumption rate.
+      if (
+        reason &&
+        a.short.reference &&
+        !a.short.deduction &&
+        !a.week.deduction &&
+        (reason === '不足 3 段' || reason === '同套餐观测不足 1 小时' || reason === '无历史')
+      ) {
+        reserve = true
+        reason = ''
+      }
     }
     if (
       !reason &&
@@ -429,25 +530,27 @@ export function forecast(
         (relevant && (!shortFactor || !Number.isFinite(shortFactor) || shortFactor < 0 || !ratio)))
     )
       reason = '模型或配对样本不足'
+    if (!reason && relevant && !ratio) reason = '5H 换算样本不足'
     if (reason) {
       const list = excluded.get(reason) ?? []
       list.push(id)
       excluded.set(reason, list)
       continue
     }
-    if (relevant && !ratio) unmatched.push(id)
-    cohort.push(a)
+    if (relevant && !shortPerWeek(a, end)) unmatched.push(id)
+    if (reserve) reserves.push(id)
+    else cohort.push(a)
     pool.push({
       id,
       week: a.week.limited ? 0 : a.week.left! / 100,
       short: a.short.limited ? 0 : (a.short.left ?? 0) / 100,
       weekFactor: weekFactor!,
       shortFactor: (ratio ?? 0) * (shortFactor ?? 0),
-      // Retain a known short-window block even without a conversion rate.
       blocked: a.short.limited,
       wr: a.week.reset!,
       sr: ratio || a.short.limited ? a.short.reset! : Infinity,
-      initial: a.short.reset,
+      initial: a.short.basis === '预计重置' ? null : a.short.reset,
+      simulatedWeek: a.week.basis === '预计重置',
     })
   }
   // Allocate work to the account that loses its current week first.
@@ -478,7 +581,8 @@ export function forecast(
     dual,
     dualCount,
     unmatched,
-    included: cohort.length,
+    reserves,
+    included: pool.length,
     total: enabled.length,
     excluded,
     sparse: w.sparse,
@@ -528,6 +632,7 @@ export function forecast(
       ids: [],
       resets: [],
       shortResets: [],
+      inferredWeek: [],
       inferred: [],
       gap: 0,
       gapAt: null,
@@ -555,7 +660,10 @@ export function forecast(
       if (blockedWeek) week.push(a.id)
       if (blockedShort) short.push(a.id)
       if (a.wr <= t) {
-        p.resets.push(a.id)
+        if (a.simulatedWeek) {
+          p.inferredWeek.push(a.id)
+          report.inferred++
+        } else p.resets.push(a.id)
         a.week = 1
         a.wr = Infinity
       }
@@ -600,7 +708,9 @@ export function forecast(
     if (outage && restored.length) {
       outage.recovered = t
       outage.restored = restored
-      outage.estimatedReset = restored.every((id) => p.inferred.includes(id))
+      outage.estimatedReset = restored.some(
+        (id) => p.inferred.includes(id) || p.inferredWeek.includes(id),
+      )
       outage = null
     }
     p.gap = gap
