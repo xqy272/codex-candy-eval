@@ -2,7 +2,8 @@
 import { computed, shallowRef, ref, watch } from 'vue'
 import { ZButton, ZCard, ZTag } from '@codex-proxy/ui'
 import { Activity, Wallet, ChartNoAxesCombined, Gauge, ArrowUpRight } from '@lucide/vue'
-import { amount, economics, factor, pct, type Report } from './economics'
+import InfoDialog from './InfoDialog.vue'
+import { reasonLabels, amount, economics, factor, pct, type Report } from './economics'
 import { ScopeError } from './data'
 import { num, time, type Account } from './metrics'
 import { costs, recomputation, purchaseRevision } from './reports'
@@ -14,7 +15,7 @@ const props = defineProps<{
   loading: boolean
   error: string
   partial: boolean
-  days?: 1 | 7
+  days?: 1 | 7 | '5h'
 }>()
 const emit = defineEmits<{ open: [target: '趋势' | '成本与收支' | '共享影响' | '设置'] }>()
 const result = shallowRef<Report>()
@@ -64,7 +65,10 @@ const totals = computed(() =>
 )
 const traffic = computed(() => result.value?.traffic)
 const bars = computed(() => {
-  const counts = Array.from({ length: 24 }, (_, i) => result.value?.hourly?.[i]?.requests ?? 0)
+  const counts = Array.from(
+    { length: days.value === '5h' ? 5 : days.value === 7 ? 7 : 24 },
+    (_, i) => result.value?.hourly?.[i]?.requests ?? 0,
+  )
   const peak = Math.max(1, ...counts)
   return counts.map((n) => n / peak)
 })
@@ -74,7 +78,6 @@ const incomplete = computed(
 </script>
 <template>
   <div v-if="updating && !result && !issue" aria-label="正在读取使用与成本" class="pulse stack">
-    <h3>使用与成本</h3>
     <div class="pulse-grid">
       <ZCard v-for="n in 4" :key="n" padding="compact"
         ><div class="tile"><span>正在读取…</span><strong>—</strong><span>　</span></div></ZCard
@@ -85,29 +88,30 @@ const incomplete = computed(
     <span class="warn">{{ issue }}</span>
   </div>
   <section v-if="result && totals?.accounts.length" class="stack pulse" aria-label="使用与成本">
-    <div class="line">
-      <div class="controls">
-        <h3>使用与成本</h3>
-        <small class="pulse-sync" aria-live="polite" :class="{ warn: issue }">
-          {{ issue || (loading || updating ? '同步中' : '截至') }} {{ time(result.end) }}
-        </small>
-        <ZTag>近 {{ days === 7 ? '7 天' : '24 小时' }}</ZTag
-        ><span>{{ totals.accounts.length }} 个订阅账号</span>
-        <ZTag v-if="totals.pricedOnly" type="warning"
-          >按已计价 {{ num(totals.all.priced) }} / {{ num(totals.all.count) }} 条估算</ZTag
-        >
-        <ZTag v-if="incomplete" type="warning">部分数据</ZTag
-        ><ZTag v-if="result.estimatedBefore || totals.all.fallback" type="warning">含估算</ZTag>
-      </div>
-      <ZButton variant="link" @click="emit('open', '趋势')"
-        >查看趋势<ArrowUpRight :size="15"
-      /></ZButton>
+    <div
+      class="line"
+      v-if="
+        issue ||
+        loading ||
+        updating ||
+        result.end !== end ||
+        incomplete ||
+        totals.accounts.length !== accounts.length
+      "
+    >
+      <small class="pulse-sync" aria-live="polite" :class="{ warn: issue }">
+        {{ issue || (loading || updating ? '同步中' : '截至') }} {{ time(result.end) }} ·
+        {{ totals.accounts.length }} 个订阅账号
+      </small>
+      <ZTag v-if="incomplete" type="warning">部分数据</ZTag>
     </div>
     <div class="pulse-grid">
       <ZCard padding="compact"
         ><div class="tile">
           <div class="line">
-            <span><Activity :size="17" />请求量</span
+            <span
+              ><Activity :size="17" />请求量 · 近
+              {{ days === '5h' ? '5 小时' : days === 7 ? '7 天' : '24 小时' }}</span
             ><svg
               v-if="traffic?.requests"
               viewBox="0 0 96 22"
@@ -118,9 +122,9 @@ const incomplete = computed(
               <rect
                 v-for="(h, i) in bars"
                 :key="i"
-                :x="i * 4"
+                :x="(i * 96) / bars.length"
                 :y="22 - h * 22"
-                width="3"
+                :width="96 / bars.length - 1"
                 :height="h * 22"
                 rx="1"
                 fill="currentColor"
@@ -128,12 +132,15 @@ const incomplete = computed(
             </svg>
           </div>
           <strong>{{ traffic ? num(traffic.requests) : '—' }}</strong>
-          <span
-            >成功率
-            {{ pct(traffic?.requests ? (100 * traffic.success) / traffic.requests : null) }}</span
-          >
-        </div></ZCard
-      >
+          <div class="line">
+            <span
+              >成功率
+              {{ pct(traffic?.requests ? (100 * traffic.success) / traffic.requests : null) }}</span
+            ><ZButton variant="link" @click="emit('open', '趋势')"
+              >查看趋势<ArrowUpRight :size="14"
+            /></ZButton>
+          </div></div
+      ></ZCard>
       <ZCard padding="compact"
         ><div class="tile">
           <span><Gauge :size="17" />输出速度</span>
@@ -146,7 +153,32 @@ const incomplete = computed(
       >
       <ZCard padding="compact"
         ><div class="tile">
-          <span><ChartNoAxesCombined :size="17" />API 等价值</span>
+          <div class="line">
+            <span><ChartNoAxesCombined :size="17" />API 等价值</span>
+            <InfoDialog
+              :title="
+                totals.pricedOnly
+                  ? '未计价 ' + num(totals.all.count - totals.all.priced) + ' 条'
+                  : result.estimatedBefore || totals.all.fallback
+                    ? '含估算'
+                    : '计价详情'
+              "
+            >
+              <p>
+                {{ time(result.start) }} — {{ time(result.end) }} ·
+                {{ totals.accounts.length }} 个订阅账号
+              </p>
+              <p>
+                已计价 {{ num(totals.all.priced) }} /
+                {{ num(totals.all.count) }} 条用量。请求量包含没有结算用量的请求，未计价用量不计入
+                API 等价值和共享占比。
+              </p>
+              <div class="line" v-for="(n, reason) in result.reasons" :key="reason">
+                <span>{{ reasonLabels[reason] || reason }}</span
+                ><b>{{ n }} 条</b>
+              </div>
+            </InfoDialog>
+          </div>
           <strong>{{ amount(totals.all.priced ? totals.all.reference : null) }}</strong>
           <ZButton variant="link" @click="emit('open', '共享影响')"
             >{{ totals.shared === null ? '查看共享影响' : '共享占比 ' + pct(totals.shared)

@@ -31,6 +31,8 @@ export type History = {
   gaps: number
   rollbacks: number
   latest?: { plan_type: string; observed_at_ms: number } | null
+  daily?: [number, string, number][]
+  recent?: [number, string, number][]
   increases: [number, number, number, string, number?, number?][]
   ends: [number, number, number | null, string, string][]
 }
@@ -154,13 +156,22 @@ function read(row: Row, k: Period, now: number, plan: string, current: boolean, 
       left = Math.max(0, base - (deduction?.points ?? 0))
       basis = rolled ? '预计重置' : active ? '用量推算' : reason ? '闲置推算' : ''
       reason = ''
+    } else if (!reason && at && now - at <= hour / 2) {
+      basis = '近期观测'
     } else {
       left = null
       reason = '消耗样本不足'
     }
   } else if (activity?.unknown && !reason) {
-    left = null
-    reason = '消耗待确认'
+    if (at && now - at <= hour / 2 && valid) {
+      if (Object.keys(activity.work).length)
+        deduction = deduct?.(row.id, plan, k, activity.work) ?? null
+      left = Math.max(0, 100 - used - (deduction?.points ?? 0))
+      basis = '近期观测'
+    } else {
+      left = null
+      reason = '消耗待确认'
+    }
   }
   const reference = !!basis
   return {
@@ -334,7 +345,7 @@ export function summarize(rows: Account[], k: Period, end: number) {
     average: usable.length ? ((shares + referenceShares) * 100) / usable.length : null,
     shares,
     references: references.length,
-    breakdown: ['闲置推算', '用量推算', '预计重置']
+    breakdown: ['闲置推算', '用量推算', '预计重置', '近期观测']
       .flatMap((basis) => {
         const n = references.filter((a) => a[k].basis === basis).length
         return n ? [basis + ' ' + n + ' 个'] : []

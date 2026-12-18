@@ -271,16 +271,22 @@ body .z-modal-panel {
 }
 .timeline {
   display: grid;
-  grid-template-columns: 4fr 6fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
   align-items: end;
-  padding: 8px 0 2px;
+  border-top: 1px solid var(--edge);
+  padding-top: 12px;
 }
-.timeline small {
-  min-height: 26px;
-  font-size: 13px;
+@media (min-width: 901px) {
+  .timeline > * + * {
+    border-left: 1px solid var(--edge);
+    padding-left: 16px;
+  }
 }
-.timeline .future small {
-  padding-left: 14px;
+@media (max-width: 900px) {
+  .timeline {
+    grid-template-columns: 1fr;
+  }
 }
 .timeline .plot,
 .timeline button.curve:hover {
@@ -368,15 +374,6 @@ body .z-modal-panel {
   color: var(--muted);
   margin-top: 7px;
 }
-.past .axis b {
-  transform: translateX(50%);
-  color: var(--accent);
-}
-.future .axis span {
-  width: 25%;
-  text-align: right;
-}
-
 @media (max-width: 690px) {
   main,
   .stack {
@@ -412,23 +409,6 @@ body .z-modal-panel {
     border: 0;
     border-top: 1px solid var(--edge);
     padding: 12px 0 0;
-  }
-  .timeline {
-    grid-template-columns: 1fr;
-    gap: 14px;
-  }
-  .timeline .future small {
-    padding-left: 0;
-  }
-  .timeline .plot,
-  .timeline button.curve:hover {
-    height: 100px;
-  }
-  .timeline .past .plot {
-    height: 70px;
-  }
-  .past .axis b {
-    transform: none;
   }
   .hourly {
     padding-right: 0 !important;
@@ -743,13 +723,6 @@ body .z-modal-panel {
   padding-top: 14px;
   color: var(--muted);
 }
-.brief .outlook strong {
-  font-size: 19px;
-}
-.brief .timeline .plot,
-.brief .timeline button.curve:hover {
-  height: 92px;
-}
 .daily-chart {
   width: 100%;
   height: 155px;
@@ -788,9 +761,6 @@ body .z-modal-panel {
   header [role='radiogroup'] {
     max-width: 100%;
     overflow-x: auto;
-  }
-  .brief .timeline .plot {
-    height: 65px;
   }
 }
 @media (max-width: 400px) {

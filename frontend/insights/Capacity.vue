@@ -49,18 +49,48 @@ const past = computed(() =>
     props.rows.filter((a) => a[k].previous !== null && !a[k].reference).map((a) => a[k]),
   ),
 )
-const projection = computed(() =>
+const project = (horizon: number) =>
   forecast(
     props.rows,
     props.end,
-    props.horizon,
+    horizon,
     props.mode,
     custom.value,
     props.usage?.partial ? undefined : props.usage?.activity,
     props.estimates,
     props.scenario,
-  ),
+  )
+const projection = computed(() => project(props.horizon))
+const shortProjection = computed(() => (props.horizon === 5 ? projection.value : project(5)))
+const states = computed(() =>
+  [...new Set(props.rows.map((a) => a.state))].map((state) => ({
+    state,
+    ids: props.rows.filter((a) => a.state === state).map((a) => a.row.id),
+  })),
 )
+const sharedBasis = computed(
+  () =>
+    props.plan &&
+    stats.value[0].references > 0 &&
+    props.rows.every(
+      (a) => a.week.basis === a.short.basis && (a.week.left === null) === (a.short.left === null),
+    ),
+)
+const bins = computed(() => {
+  if (props.horizon === 24) return stats.value[0].bins
+  const daily = props.horizon === 168
+  const out = Array.from({ length: daily ? 7 : 5 }, () => ({ points: 0, ids: new Set<string>() }))
+  for (const a of props.rows) {
+    if (!a.week.applies) continue
+    const h = a.week.history
+    for (const [slot, plan, delta] of (daily ? h?.daily : h?.recent) ?? []) {
+      if (plan !== a.plan || !out[slot]) continue
+      out[slot].points += delta
+      out[slot].ids.add(a.row.id)
+    }
+  }
+  return out
+})
 const risk = computed(() => projection.value.gaps[0])
 const last = computed(() => projection.value.points.at(-1))
 const partial = computed(() => projection.value.included < projection.value.total)
@@ -71,8 +101,12 @@ const coverage = computed(() => {
     ? Math.min(100, Math.max(0, 100 * (1 - last.value.gap / q.demand)))
     : null
 })
+const recent = computed(() =>
+  props.rows.filter((a) => windows.some((k) => a[k].basis === '近期观测')),
+)
 const limitedEvidence = computed(
   () =>
+    recent.value.length ||
     partial.value ||
     projection.value.reserves.length ||
     projection.value.unmatched.length ||
@@ -125,32 +159,12 @@ const next = computed(
 )
 </script>
 <template>
-  <ZCard class="capacity brief" :title="planName(plan)">
-    <template #actions>
-      <div class="controls">
-        <ZButton
-          v-if="plan"
-          variant="text"
-          size="small"
-          aria-haspopup="dialog"
-          @click="dialog = 'basis'"
-          ><Info :size="14" />预测依据</ZButton
-        >
-        <div class="controls" v-if="mode === 'custom' && plan">
-          周份额 / 天
-          <ZInputNumber
-            class="daily"
-            aria-label="周份额 / 天"
-            v-model="custom"
-            :min="0.01"
-            :step="0.1"
-          />
-        </div></div
-    ></template>
+  <ZCard class="capacity brief" padding="compact">
     <div class="stack supply">
       <p v-if="!plan">{{ reasons }}。仅对有效账号等权平均，不折算套餐份数。</p>
-      <section v-if="plan" class="outlook" aria-label="供需预测">
-        <div class="verdict">
+      <section class="outlook" aria-label="供需预测">
+        <h3>{{ planName(plan) }}</h3>
+        <div class="verdict" v-if="plan">
           <i
             :class="{ alert: risk || !last, unsure: !risk && limitedEvidence }"
             aria-hidden="true"
@@ -166,7 +180,18 @@ const next = computed(
             >{{ partial ? '覆盖不全' : '样本有限' }}</ZButton
           >
         </div>
-        <div class="demand" v-if="risk">
+        <div class="controls state-breakdown">
+          <ZButton
+            v-for="c in states"
+            :key="c.state"
+            variant="text"
+            size="small"
+            :type="c.state === '有余量' ? 'success' : c.state === '受限' ? 'danger' : 'warning'"
+            @click="emit('show', c.ids, c.state)"
+            >{{ c.state }} {{ c.ids.length }}</ZButton
+          >
+        </div>
+        <div class="demand" v-if="risk && plan">
           <span>{{ risk.recovered ? time(risk.recovered) + ' 预计恢复' : '本时段内未恢复' }}</span>
           <ZButton size="small" variant="link" aria-haspopup="dialog" @click="dialog = 'gaps'"
             >{{ projection.gaps.length }} 次缺口<ChevronRight :size="14"
@@ -186,6 +211,26 @@ const next = computed(
           >{{ time(next.recovery) }} 有账号可恢复<ChevronRight :size="14"
         /></ZButton>
         <span v-else-if="rows.some((a) => a.state === '受限')" class="warn">恢复时间未知</span>
+        <div class="controls">
+          <ZButton
+            v-if="plan"
+            variant="text"
+            size="small"
+            aria-haspopup="dialog"
+            @click="dialog = 'basis'"
+            ><Info :size="14" />预测依据</ZButton
+          >
+          <div class="controls" v-if="mode === 'custom' && plan">
+            周份额 / 天
+            <ZInputNumber
+              class="daily"
+              aria-label="周份额 / 天"
+              v-model="custom"
+              :min="0.01"
+              :step="0.1"
+            />
+          </div>
+        </div>
       </section>
       <div v-if="plan" class="limit-summary">
         <div>
@@ -266,7 +311,7 @@ const next = computed(
               :style="{ width: (100 * s.referenceShares) / (s.applicable || 1) + '%' }"
             />
           </span>
-          <div v-if="s.references" class="compact-caption">
+          <div v-if="s.references && !sharedBasis" class="compact-caption">
             <ZButton
               variant="link"
               @click="
@@ -283,7 +328,7 @@ const next = computed(
               · {{ rows.find((a) => a[s.k].reference)?.[s.k].age }}</span
             >
           </div>
-          <small v-else-if="!plan || s.known < s.applicable || s.unknown"
+          <small v-else-if="!sharedBasis && (!plan || s.known < s.applicable || s.unknown)"
             >实测 {{ s.known }} / {{ s.applicable
             }}<template v-if="s.unknown"> · 未知 {{ s.unknown }}</template></small
           >
@@ -298,15 +343,53 @@ const next = computed(
         </div>
       </div>
 
-      <template v-if="plan">
+      <div class="line balance-caption" v-if="sharedBasis || $slots.default">
+        <ZButton
+          v-if="sharedBasis"
+          variant="link"
+          size="small"
+          @click="
+            emit(
+              'show',
+              rows.filter((a) => a.week.reference).map((a) => a.row.id),
+              '两窗推算依据',
+            )
+          "
+          >实测 {{ stats[0].known }} 个 · {{ stats[0].breakdown }} · 斜纹为推算余量</ZButton
+        >
+        <small v-else-if="plan && stats.every((s) => s.known === rows.length)"
+          >双窗实测 {{ rows.length }} 个</small
+        >
+        <small v-if="recent.length" class="warn">{{ recent.length }} 个账号部分消耗未扣减</small>
+        <small v-else-if="plan && bins.some((b) => !b.ids.size)" class="missing-key"
+          >图中灰色斜纹为缺测时段</small
+        >
+        <slot />
+      </div>
+      <div v-if="plan" class="timeline">
         <Timeline
-          :stats="stats"
+          kind="past"
+          :bins="bins"
           :projection="projection"
           :end="end"
           :horizon="horizon"
           @show="(ids, t) => emit('show', ids, t)"
         />
-      </template>
+        <Timeline
+          kind="short"
+          :projection="shortProjection"
+          :end="end"
+          :horizon="5"
+          @show="(ids, t) => emit('show', ids, t)"
+        />
+        <Timeline
+          kind="week"
+          :projection="projection"
+          :end="end"
+          :horizon="horizon"
+          @show="(ids, t) => emit('show', ids, t)"
+        />
+      </div>
     </div>
   </ZCard>
   <ZDialog
@@ -393,9 +476,13 @@ const next = computed(
       </div>
 
       <b>额度与估值</b>
+      <p v-if="recent.length">
+        {{ recent.length }} 个账号采用最近 30 分钟内的观测，已扣除可换算的用量，实际余量可能更低。
+      </p>
       <div v-for="s in stats" :key="s.k" class="line">
         <span>{{ label[s.k] }} · 实测 {{ s.known }} / {{ s.applicable }}</span>
         <span v-if="s.known">实测余量 {{ num(s.shares) }} 份</span>
+        <span v-if="s.references">推算余量 {{ num(s.referenceShares) }} 份</span>
         <span v-if="s.frozen">受限账号余量 {{ num(s.frozen) }} 份</span>
         <span>24h 消耗 {{ s.samples ? num(s.total / 100) + ' 份' : '—' }}</span>
       </div>
@@ -459,7 +546,27 @@ const next = computed(
 </template>
 <style scoped>
 .supply {
-  gap: 16px;
+  gap: 12px;
+}
+.outlook h3 {
+  margin: 0;
+  font-size: 20px;
+}
+.outlook {
+  justify-content: flex-start;
+}
+.state-breakdown {
+  margin-left: auto;
+  gap: 2px;
+}
+.balance-caption {
+  justify-content: flex-start;
+  gap: 12px;
+  font-size: 12px;
+  margin-top: -6px;
+}
+.balance-caption :deep(.schedule-toggle) {
+  margin-left: auto;
 }
 .outlook,
 .verdict,
@@ -475,7 +582,7 @@ const next = computed(
   min-height: 32px;
 }
 .outlook .verdict strong {
-  font-size: 18px;
+  font-size: 15px;
   margin: 0;
   line-height: 1.4;
   letter-spacing: -0.015em;

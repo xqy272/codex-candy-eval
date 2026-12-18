@@ -1,5 +1,6 @@
 #[path = "../../../../shared/accounts.rs"]
 mod accounts;
+mod background;
 mod economics;
 mod history;
 mod journal;
@@ -30,6 +31,7 @@ fn registration() -> ManagementRegistration {
     ManagementRegistration {
         routes: [
             "snapshot",
+            "maintenance",
             "history",
             "usage",
             "refresh",
@@ -73,6 +75,8 @@ struct Query {
     ids: Option<Vec<String>>,
     anomalies: Option<usage::Page>,
     days: Option<u8>,
+    hours: Option<u8>,
+    prefer_cache: Option<bool>,
     window: Option<String>,
     model: Option<String>,
     estimate: Option<bool>,
@@ -103,6 +107,7 @@ async fn profile(client: &HostClient, id: &str) -> Option<Value> {
 async fn dispatch(
     call: &TypedCall<ManagementRequest>,
     lock: &Mutex<()>,
+    cache: &background::Cache,
 ) -> Result<Value, PluginFault> {
     let host = &call.host;
     let path = call.request.path.as_str();
@@ -121,6 +126,9 @@ async fn dispatch(
     {
         return Err(invalid());
     }
+    if path == "api/maintenance" {
+        return background::settings(host, &call.payload).await;
+    }
     if path == "api/journal" {
         return journal::handle(host, &call.payload).await;
     }
@@ -128,7 +136,11 @@ async fn dispatch(
         return views::handle(host, &call.payload).await;
     }
     if path == "api/rates" {
-        return pricing::handle(host, &call.payload).await;
+        let reply = pricing::handle(host, &call.payload).await;
+        if reply.is_ok() && !call.payload.eq(b"{}") {
+            cache.clear().await;
+        }
+        return reply;
     }
     if path == "api/lifespan" {
         return lifespan::handle(host, &call.payload).await;
@@ -137,9 +149,24 @@ async fn dispatch(
         let mut request: accounts::RefreshRequest =
             serde_json::from_slice(&call.payload).map_err(|_| invalid())?;
         request.verify = true;
-        return accounts::refresh(lock, host, request).await;
+        let reply = accounts::refresh(lock, host, request).await;
+        cache.clear().await;
+        return reply;
     }
-    let q: Query = serde_json::from_slice(&call.payload).map_err(|_| invalid())?;
+    read_query(host, cache, path, &call.payload).await
+}
+
+async fn read_query(
+    host: &HostClient,
+    cache: &background::Cache,
+    path: &str,
+    payload: &[u8],
+) -> Result<Value, PluginFault> {
+    let q: Query = serde_json::from_slice(payload).map_err(|_| invalid())?;
+    if q.hours.is_some() && path != "api/economics" {
+        return Err(invalid());
+    }
+
     let mut keys = client_keys(host).await?;
     keys.retain(|k| k.enabled);
     if q.client_key_id
@@ -162,6 +189,58 @@ async fn dispatch(
     let all = account_facts(host, Some("openai".into())).await?;
     let mut rows = scoped_accounts(host, all, q.client_key_id.clone()).await?;
     rows.sort_by(|a, b| a.account_id.cmp(&b.account_id));
+    // Revalidate the entire visible pool before looking up any cached response.
+    let eligible = all_keys
+        && !rows.is_empty()
+        && rows.len() <= 100
+        && q.after.is_none()
+        && match path {
+            "api/snapshot" => q.end.is_none(),
+            "api/history" => true,
+            "api/economics" => {
+                q.estimate == Some(true)
+                    && q.current != Some(true)
+                    && matches!(q.window.as_deref(), Some("summary" | "capacity"))
+            }
+            _ => false,
+        };
+    let ticket = if eligible {
+        let scope = json!([
+            keys,
+            rows.iter()
+                .map(|r| (&r.account_id, r.enabled, account_label(r), &r.group_ids))
+                .collect::<Vec<_>>()
+        ]);
+        let mut body: Value = serde_json::from_slice(payload).map_err(|_| invalid())?;
+        let fields = body.as_object_mut().ok_or_else(invalid)?;
+        fields.remove("end");
+        fields.remove("preferCache");
+        let ticket = cache.ticket(scope, path, body, end).await;
+        if q.prefer_cache == Some(true)
+            && let Some(hit) = cache.get(&ticket).await
+        {
+            return Ok(hit);
+        }
+        Some(ticket)
+    } else {
+        None
+    };
+    let value = query(host, path, q, keys, rows, end).await?;
+    if let Some(ticket) = ticket {
+        cache.store(ticket, &value).await;
+    }
+    Ok(value)
+}
+
+async fn query(
+    host: &HostClient,
+    path: &str,
+    q: Query,
+    keys: Vec<host::ClientKey>,
+    mut rows: Vec<gateway_plugin_sdk::call::data::AccountFacts>,
+    end: i64,
+) -> Result<Value, PluginFault> {
+    let all_keys = q.client_key_id.is_none();
     let mut bindings = None;
     let mut next = None;
     match path {
@@ -201,7 +280,7 @@ async fn dispatch(
                 ids,
                 q.client_key_id,
                 end,
-                q.days.unwrap_or(1),
+                (q.days.unwrap_or(1), q.hours),
                 q.window.as_deref().unwrap_or("summary"),
                 if q.current == Some(true) {
                     economics::Basis::Current
@@ -320,12 +399,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let instance = h.instance_id.clone();
     let lock = Arc::new(Mutex::new(()));
+    let cache = Arc::new(background::Cache::default());
+    let worker = cache.clone();
+    let maintenance_lock = lock.clone();
     let plugin = PluginBuilder::from_json(MANIFEST)?
+        .on(
+            gateway_plugin_sdk::client::methods::RECONCILE,
+            move |call| {
+                let cache = worker.clone();
+                let lock = maintenance_lock.clone();
+                async move {
+                    cache.tick(&call.host, &lock).await;
+                    Ok(TypedReply::new(gateway_plugin_sdk::client::Empty {}))
+                }
+            },
+        )?
         .management(registration(), move |call| {
+            let cache = cache.clone();
             let lock = lock.clone();
             let instance = instance.clone();
             async move {
-                let (status, value) = match dispatch(&call, &lock).await {
+                let (status, value) = match dispatch(&call, &lock, &cache).await {
                     Ok(mut v) => {
                         v["instance"] = json!(instance);
                         (200, v)

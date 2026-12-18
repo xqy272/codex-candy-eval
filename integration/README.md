@@ -31,15 +31,17 @@ python3 integration/run_host.py --astra-fixture \
 
 对上一步落在忽略目录内的合成响应，运行 `python -X utf8 integration/astra-codex.py /path/to/codex --padding 160000`。该脚本启动临时回环目录，使用独立 CODEX_HOME 启动本地 app-server，仅调用初始化与可见的 model/list，断言原模型、别名及中文名。它不会使用真实服务的凭据或发送推理请求。
 
-# 1.4.30 账号池原实例远程升级
+# 1.4.31 账号池原实例远程升级
 
-在全新的隔离 CPR 3.65.0 中使用下方 run_host.py 加 `--pool-quota-fixture --cache-fixture`。准备 Candy 1.4.8、账号池 1.4.29 和当前发行归档。升级前保存常用范围和不回填历史的首版价格，切换后核对状态、历史聚合、低命中筛选与越界拒绝。对单个模拟账号连续刷新两次，每次从全池回读并核对时间戳，验证只增加两次模拟额度读取。使用一次性回环地址测试更换来源、预检、安装与原实例切换。另对比首版前严格计价和自动回算，核对首版数据没有改动，并验证全池汇总、单号弹窗、目录价、模拟订阅收支、单 Key 过滤、周与 5H 匹配、保存和重载历史价格、账号有效期、重置卡与实付日均分摊、批量与单号交付一致性及越界拒绝、小时趋势、模型对比、速度与单 Key 越界拒绝。验证按现设置模拟与自动估算切换，检查每日汇总开关、版本冲突、清理、30 天模型筛选、重新计算与访问次数。只在测试夹具内写入模拟账号、Key、常用范围和分析设置，完成后按下文清理。
+在全新的隔离 CPR 3.65.0 中使用下方 run_host.py 加 `--pool-quota-fixture --cache-fixture`。准备 Candy 1.4.8、账号池 1.4.30 和当前发行归档。升级前保存常用范围和不回填历史的首版价格，切换后核对状态、历史聚合、低命中筛选与越界拒绝。对单个模拟账号连续刷新两次，每次从全池回读并核对时间戳，验证只增加两次模拟额度读取。使用一次性回环地址测试更换来源、预检、安装与原实例切换。另对比首版前严格计价和自动回算，核对首版数据没有改动，并验证全池汇总、单号弹窗、目录价、模拟订阅收支、单 Key 过滤、周与 5H 匹配、保存和重载历史价格、账号有效期、重置卡与实付日均分摊、批量与单号交付一致性及越界拒绝、小时趋势、模型对比、速度与单 Key 越界拒绝。验证按现设置模拟与自动估算切换，检查每日汇总开关、版本冲突、清理、30 天模型筛选、重新计算与访问次数。只在测试夹具内写入模拟账号、Key、常用范围和分析设置，完成后按下文清理。
 
 ```bash
 python3 integration/native_client.py --baseline dist/cloudops.codex-candy-eval-1.4.8-x86_64-unknown-linux-gnu.tar.gz
 python3 integration/account-pool.py baseline
 python3 integration/insights-update.py
 node integration/insights-browser.mjs
+# 退出浏览器后等待一次真实 CPR 维护周期，检查缓存推进且上游计数不变
+python3 integration/insights-maintenance.py
 ```
 
 可选的发行后检查 `python3 integration/insights-release.py --public-github` 会把临时实例的两个更新来源改为项目公开仓库，通过 CPR 检查最新稳定版并核对两包，不安装。需要隔离宿主可访问 GitHub。

@@ -52,7 +52,12 @@ export function readReport<T>(
   if (existing && !force) return existing as Promise<T>
   const gen = generation
   if (!silent) activeReports.value++
-  const result = post<T>(route, body)
+  const result = post<T>(
+    route,
+    route === 'economics' && !force && !recomputation.value && !purchaseRevision.value
+      ? { ...body, preferCache: true }
+      : body,
+  )
     .then((data) => {
       const d = data as Record<string, unknown>
       if (!validReport(route, body, d)) throw Error()
@@ -73,7 +78,7 @@ export function costs(
   ids: string[],
   key: string,
   end: number,
-  days = 1,
+  days: number | '5h' = 1,
   estimate = true,
   window = 'summary',
   force = false,
@@ -82,7 +87,15 @@ export function costs(
 ) {
   return readReport<Report>(
     'economics',
-    { ids, clientKeyId: key || null, days, estimate, window, end, current },
+    {
+      ids,
+      clientKeyId: key || null,
+      ...(days === '5h' ? { days: 1, hours: 5 } : { days }),
+      estimate,
+      window,
+      end,
+      current,
+    },
     end,
     force,
     silent,

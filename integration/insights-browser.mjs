@@ -71,6 +71,7 @@ try {
     }
     if (legacy) await frame.getByLabel('账号范围').selectOption(state.poolSourceId)
     else {
+      await frame.locator('[aria-controls=pool-filters]').click()
       await frame.getByRole('combobox', { name: '账号范围' }).click()
       await frame
         .getByRole('option', { name: new RegExp(state.poolSourceId.slice(-6) + '$') })
@@ -79,12 +80,11 @@ try {
     await frame.getByRole('status').filter({ hasText: '3 / 3' }).waitFor()
     if (legacy) await frame.getByLabel('情景').selectOption('custom')
     else await choose('情景', '自定义')
-    if (!legacy) await frame.getByRole('button', { name: /^筛选/ }).click()
     if (legacy) await frame.getByLabel('套餐').selectOption('plus')
     else {
       await frame.getByRole('combobox', { name: '套餐' }).click()
       await frame.getByRole('option', { name: /Plus/i }).click()
-      await frame.getByRole('button', { name: /^筛选/ }).click()
+      await frame.locator('[aria-controls=pool-filters]').click()
     }
     await frame.getByRole('spinbutton').first().fill('2.4')
     await frame.getByRole('spinbutton').first().blur()
@@ -158,7 +158,7 @@ try {
     await page.reload()
     await frame.getByRole('status').filter({ hasText: '8 / 8' }).waitFor()
     if (!legacy) {
-      await frame.getByRole('button', { name: /^筛选/ }).click()
+      await frame.locator('[aria-controls=pool-filters]').click()
       await frame.getByRole('combobox', { name: '常用范围' }).click()
       await frame.getByRole('option', { name: 'Fixture' }).click()
       await frame

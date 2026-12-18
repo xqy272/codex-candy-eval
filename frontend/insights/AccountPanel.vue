@@ -93,7 +93,9 @@ function lock(v: boolean) {
             ><small>{{ a[k].reset ? time(a[k].reset) + ' 重置' : '重置时间未知' }}</small>
           </div>
           <small v-if="a[k].reference">
-            {{ a[k].basis }} · 上次实测剩余 {{ num(a[k].observedLeft!) }}%
+            {{ a[k].basis
+            }}{{ a[k].basis === '近期观测' ? ' · 近 30 分钟内，部分用量尚未扣减' : '' }} ·
+            上次实测剩余 {{ num(a[k].observedLeft!) }}%
             {{ a[k].basis === '预计重置' ? ' · 新窗按 100% 起算' : '' }}
             <template v-if="a[k].deduction">
               · 按{{ a[k].deduction!.source }}扣减 {{ num(a[k].deduction!.points) }} 个百分点

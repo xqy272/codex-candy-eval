@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { ZCard, ZButton, ZSelect, ZSegmented, ZTable, ZEmpty, ZTag } from '@codex-proxy/ui'
 import { ScopeError } from './data'
 import { costs, recomputation, purchaseRevision } from './reports'
-import { amount, economics, factor, pct, type Report } from './economics'
+import { reasonLabels, amount, economics, factor, pct, type Report } from './economics'
 import { num, time, planName, type Account } from './metrics'
 import { useCompactTable } from './layout'
 import Paged from './Paged.vue'
@@ -12,6 +12,7 @@ import CyclePool from './CyclePool.vue'
 import InfoDialog from './InfoDialog.vue'
 
 const props = defineProps<{
+  initialPeriod?: 1 | 7 | '5h'
   syncNumber: number
   scope: string
   accounts: Account[]
@@ -27,7 +28,8 @@ const emit = defineEmits<{ show: [ids: string[], title: string]; reset: []; sett
 const compact = useCompactTable()
 const page = ref('成本与收支')
 const dimension = ref(props.initial === '共享影响' ? '业务 Key' : '账号')
-const days = ref(1)
+const days = ref<number | '5h'>(props.initialPeriod ?? 1)
+const period = computed(() => (page.value === '额度效率' && days.value === '5h' ? 1 : days.value))
 const mode = ref('自动估算')
 const estimate = computed(() => mode.value !== '仅历史价')
 const windowType = ref('week')
@@ -43,7 +45,7 @@ const query = computed(() =>
     estimate: estimate.value,
     current: mode.value === '按现设置',
     clientKeyId: props.clientKey || null,
-    days: days.value,
+    days: period.value,
     window: page.value === '额度效率' ? windowType.value : 'summary',
   }),
 )
@@ -77,7 +79,7 @@ watch(
         ids.value,
         props.clientKey,
         props.end,
-        days.value,
+        period.value,
         estimate.value,
         page.value === '额度效率' ? windowType.value : 'summary',
         false,
@@ -128,14 +130,6 @@ const lines = computed(() => {
             : row.id || '缺少模型',
     }))
 })
-const reasonLabels: Record<string, string> = {
-  history: '早于首版价格',
-  catalog: '价格目录为空',
-  model: '型号缺价或未知',
-  tier: '服务档或长输入档缺价',
-  tokens: 'Token 缺失或不一致',
-  image: '包含图像用量',
-}
 const currency = (n: number | null) => amount(n, '¥')
 
 const visibleCost = computed(() => !props.clientKey)
@@ -225,10 +219,12 @@ const views = [
           size="small"
           class="filter"
           aria-label="核算时段"
-          v-model="days"
+          :model-value="String(period)"
+          @update:model-value="days = $event === '5h' ? '5h' : Number($event)"
           :options="[
-            { value: 1, label: '近 24 小时' },
-            { value: 7, label: '近 7 天' },
+            ...(page === '额度效率' ? [] : [{ value: '5h', label: '近 5 小时' }]),
+            { value: '1', label: '近 24 小时' },
+            { value: '7', label: '近 7 天' },
           ]"
         />
       </div>

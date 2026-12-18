@@ -4,6 +4,7 @@ import { test, expect, type Page } from '@playwright/test'
 import { series, profiles } from '../portfolio'
 import { inspect, summarize, hour, forecast, type Row } from '../metrics'
 async function choose(page: Page, label: string, option: string) {
+  if (label === '预测范围') return page.getByLabel(label).getByText(option, { exact: true }).click()
   await page.getByRole('combobox', { name: label, exact: true }).click()
   await page.getByRole('option', { name: option, exact: true }).click()
 }
@@ -168,6 +169,17 @@ async function mount(page: Page, n = 9, large = false, realistic = false, suppli
             i < 3 ? 51 : 24,
             0,
           ])
+          a.week!.recent = [
+            [0, 'plus', 0],
+            [1, 'plus', 1],
+            [2, 'plus', 1],
+            [4, 'plus', 2],
+          ]
+          a.week!.daily = [
+            [0, 'plus', 2],
+            [2, 'plus', 0],
+            [6, 'plus', 3],
+          ]
           a.week!.observed7d = 59 + 4 * i
           a.short = {
             ...a.week!,
@@ -189,6 +201,7 @@ async function mount(page: Page, n = 9, large = false, realistic = false, suppli
       }
       if (supplied) rows.splice(0, rows.length, ...supplied)
       let views: any = { items: [], version: null }
+      let maintenance = { enabled: false, version: 0 }
       const calls: any[] = []
       ;(window as any).calls = calls
       ;(window as any).codexProxyPlugin = {
@@ -199,6 +212,11 @@ async function mount(page: Page, n = 9, large = false, realistic = false, suppli
             status: 200,
             body: new TextEncoder().encode(JSON.stringify(data)).buffer,
           })
+          if (input.path === 'api/maintenance') {
+            if (typeof body.enabled === 'boolean' && body.version === maintenance.version)
+              maintenance = { enabled: body.enabled, version: maintenance.version + 1 }
+            return response(maintenance)
+          }
           if (input.path === 'api/views') {
             if (body.items) views = { items: body.items, version: 1 }
             return response(views)
@@ -212,13 +230,20 @@ async function mount(page: Page, n = 9, large = false, realistic = false, suppli
             const plans = Object.fromEntries(rows.map((row) => [row.id, 'plus']))
             return response({
               end: body.end,
-              days: 1,
+              start: body.end - (body.hours ?? body.days * 24) * 3600000,
+              days: body.days,
               window: 'summary',
               samples: [],
               version: 2,
               plans,
               costs: Object.fromEntries(rows.map((row) => [row.id, 2])),
-              traffic: { requests: 2176, success: 2169, speed: 72.2, cache: 87, p95: 5200 },
+              traffic: {
+                requests: body.hours === 5 ? 500 : body.days === 7 ? 7000 : 2176,
+                success: body.hours === 5 ? 490 : body.days === 7 ? 6980 : 2169,
+                speed: 72.2,
+                cache: 87,
+                p95: 5200,
+              },
               hourly: Object.fromEntries(
                 Array.from({ length: 24 }, (_, i) => [
                   i,
@@ -451,6 +476,7 @@ test('窄屏与焦点返回，对比和读取无消费，失败项单独重试',
 })
 test('迟到范围不覆盖当前快照', async ({ page }) => {
   await mount(page)
+  await page.locator('[aria-controls=pool-filters]').click()
   await page.getByRole('combobox', { name: '账号范围' }).click()
   await page.getByRole('option', { name: /业务/ }).click()
   await page.getByRole('combobox', { name: '账号范围' }).click()
@@ -493,7 +519,11 @@ test('读取失败保留时间，权限冲突清除旧范围', async ({ page }) 
   await page.getByRole('button', { name: '重新读取', exact: true }).click()
   await expect(page.getByRole('dialog', { name: '更新与更多' })).toHaveCount(0)
   await expect(page.getByText(/读取未完成/)).toBeVisible()
-  await page.getByRole('button', { name: /待确认 / }).click()
+  await page
+    .locator('.state-breakdown')
+    .first()
+    .getByRole('button', { name: /待确认 / })
+    .click()
   await expect(page.getByRole('dialog')).toContainText('读取失败 · 旧值')
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)
@@ -647,15 +677,15 @@ test('热力图保留零、缺测和重置，周用量按区间算', () => {
 test('组合范围、常用名单和缓存仅统计匹配账号', async ({ page }) => {
   await mount(page)
   await page.getByRole('radio', { name: '账号', exact: true }).click()
-  await page.getByRole('button', { name: /^筛选/ }).click()
+  await page.locator('[aria-controls=pool-filters]').click()
   await page.getByRole('combobox', { name: '账号分组' }).click()
   await page.getByRole('option', { name: 'blue' }).click()
-  await page.getByRole('button', { name: /^筛选/ }).click()
+  await page.locator('[aria-controls=pool-filters]').click()
   await expect(page.locator('.profiles tbody tr')).toHaveCount(2)
   await expect(page.locator('.profiles tbody tr').first()).toContainText('75%')
   await page.getByLabel('选择 账号 A').press('Space')
   await page.getByLabel('仅看已选').press('Space')
-  await page.getByRole('button', { name: /^筛选/ }).click()
+  await page.locator('[aria-controls=pool-filters]').click()
   await page.getByText('保存范围').click()
   await page.getByLabel('范围名称').fill('蓝组一号')
   await page.getByRole('button', { name: '保存', exact: true }).click()
@@ -667,10 +697,10 @@ test('组合范围、常用名单和缓存仅统计匹配账号', async ({ page 
   await page.getByRole('radio', { name: '分析', exact: true }).click()
   await expect(page.getByText(/明细请求 0/)).toBeVisible()
   await page.locator('main').getByRole('button', { name: '清除筛选' }).click()
-  await page.getByRole('button', { name: /^筛选/ }).click()
+  await page.locator('[aria-controls=pool-filters]').click()
   await page.getByRole('combobox', { name: '请求活跃度' }).click()
   await page.getByRole('option', { name: '24h 有请求' }).click()
-  await page.getByRole('button', { name: /^筛选/ }).click()
+  await page.locator('[aria-controls=pool-filters]').click()
   await expect(page.getByText(/明细请求 4/)).toBeVisible()
   await page.getByRole('button', { name: /查询额度/ }).click()
   await expect
@@ -756,18 +786,18 @@ test('高频池按完整聚合参与预测，时间轴与同一行的热力图�
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(page.getByLabel('账号分组')).toHaveCount(0)
-  await expect(page.locator('.next-reset')).toContainText('2 个周重置')
+  await expect(page.locator('.week-forecast .next-reset')).toContainText('2 个周重置')
   await choose(page, '预测范围', '5 小时')
-  await expect(page.locator('.next-reset')).toContainText('2 个5H重置')
+  await expect(page.locator('.short-forecast .next-reset')).toContainText('2 个5H重置')
   await choose(page, '预测范围', '24 小时')
-  await page.locator('.curve').focus()
+  await page.locator('.week-forecast .curve').focus()
   await page.keyboard.press('ArrowRight')
   await expect(page.locator('.pin')).toBeVisible()
   await page.keyboard.press('Enter')
   await expect(page.getByRole('dialog')).toContainText('周剩余')
   await page.keyboard.press('Escape')
   await choose(page, '情景', '按请求分布')
-  await expect(page.locator('.curve')).toBeVisible()
+  await expect(page.locator('.week-forecast .curve')).toBeVisible()
   await choose(page, '情景', '常态')
   for (const width of [1440, 390, 320]) {
     await page.setViewportSize({ width, height: 900 })
@@ -998,7 +1028,7 @@ test('未见新请求的老快照在总览、详情与账号表格可见，无�
 
 test('确认移除共享范围，取消不写入', async ({ page }) => {
   await mount(page)
-  await page.getByRole('button', { name: '筛选', exact: true }).click()
+  await page.locator('[aria-controls=pool-filters]').click()
   await page.getByText('保存范围', { exact: true }).click()
   await page.getByLabel('范围名称').fill('临时范围')
   await page.getByRole('button', { name: '保存', exact: true }).click()
@@ -1312,7 +1342,7 @@ test('4 个近期实测和 10 个闲置账号统一参与估值与推演，页�
   await page.setViewportSize({ width: 1440, height: 940 })
   await mount(page, 14, false, true, rows)
   await expect(page.getByRole('status')).toContainText('同步')
-  await expect(page.locator('.pool-state')).toContainText('有余量 14')
+  await expect(page.locator('.state-breakdown')).toContainText('有余量 14')
   await expect(page.locator('.balances')).toContainText('闲置推算 10 个')
   const totals = page.locator('.limit-summary')
   await expect(totals).toContainText('13.18 份')
@@ -1373,7 +1403,9 @@ test('有用量时按模型扣减，同套餐回退，预测耗尽不改写观�
   row.activity.short!.work[model] = 700
   expect(project()).toMatchObject({ state: '预计耗尽', short: { left: 0, limited: false } })
   expect(row.quota).toEqual(original)
-  expect(inspect(row, row.checkedAt, consumption({ ...data, partial: true })).state).toBe('待确认')
+  const provisional = inspect(row, row.checkedAt, consumption({ ...data, partial: true }))
+  expect(provisional.short).toMatchObject({ basis: '近期观测', left: 67, reference: true })
+  expect(inspect(row, t + 31 * 60000, consumption({ ...data, partial: true })).state).toBe('待确认')
   row.quota!.windows[1].limit_reached = true
   expect(project().state).toBe('受限')
 })
@@ -1475,10 +1507,10 @@ test('账号直接进入列表，状态、搜索、重置排期与就地筛选�
   await page.screenshot({ path: '../.runtime/resets29.png', animations: 'disabled' })
   await page.getByRole('button', { name: /重置排期 ·/ }).click()
   await quick.getByRole('button', { name: /全部/ }).click()
-  await page.getByRole('button', { name: /^筛选/ }).click()
+  await page.locator('[aria-controls=pool-filters]').click()
   await expect(page.getByRole('region', { name: '筛选账号' })).toBeVisible()
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  await page.getByRole('button', { name: /^筛选/ }).click()
+  await page.locator('[aria-controls=pool-filters]').click()
   await page.getByPlaceholder('搜索名称或 ID').fill('workspace-03')
   await expect(rows).toHaveCount(1)
   await page.getByPlaceholder('搜索名称或 ID').fill('')
@@ -1509,4 +1541,82 @@ test('账号直接进入列表，状态、搜索、重置排期与就地筛选�
       (window as any).calls.filter(([path]: string[]) => path === 'api/refresh'),
     ),
   ).toHaveLength(0)
+})
+
+test('总览单入口、三图与成本时段联动，订阅沿用时段', async ({ page }) => {
+  await page.clock.install({ time: new Date(t) })
+  await page.setViewportSize({ width: 1440, height: 920 })
+  await mount(page, 14, false, true)
+  await expect(page.locator('.pulse-grid')).toContainText('2,176')
+  await expect(page.locator('.timeline').first().locator(':scope > div')).toHaveCount(3)
+  await expect(page.getByRole('combobox', { name: '账号范围' })).toHaveCount(0)
+  await page.getByRole('button', { name: /全部账号 · 14/ }).click()
+  await expect(page.getByRole('combobox', { name: '账号范围' })).toBeVisible()
+  await page.getByRole('button', { name: /全部账号 · 14/ }).click()
+  await page.screenshot({ path: '../.runtime/overview31.png', fullPage: true })
+  for (const [period, count, bins] of [
+    ['7 天', '7,000', 7],
+    ['5 小时', '500', 5],
+  ] as const) {
+    await choose(page, '预测范围', period)
+    await expect(page.locator('.pulse-grid')).toContainText(count)
+    await expect(page.locator('.past').first().locator('button')).toHaveCount(bins)
+    await expect(page.locator('.past .chart-caption').first()).toContainText(
+      bins === 7 ? '0.7 份' : '0.56 份',
+    )
+    await expect(page.locator('.past').first().locator('button.hatched')).toHaveCount(
+      bins === 7 ? 4 : 1,
+    )
+    await expect(page.locator('.week-forecast').first()).toContainText('未来 ' + period)
+    await expect(page.locator('.short-forecast').first()).toContainText('未来 5 小时')
+  }
+  await page.getByRole('radio', { name: '订阅', exact: true }).click()
+  await expect(page.getByRole('combobox', { name: '核算时段' })).toContainText('近 5 小时')
+  expect(
+    await page.evaluate(() =>
+      (window as any).calls.filter(([path]: string[]) => path === 'api/refresh'),
+    ),
+  ).toHaveLength(0)
+})
+test('消耗未齐时短期沿用读数，过期和重置后不外推', () => {
+  const row = structuredClone(fixture[0])
+  row.checkedAt = t + 60000
+  row.activity = { short: { unknown: true, work: {} }, week: { unknown: true, work: {} } }
+  expect(inspect(row, row.checkedAt).short).toMatchObject({
+    basis: '近期观测',
+    left: 6,
+    reference: true,
+  })
+  row.activity.short!.work = { Mock: 40 }
+  expect(
+    inspect(row, row.checkedAt, () => ({ points: 2, source: '同套餐', error: null })).short,
+  ).toMatchObject({ basis: '近期观测', left: 4 })
+  expect(inspect(row, t + 31 * 60000).short.left).toBeNull()
+  row.quota!.windows[1].reset_at_ms = t + 1
+  expect(inspect(row, row.checkedAt).short.left).toBeNull()
+})
+
+test('首次进入偏好缓存，手动读取绕过缓存，补查需单独开启', async ({ page }) => {
+  await mount(page)
+  const snapshots = () =>
+    page.evaluate(() =>
+      (window as any).calls
+        .filter(([path]: string[]) => path === 'api/snapshot')
+        .map(([, body]: [string, any]) => body.preferCache),
+    )
+  expect(await snapshots()).toEqual([true])
+  await page.getByRole('button', { name: '更新与更多' }).click()
+  await page.getByRole('button', { name: '重新读取', exact: true }).click()
+  await expect.poll(snapshots).toEqual([true, false])
+  await page.getByRole('radio', { name: '设置', exact: true }).click()
+  await page.getByRole('radio', { name: '统计偏好' }).click()
+  await page.getByRole('button', { name: '开启补查' }).click()
+  await expect(page.getByText('自动补查额度 · 开启')).toBeVisible()
+  await page.getByRole('button', { name: '关闭补查' }).click()
+  await expect(page.getByText('自动补查额度 · 关闭')).toBeVisible()
+  expect(
+    await page.evaluate(() =>
+      (window as any).calls.some(([path]: string[]) => path === 'api/refresh'),
+    ),
+  ).toBe(false)
 })

@@ -278,6 +278,7 @@ struct Scan {
     completions: BTreeMap<String, Vec<Completion>>,
     coverage: Coverage,
     traffic: crate::trends::Traffic,
+    span_ms: i64,
     hourly: BTreeMap<i64, crate::trends::Traffic>,
     estimate: bool,
     reasons: BTreeMap<&'static str, u64>,
@@ -304,9 +305,16 @@ impl Scan {
         }
         if r.request_counted && !collect {
             self.traffic.record(&d);
-            if d.started_at_ms >= end - DAY {
+            if d.started_at_ms >= end - self.span_ms {
                 self.hourly
-                    .entry((d.started_at_ms - end + DAY) / history::HOUR)
+                    .entry(
+                        (d.started_at_ms - end + self.span_ms)
+                            / if self.span_ms > DAY {
+                                DAY
+                            } else {
+                                history::HOUR
+                            },
+                    )
                     .or_default()
                     .record(&d);
             }
@@ -490,14 +498,18 @@ pub async fn report(
     ids: Vec<String>,
     key: Option<String>,
     end: i64,
-    days: u8,
+    period: (u8, Option<u8>),
     window: &str,
     basis: Basis,
 ) -> Result<Value, PluginFault> {
+    let (days, hours) = period;
+    if hours.is_some() && (hours != Some(5) || days != 1 || window != "summary") {
+        return Err(invalid());
+    }
     if !matches!(days, 1 | 7) || !matches!(window, "summary" | "week" | "short" | "capacity") {
         return Err(invalid());
     }
-    let start = end - i64::from(days) * DAY;
+    let start = end - hours.map_or(i64::from(days) * DAY, |n| i64::from(n) * history::HOUR);
     let (version, mut ledger) = pricing::read(host).await?;
     ledger.preview(host).await;
     let current = matches!(basis, Basis::Current);
@@ -531,6 +543,7 @@ pub async fn report(
         ledger.participation(&members, start, end)
     };
     let mut scan = Scan {
+        span_ms: end - start,
         estimate,
         ..Default::default()
     };
@@ -690,7 +703,7 @@ pub async fn report(
         .map(|((id, key, model), stats)| json!({"id":id,"key":key,"model":model,"stats":stats}))
         .collect();
     Ok(
-        json!({"version":version,"start":start,"end":end,"days":days,"window":window,"plans":plans,
+        json!({"version":version,"start":start,"end":end,"days":days,"hours":(end-start)/history::HOUR,"window":window,"plans":plans,
         "missingProfiles":ids.len()-profiles.len(),"costs":costs,"participation":participation,"registered":members.iter().filter(|id|ledger.registered(id)).count(),"groups":groups,"samples":samples,
         "current":current,"traffic":scan.traffic.finish(),"hourly":hourly,"estimatedBefore":estimated_before,"reasons":scan.reasons,"coverage":scan.coverage,"partial":scan.partial,"duplicates":scan.duplicates}),
     )

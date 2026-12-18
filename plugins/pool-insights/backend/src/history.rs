@@ -28,6 +28,9 @@ pub struct History {
     pub finished: Vec<(String, f64)>,
     pub rollbacks: usize,
     observed_7d: Option<f64>,
+    // Observed weekly consumption by rolling day, separate from forecast inputs.
+    daily: Vec<(usize, String, f64)>,
+    recent: Vec<(usize, String, f64)>,
     pub latest: Option<Sample>,
     // End timestamp, observed increase, elapsed milliseconds and historical plan.
     #[serde(skip)]
@@ -224,8 +227,46 @@ fn summarize_since(
     out
 }
 
+fn consumption(spans: &[Span], end: i64, count: i64, step: i64) -> Vec<(usize, String, f64)> {
+    let start = end - count * step;
+    let mut totals = BTreeMap::new();
+    for span in spans {
+        if span.start >= start && span.end < end {
+            let slot = ((span.end - start) / step) as usize;
+            *totals.entry((slot, span.plan.clone())).or_insert(0.) += span.delta;
+        }
+    }
+    totals
+        .into_iter()
+        .map(|((slot, plan), delta)| (slot, plan, delta))
+        .collect()
+}
+
+#[test]
+fn consumption_excludes_cross_boundary_and_preserves_measured_zero() {
+    let span = |start, end, delta| Span {
+        start,
+        end,
+        delta,
+        plan: "plus".into(),
+        reset: 0,
+    };
+    let spans = [
+        span(4, 6, 5.),
+        span(6, 7, 0.),
+        span(7, 9, 2.),
+        span(8, 9, 1.),
+    ];
+    assert_eq!(
+        consumption(&spans, 10, 5, 1),
+        vec![(2, "plus".into(), 0.), (4, "plus".into(), 3.)]
+    );
+}
+
 // Pair before folding. Two increases in the same hour may cover different intervals.
 pub fn aggregate(week: &mut History, short: &mut History, end: i64) {
+    week.daily = consumption(&week.spans, end, 7, DAY);
+    week.recent = consumption(&week.spans, end, 5, HOUR);
     let positive: BTreeSet<_> = week
         .increases
         .iter()

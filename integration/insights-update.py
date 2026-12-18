@@ -1,4 +1,4 @@
-"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.29."""
+"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.30."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 import hashlib
@@ -14,7 +14,7 @@ state = json.loads(state_path.read_text())
 plugin = "cloudops.codex-pool-insights"
 prefix = "/api/admin/plugins/"
 target = "x86_64-unknown-linux-gnu"
-old = ROOT / f"dist/{plugin}-1.4.29-{target}.tar.gz"
+old = ROOT / f"dist/{plugin}-1.4.30-{target}.tar.gz"
 version = json.loads((ROOT / "plugins/pool-insights/plugin.json").read_text())["version"]
 archive = ROOT / f"dist/{plugin}-{version}-{target}.tar.gz"
 payload = archive.read_bytes()
@@ -53,7 +53,7 @@ filters = {"items": [{"name": "Fixture", "key": scope["clientKeyId"], "plan": "*
                        "group": snapshot["bindings"][0], "ids": [snapshot["rows"][0]["id"]]}], "version": None}
 code, result = client.route("api/views", filters)
 assert code == 200 and result["items"] == filters["items"]
-# Create the original v1.4.29 price record before the same-instance switch.
+# Create the original v1.4.30 price record before the same-instance switch.
 ids = [r["id"] for r in snapshot["rows"]]
 code, usage = client.route("api/usage", scope)
 assert code == 200
@@ -129,6 +129,12 @@ for _ in range(2):
     assert row["checkedAt"] == latest["end"]
     assert row["activity"]["week"] == {"work": {}, "unknown": False}
 assert ledger() == (before[0], before[1]+2)
+code, cached = client.route("api/snapshot", {"preferCache": True})
+assert code == 200 and cached.get("cached") and cached["end"] == latest["end"]
+assert not client.route("api/snapshot", {**scope, "preferCache": True})[1].get("cached")
+assert client.route("api/maintenance", {})[1]["enabled"] is False
+assert ledger() == (before[0], before[1]+2)
+print("PASS re-entry reuses pool snapshot only for matching scope with no extra quota reads")
 print("PASS two explicit refreshes advanced the shared snapshot with exactly two quota reads")
 
 # Price the synthetic model independently from CPR's unchanged billing settings.
@@ -139,6 +145,14 @@ print("catalog models", len(rates["catalog"] or {}), "auth kinds", [r["profile"]
 assert rates["catalog"] and "gpt-6.3-astra" in rates["catalog"]
 assert client.route("api/economics", {**scope, "ids": [outside]})[0] == 409
 assert client.route("api/economics", {"ids": ids, "days": 8})[0] == 409
+assert client.route("api/economics", {"ids": ids, "hours": 6})[0] == 409
+assert client.route("api/economics", {"ids": ids, "hours": 5, "days": 7})[0] == 409
+for period, hours, bins in [({"hours": 5}, 5, 5), ({"days": 1}, 24, 24), ({"days": 7}, 168, 7)]:
+    code, report = client.route("api/economics", {**period, "ids": ids, "estimate": True})
+    assert code == 200 and report["end"] - report["start"] == hours * 3600000
+    assert all(0 <= int(bucket) < bins for bucket in report["hourly"])
+    assert sum(v["requests"] for v in report["hourly"].values()) == report["traffic"]["requests"]
+print("PASS summary cutoff and traffic buckets agree for 5h, 24h and 7d")
 assert rates == saved
 assert client.route("api/rates", price_request)[0] == 409
 code, strict = client.route("api/economics", {**scope, "ids": ids, "days": 7, "estimate": False})

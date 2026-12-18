@@ -1,38 +1,31 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { ZSegmented } from '@codex-proxy/ui'
+import { computed, ref } from 'vue'
 import { hour, num, time, type forecast, type summarize } from './metrics'
 const props = defineProps<{
   end: number
   horizon: number
   projection: ReturnType<typeof forecast>
-  stats: ReturnType<typeof summarize>[]
+  kind: 'past' | 'short' | 'week'
+  bins?: ReturnType<typeof summarize>['bins']
 }>()
 const emit = defineEmits<{ show: [ids: string[], title: string] }>()
-const preference = ref<'week' | 'short'>('week')
-watch(
-  () => props.horizon,
-  () => {
-    preference.value = props.horizon === 5 ? 'short' : 'week'
-  },
-  { immediate: true },
-)
 const canShowShort = computed(
   () => props.projection.dualCount === props.projection.included && props.projection.dual,
 )
-const short = computed(() => canShowShort.value && preference.value === 'short')
-const stats = computed(() => props.stats[short.value ? 1 : 0])
+const short = computed(() => props.kind === 'short')
 const points = computed(() =>
-  props.projection.points.map((p) => ({
-    ...p,
-    inferred: short.value ? p.inferred : p.inferredWeek,
-    resets: short.value ? p.shortResets : p.resets,
-  })),
+  short.value && !canShowShort.value
+    ? []
+    : props.projection.points.map((p) => ({
+        ...p,
+        inferred: short.value ? p.inferred : p.inferredWeek,
+        resets: short.value ? p.shortResets : p.resets,
+      })),
 )
 const clock = (t: number) => time(t).slice(-5)
 const stamp = (t: number) => (props.horizon > 24 ? time(t).slice(0, 5) : clock(t))
 const left = (p: (typeof points.value)[number]) => (short.value ? p.short : p.left)
-const peak = computed(() => Math.max(0, ...stats.value.bins.map((b) => b.points / 100)))
+const peak = computed(() => Math.max(0, ...(props.bins ?? []).map((b) => b.points / 100)))
 const max = computed(() => Math.max(0.01, ...points.value.map(left)))
 const x = (t: number) => ((t - props.end) / (hour * props.horizon)) * 1000
 const y = (n: number) => 99 - (95 * n) / max.value
@@ -87,10 +80,24 @@ function open() {
   const ids = p.resets.length ? p.resets : p.inferred.length ? p.inferred : p.ids
   emit('show', ids, describe(p))
 }
-const descBin = (i: number) =>
-  time(props.end + (i - 24) * hour) +
-  ' · ' +
-  (stats.value.bins[i].ids.size ? num(stats.value.bins[i].points / 100) + ' 份' : '缺测')
+const duration = computed(() => (props.horizon === 168 ? '7 天' : props.horizon + ' 小时'))
+const total = computed(() =>
+  props.bins?.some((b) => b.ids.size)
+    ? num(props.bins.reduce((sum, b) => sum + b.points, 0) / 100) + ' 份'
+    : '缺测',
+)
+const descBin = (i: number) => {
+  const b = props.bins![i]
+  const width = props.horizon === 168 ? 24 : 1
+  const start = props.end - props.horizon * hour + i * width * hour
+  return (
+    time(start) +
+    ' – ' +
+    time(start + width * hour) +
+    ' · ' +
+    (b.ids.size ? num(b.points / 100) + ' 份 · ' + b.ids.size + ' 个账号' : '缺测')
+  )
+}
 const hover = ref(-1)
 const resets = computed(() => points.value.filter((p) => p.resets.length))
 const inferred = computed(() => points.value.filter((p) => p.inferred.length))
@@ -99,37 +106,25 @@ const markerPath = (list: typeof points.value) =>
   list.map((p) => 'M' + x(p.time) + ',0v100').join(' ')
 </script>
 <template>
-  <div class="line chart-caption">
-    <div class="controls">
-      <b>消耗与余量</b>
-      <ZSegmented
-        v-if="canShowShort"
-        size="small"
-        v-model="preference"
-        aria-label="图表窗口"
-        :options="[
-          { label: '5H', value: 'short' },
-          { label: '周', value: 'week' },
-        ]"
-      />
+  <div class="past" v-if="kind === 'past' && bins">
+    <div class="chart-caption">
+      <span>过去 {{ duration }} · 周消耗</span><b>{{ total }}</b>
     </div>
-    <small class="range" v-if="points.length"
-      >{{ period }}剩余 {{ num(left(points[0])) }} → {{ num(left(points.at(-1)!)) }} 份</small
-    >
-  </div>
-  <div class="timeline">
-    <div class="past">
-      <small class="title" :title="peak ? '峰值 ' + num(peak) + ' 份' : undefined"
-        >过去 24 小时消耗</small
-      >
+    <div class="plot-area">
+      <div class="scale" v-if="peak">
+        <span>{{ num(peak) }}</span
+        ><span>{{ num(peak / 2) }}</span
+        ><span>0</span>
+      </div>
       <span class="readout" v-if="hover >= 0">{{ descBin(hover) }}</span>
       <div class="plot hourly" @mouseleave="hover = -1">
         <button
-          v-for="(b, i) in stats.bins"
+          v-for="(b, i) in bins"
           :key="i"
           :aria-label="descBin(i)"
           :title="descBin(i)"
           :class="{ hatched: !b.ids.size }"
+          :disabled="!b.ids.size"
           @focus="hover = i"
           @blur="hover = -1"
           @mouseenter="hover = i"
@@ -138,14 +133,26 @@ const markerPath = (list: typeof points.value) =>
           <i v-if="b.ids.size" :style="{ height: Math.max(1, b.points / (peak || 1)) + '%' }"></i>
         </button>
       </div>
-      <div class="axis">
-        <span>昨天 {{ clock(end) }}</span
-        ><span>{{ clock(end - 12 * hour) }}</span
-        ><b>现在</b>
-      </div>
     </div>
-    <div class="future">
-      <small class="title">未来 {{ horizon === 168 ? '7 天' : horizon + ' 小时' }}余量</small>
+    <div class="axis">
+      <span>{{ stamp(end - horizon * hour) }}</span
+      ><span>{{ stamp(end - (horizon * hour) / 2) }}</span
+      ><span>现在</span>
+    </div>
+  </div>
+  <div class="future" v-else :class="kind + '-forecast'">
+    <div class="chart-caption">
+      <span>未来 {{ duration }} · {{ short ? '5H 有效余量' : '周余量' }}</span>
+      <b class="range" v-if="points.length"
+        >{{ num(left(points[0])) }} → {{ num(left(points.at(-1)!)) }} 份</b
+      >
+    </div>
+    <div class="plot-area">
+      <div class="scale" v-if="points.length">
+        <span>{{ num(max) }}</span
+        ><span>{{ num(max / 2) }}</span
+        ><span>0</span>
+      </div>
       <span v-if="chosen" class="readout">{{ describe(chosen) }}</span>
       <button
         class="plot curve"
@@ -210,29 +217,47 @@ const markerPath = (list: typeof points.value) =>
         >
       </button>
       <div v-else class="plot unavailable">暂无可用预测</div>
-      <div class="axis">
-        <span v-for="i in [1, 2, 3, 4]" :key="i">{{ stamp(end + (horizon * i * hour) / 4) }}</span>
-      </div>
+    </div>
+    <div class="axis">
+      <span>现在</span>
+      <span v-for="i in [1, 2, 3, 4]" :key="i">{{ stamp(end + (horizon * i * hour) / 4) }}</span>
     </div>
   </div>
 </template>
 <style scoped>
 .chart-caption {
-  margin-bottom: -8px;
-}
-.range {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
   font-size: 13px;
-  color: var(--fg);
-  font-weight: 500;
+  min-height: 26px;
+  margin-bottom: 10px;
 }
-.past,
-.future {
+.plot-area {
   position: relative;
+  padding-left: 36px;
 }
-.timeline .title {
-  font-size: 12px;
+.scale {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 30px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
   color: var(--muted);
-  line-height: 1.3;
+  font-size: 11px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.axis {
+  padding-left: 36px;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+.short-forecast {
+  --accent: var(--teal);
 }
 .readout {
   position: absolute;
@@ -255,17 +280,17 @@ const markerPath = (list: typeof points.value) =>
   align-items: end;
   padding-top: 0;
 }
-.timeline .next-reset {
+.next-reset {
   top: 14px;
   white-space: nowrap;
   max-width: 96%;
   font-variant-numeric: tabular-nums;
 }
-.timeline .curve .pin {
+.curve .pin {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 @media (max-width: 690px) {
-  .timeline .next-reset {
+  .next-reset {
     font-size: 11px;
   }
   .range {

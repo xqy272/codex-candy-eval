@@ -44,6 +44,7 @@ export type Usage = {
   }[]
 }
 type Snapshot = {
+  cached?: boolean
   bindings?: string[] | null
   instance: string
   end: number
@@ -142,7 +143,12 @@ export function usePool() {
           deferred = true
           return
         }
-        const page: Snapshot = await post<Snapshot>('snapshot', { clientKeyId, after, end: at })
+        const page: Snapshot = await post<Snapshot>('snapshot', {
+          clientKeyId,
+          after,
+          end: at,
+          preferCache: id === 1 && !clientKeyId,
+        })
         if (id !== revision) return
         if (snapshot && (page.end !== at || page.instance !== snapshot.instance))
           throw new ScopeError()
@@ -178,6 +184,7 @@ export function usePool() {
           {
             clientKeyId,
             end: at,
+            preferCache: !!snapshot.cached,
             ids: batch.map((r) => r.id),
           },
         )

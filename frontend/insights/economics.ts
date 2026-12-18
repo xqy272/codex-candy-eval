@@ -327,3 +327,12 @@ export function efficiency(r: Report, utilization: number) {
     })
     .sort((a, b) => b.stats.points - a.stats.points)
 }
+
+export const reasonLabels: Record<string, string> = {
+  history: '早于首版价格',
+  catalog: '价格目录为空',
+  model: '型号缺价或未知',
+  tier: '服务档或长输入档缺价',
+  tokens: 'Token 缺失或不一致',
+  image: '包含图像用量',
+}
