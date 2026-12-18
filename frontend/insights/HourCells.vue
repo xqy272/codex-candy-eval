@@ -26,6 +26,7 @@ function move(e: KeyboardEvent, i: number) {
       :key="i"
       :class="{ blank: c.value === null, reset: c.reset }"
       :style="{
+        '--height': (100 * (c.value ?? 0)) / (peak || 1) + '%',
         '--level': (c.value ? 20 + 80 * Math.sqrt(c.value / (peak || 1)) : 0) + '%',
       }"
       :aria-label="descCell(p, i, c.value, c.reset)"

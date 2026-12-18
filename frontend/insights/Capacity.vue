@@ -17,7 +17,6 @@ const props = defineProps<{
   end: number
   mode: string
   horizon: number
-  detail: boolean
 }>()
 const emit = defineEmits<{ show: [ids: string[], title: string] }>()
 const effective = computed(() => effectiveTotals(props.rows, props.estimates))
@@ -44,23 +43,6 @@ function openSelection() {
   if (item) void nextTick(() => emit('show', item.ids, item.title))
 }
 const custom = ref(1)
-const target = ref(85)
-const sizing = computed(() => {
-  const week = stats.value[0]
-  const q = projection.value
-  if (
-    !props.plan ||
-    !q.weekly ||
-    !q.points.length ||
-    !target.value ||
-    q.included !== q.total ||
-    q.reserves.length ||
-    q.unmatched.length ||
-    (props.mode !== 'custom' && (!week.samples || q.sparse))
-  )
-    return null
-  return Math.ceil((7 * 24 * 100 * q.weekly * q.factor) / target.value)
-})
 const stats = computed(() => windows.map((k) => ({ k, ...summarize(props.rows, k, props.end) })))
 const past = computed(() =>
   windows.map((k) =>
@@ -143,7 +125,7 @@ const next = computed(
 )
 </script>
 <template>
-  <ZCard class="capacity" :class="{ brief: !detail }" :title="planName(plan)">
+  <ZCard class="capacity brief" :title="planName(plan)">
     <template #actions>
       <div class="controls">
         <ZButton
@@ -324,28 +306,6 @@ const next = computed(
           :horizon="horizon"
           @show="(ids, t) => emit('show', ids, t)"
         />
-        <div v-if="detail" class="line cost-note">
-          <div class="controls">
-            目标周利用率
-            <ZInputNumber
-              class="daily"
-              aria-label="目标周利用率"
-              unit="%"
-              v-model="target"
-              :min="1"
-              :max="100"
-            />
-          </div>
-          <div v-if="sizing">
-            <b>按周总量约需 {{ sizing }} 个 {{ planName(plan) }} 账号</b>
-            <small v-if="sizing > rows.length"
-              >理论上需补 {{ sizing - rows.length }} 个 · 先核对实际用量</small
-            >
-            <small v-else-if="risk">周总量够用，仍有时段供给不足 · 优先错峰或调整重置排期</small>
-            <small v-else>按目前负载暂无需增加账号</small>
-          </div>
-          <span v-else>观测不足，暂不估算所需账号数</span>
-        </div>
       </template>
     </div>
   </ZCard>
@@ -491,8 +451,7 @@ const next = computed(
         外的请求可能使余量偏高。
       </p>
       <p>
-        账号数按当前情景的日需求乘 7，再除以目标利用率向上取整。未考虑并发与峰值。模型情景按等量
-        Token
+        模型情景按等量 Token
         在各窗消耗的百分点换算，需求和缺口都以近期组合的周份额为单位。未取得双窗样本、用量和估值换算依据的账号，不计入双窗预测。
       </p>
     </div>
@@ -581,9 +540,6 @@ const next = computed(
 .outages article {
   border-top: 1px solid var(--edge);
   padding-top: 10px;
-}
-.cost-note small {
-  display: block;
 }
 .info-body {
   overflow-wrap: anywhere;

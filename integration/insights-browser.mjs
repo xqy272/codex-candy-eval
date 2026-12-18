@@ -84,7 +84,7 @@ try {
     else {
       await frame.getByRole('combobox', { name: '套餐' }).click()
       await frame.getByRole('option', { name: /Plus/i }).click()
-      await frame.getByText('完成筛选').click()
+      await frame.getByRole('button', { name: /^筛选/ }).click()
     }
     await frame.getByRole('spinbutton').first().fill('2.4')
     await frame.getByRole('spinbutton').first().blur()
@@ -129,6 +129,12 @@ try {
       await frame.getByRole('radio', { name: '账号', exact: true }).click()
       await frame.locator('.profiles tbody tr').first().waitFor()
       await frame.locator('.cells button').first().waitFor()
+      assert.equal(await frame.getByRole('radiogroup', { name: '账号视图' }).count(), 0)
+      const schedule = frame.getByRole('button', { name: /重置排期 ·/ })
+      await schedule.click()
+      await frame.locator('#reset-list').waitFor()
+      await schedule.click()
+      await frame.locator('#reset-list').waitFor({ state: 'hidden' })
       await frame.getByRole('checkbox').first().press('Space')
       await frame.locator('.compare').waitFor()
       assert(

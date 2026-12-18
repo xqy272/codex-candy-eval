@@ -9,6 +9,7 @@ const props = defineProps<{
   limit?: Limit
   end: number
   mobile?: boolean
+  showMoney: boolean
 }>()
 const w = computed(() => props.account[props.period])
 const info = computed(() => props.limit?.[props.period])
@@ -31,6 +32,7 @@ const countdown = computed(() => {
 <template>
   <div
     class="window-balance"
+    :data-period="period"
     :class="{
       'window-faded': w.left === null,
       'window-urgent': w.limited || (w.left !== null && w.left <= 10),
@@ -46,7 +48,7 @@ const countdown = computed(() => {
         <small v-else>{{ w.reason }}</small>
       </span>
       <small :title="w.left !== null ? '预计重置 ' + time(w.reset) : w.reason">
-        {{ w.left === null ? w.age : countdown + '后' }}
+        {{ w.left === null ? w.age : countdown ? countdown + '后' : '重置未知' }}
       </small>
     </div>
     <div v-if="w.left !== null" class="limit-bar" :class="{ low: (usable ?? 0) <= 10 }">
@@ -58,19 +60,21 @@ const countdown = computed(() => {
       ></i>
     </div>
     <div v-else class="limit-bar unknown" aria-hidden="true"></div>
-    <small v-if="info && w.applies !== false" :title="info.source + ' · 本窗已计价 / 预计满额'">
-      <span class="sr">本窗已计价</span>{{ info.missing ? '部分 ' : '' }}{{ amount(info.used) }}
-      <span
-        >/ <span class="sr">预计满额</span
-        >{{ info.full === null ? '—' : '≈' + amount(info.full) }}</span
+    <template v-if="showMoney">
+      <small v-if="info && w.applies !== false" :title="info.source + ' · 本窗已计价 / 预计满额'">
+        <span class="sr">本窗已计价</span>{{ info.missing ? '部分 ' : '' }}{{ amount(info.used) }}
+        <span
+          >/ <span class="sr">预计满额</span
+          >{{ info.full === null ? '—' : '≈' + amount(info.full) }}</span
+        >
+      </small>
+      <small v-else-if="w.left !== null" class="window-date"
+        >{{ w.basis || '重置' }} {{ time(w.reset) }}</small
       >
-    </small>
-    <small v-else-if="w.left !== null" class="window-date"
-      >{{ w.basis || '重置' }} {{ time(w.reset) }}</small
-    >
-    <small v-else class="window-date">{{
-      w.applies === false ? '无此限制' : '暂无有效余量'
-    }}</small>
+      <small v-else class="window-date">{{
+        w.applies === false ? '无此限制' : '暂无有效余量'
+      }}</small>
+    </template>
   </div>
 </template>
 

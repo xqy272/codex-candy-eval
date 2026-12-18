@@ -214,15 +214,10 @@ body .z-modal-panel {
 .stat:nth-child(2) .track i {
   background: var(--teal);
 }
-.cells,
-.ticks {
+.cells {
   display: grid;
   grid-template-columns: repeat(24, minmax(0, 1fr));
   gap: 2px;
-}
-.ticks span {
-  grid-column: span 6;
-  font-size: 12px;
 }
 .cells button,
 .hourly button,

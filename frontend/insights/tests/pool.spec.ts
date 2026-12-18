@@ -509,20 +509,20 @@ test('套餐未知仍显示有效读数，排期筛选和翻页保留明细', as
   await expect(short).toContainText('6%')
   await expect(short).toContainText('实测 9 / 10')
   await page.getByRole('button', { name: /重置排期 ·/ }).click()
-  await expect(page.locator('.slots tbody button')).toHaveCount(8)
+  await expect(page.locator('.slots button')).toHaveCount(8)
   await page.screenshot({ path: '../.runtime/overview149.png', fullPage: true })
   await page
     .getByRole('group', { name: '重置排期分页' })
     .getByRole('button', { name: '下一页' })
     .click()
-  await expect(page.locator('.slots tbody button')).toHaveCount(1)
-  await page.locator('.slots tbody button').click()
+  await expect(page.locator('.slots button')).toHaveCount(1)
+  await page.locator('.slots button').click()
   await expect(page.getByRole('dialog')).toContainText('账号 9')
   await page.keyboard.press('Escape')
   await choose(page, '排期筛选', '周额度')
   await expect(page.getByText('暂无符合条件的记录')).toBeVisible()
   await choose(page, '排期筛选', '5H')
-  await expect(page.locator('.slots tbody button')).toHaveCount(8)
+  await expect(page.locator('.slots button')).toHaveCount(8)
 })
 test('窗口和低命中明细独立翻页，筛选重置页码', async ({ page }) => {
   await mount(page, 10, true)
@@ -647,7 +647,7 @@ test('组合范围、常用名单和缓存仅统计匹配账号', async ({ page 
   await page.getByRole('button', { name: /^筛选/ }).click()
   await page.getByRole('combobox', { name: '账号分组' }).click()
   await page.getByRole('option', { name: 'blue' }).click()
-  await page.getByText('完成筛选').click()
+  await page.getByRole('button', { name: /^筛选/ }).click()
   await expect(page.locator('.profiles tbody tr')).toHaveCount(2)
   await expect(page.locator('.profiles tbody tr').first()).toContainText('75%')
   await page.getByLabel('选择 账号 A').press('Space')
@@ -667,7 +667,7 @@ test('组合范围、常用名单和缓存仅统计匹配账号', async ({ page 
   await page.getByRole('button', { name: /^筛选/ }).click()
   await page.getByRole('combobox', { name: '请求活跃度' }).click()
   await page.getByRole('option', { name: '24h 有请求' }).click()
-  await page.getByText('完成筛选').click()
+  await page.getByRole('button', { name: /^筛选/ }).click()
   await expect(page.getByText(/明细请求 4/)).toBeVisible()
   await page.getByRole('button', { name: /查询额度/ }).click()
   await expect
@@ -1063,7 +1063,8 @@ test('窄屏不用横向滚动就能查看排期、缓存、低命中请求和�
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   }
   await page.getByRole('button', { name: /重置排期 ·/ }).click()
-  await check('可能恢复')
+  await expect(page.locator('.slots')).toContainText('可能恢复')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.getByRole('radio', { name: '分析', exact: true }).click()
   await check('未缓存')
   await page.getByRole('radio', { name: '低命中请求' }).click()
@@ -1121,7 +1122,10 @@ test('周窗余 3% 时满 5H 仅可用 9 美元，账面值和有效份数分开
   await expect(row.locator('.limit-amount')).toContainText('$9.00')
   await expect(row.locator('.restricted')).toHaveCount(1)
   await expect(row).toContainText('周窗限制')
+  await expect(row).not.toContainText('$291.00')
+  await page.getByRole('button', { name: '窗口金额' }).click()
   await expect(row).toContainText('$291.00')
+  await page.getByRole('button', { name: '窗口金额' }).click()
   await page.screenshot({ path: '../.runtime/accounts24.png', fullPage: true })
   await page.setViewportSize({ width: 320, height: 860 })
   await expect(row).toContainText('预计可用 $9.00')
@@ -1254,7 +1258,7 @@ test('先显示缺口和恢复，账号列表与双窗下钻和暗色布局可�
   await page.getByRole('radio', { name: '账号', exact: true }).click()
   await expect(page.locator('.profiles tbody tr').first()).toContainText('workspace')
   await expect(page.locator('.profiles tbody tr')).toHaveCount(14)
-  await page.screenshot({ path: '../.runtime/accounts27.png', fullPage: true })
+  await page.screenshot({ path: '../.runtime/accounts29-dark.png', fullPage: true })
 })
 test('后台历史失败不显示半批数据，权限失败清除旧范围', async ({ page }) => {
   await page.clock.install({ time: new Date(t) })
@@ -1439,4 +1443,64 @@ test('本地用量换算在总览和账号详情一致，校准建议不自动�
   expect(
     await page.evaluate(() => (window as any).calls.filter(([p]: string[]) => p === 'api/refresh')),
   ).toEqual([])
+})
+
+test('账号直接进入列表，状态、搜索、重置排期与就地筛选保留同一批选择', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await mount(page, 14, false, true)
+  await expect(page.getByLabel('目标周利用率')).toHaveCount(0)
+  await expect(page.getByText('查看需求推演')).toHaveCount(0)
+  await page.getByRole('radio', { name: '账号', exact: true }).click()
+  await expect(page.getByRole('radiogroup', { name: '账号视图' })).toHaveCount(0)
+  const rows = page.locator('.profiles tbody tr')
+  await expect(rows).toHaveCount(14)
+  await expect(rows.first()).toContainText('5H 受限')
+  await expect(rows.nth(2).locator('.limit-amount')).toContainText('$41.00')
+  const quick = page.getByRole('group', { name: '快速查看' })
+  await expect(quick.getByRole('button', { name: /受限/ })).toContainText('2')
+  await page.screenshot({ path: '../.runtime/accounts29.png', animations: 'disabled' })
+  await quick.getByRole('button', { name: /受限/ }).click()
+  await expect(rows).toHaveCount(2)
+  await rows.first().getByRole('checkbox').press('Space')
+  await page.getByRole('button', { name: /重置排期 ·/ }).click()
+  await choose(page, '排期筛选', '可能恢复')
+  await expect(page.locator('.slots')).toContainText('2 个账号')
+  await expect(rows.first().getByRole('checkbox')).toBeChecked()
+  await page.screenshot({ path: '../.runtime/resets29.png', animations: 'disabled' })
+  await page.getByRole('button', { name: /重置排期 ·/ }).click()
+  await quick.getByRole('button', { name: /全部/ }).click()
+  await page.getByRole('button', { name: /^筛选/ }).click()
+  await expect(page.getByRole('region', { name: '筛选账号' })).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.getByRole('button', { name: /^筛选/ }).click()
+  await page.getByPlaceholder('搜索名称或 ID').fill('workspace-03')
+  await expect(rows).toHaveCount(1)
+  await page.getByPlaceholder('搜索名称或 ID').fill('')
+  await page.getByRole('button', { name: '清空选择' }).click()
+  for (const width of [1080, 960, 941, 820, 390, 320]) {
+    await page.setViewportSize({ width, height: 860 })
+    await expect
+      .poll(() =>
+        page
+          .locator('.profiles table')
+          .evaluate((el) => el.getBoundingClientRect().right <= innerWidth + 1),
+      )
+      .toBe(true)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    expect(await page.locator('.account-link').first().getAttribute('title')).toContain(
+      'workspace-01',
+    )
+    if (width === 390 || width === 960)
+      await page.screenshot({
+        path: '../.runtime/accounts29-' + width + '.png',
+        animations: 'disabled',
+      })
+  }
+  await choose(page, '账号状态', '受限 · 2')
+  await expect(rows).toHaveCount(2)
+  expect(
+    await page.evaluate(() =>
+      (window as any).calls.filter(([path]: string[]) => path === 'api/refresh'),
+    ),
+  ).toHaveLength(0)
 })

@@ -591,8 +591,6 @@ export function forecast(
     gaps,
     demand: 0,
     inferred: 0,
-    // The harmonic mean converts a pool of identical weekly budgets into baseline workloads.
-    factor: pool.length ? pool.length / pool.reduce((sum, a) => sum + 1 / a.weekFactor, 0) : 1,
   }
   if (
     !weekly ||
