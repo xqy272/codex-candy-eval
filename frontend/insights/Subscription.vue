@@ -14,6 +14,7 @@ import InfoDialog from './InfoDialog.vue'
 
 const props = defineProps<{
   narrowed?: boolean
+  efficiencyOnly?: boolean
   initialPeriod?: 1 | 7 | '5h'
   syncNumber: number
   scope: string
@@ -26,10 +27,15 @@ const props = defineProps<{
   error: string
   partial: boolean
 }>()
-const emit = defineEmits<{ show: [ids: string[], title: string]; reset: []; settings: [] }>()
+const emit = defineEmits<{
+  show: [ids: string[], title: string]
+  reset: []
+  settings: []
+  scopeKey: [id: string]
+}>()
 const compact = useCompactTable()
-const page = ref('成本与收支')
-const dimension = ref(props.initial === '共享影响' ? '业务 Key' : '账号')
+const page = ref(props.efficiencyOnly ? '额度效率' : '成本与收支')
+const dimension = ref('业务 Key')
 const days = ref<number | '5h'>(props.initialPeriod ?? 1)
 const period = computed(() => (page.value === '额度效率' && days.value === '5h' ? 1 : days.value))
 const mode = ref('自动估算')
@@ -190,14 +196,19 @@ defineExpose({ summary })
 const views = [
   { value: '成本与收支', label: '成本与额度' },
   { value: '账号交付', label: '账号交付' },
-  { value: '额度效率', label: '额度效率' },
 ]
 </script>
 <template>
   <div class="stack subscription">
     <div class="line">
       <div class="controls">
-        <ZSegmented size="small" v-model="page" aria-label="订阅视图" :options="views" />
+        <ZSegmented
+          v-if="!efficiencyOnly"
+          size="small"
+          v-model="page"
+          aria-label="订阅视图"
+          :options="views"
+        />
       </div>
       <div class="controls" v-if="reporting">
         <ZSegmented
@@ -264,8 +275,18 @@ const views = [
       <template v-else-if="report && data">
         <div class="line">
           <div class="controls">
-            <span>{{ accountsCount }} / {{ ids.length }} 个账号纳入</span>
+            <span :title="'当前范围 ' + ids.length + ' 个，付费套餐 ' + accountsCount + ' 个'"
+              >付费 {{ accountsCount }}</span
+            >
+            <small v-if="report.freeCount">Free {{ report.freeCount }} · 已排除</small>
+            <small v-if="ids.length > accountsCount + (report.freeCount ?? 0)"
+              >其他 {{ ids.length - accountsCount - (report.freeCount ?? 0) }}</small
+            >
+            <small v-if="report.retiredCount"
+              >历史 {{ report.retiredCount }} · {{ currency(report.retiredCost ?? 0) }}</small
+            >
             <ZTag>{{ report.version === null ? '目录价预览' : '价格版本 ' + report.version }}</ZTag>
+            <ZTag v-if="report.visibleHistory">按可见记录估算</ZTag>
             <ZTag v-if="report.current" type="warning">按最新设置模拟全时段</ZTag>
             <ZTag v-if="data.pricedOnly" type="warning">倍率与占比仅按已计价用量</ZTag>
             <ZTag v-if="report.estimatedBefore" type="warning">含首版价格回算</ZTag>
@@ -276,6 +297,17 @@ const views = [
           </div>
           <div class="controls">
             <InfoDialog title="计价详情">
+              <p v-if="report.inferred || report.registered">
+                在册付费账号 · 实付 {{ report.registered ?? 0 }} · 设置价 {{ report.inferred ?? 0 }}
+              </p>
+              <p v-if="report.retiredCount">
+                历史账号 {{ report.retiredCount }} 个，含设置价估算
+                {{ report.historicalInferred ?? 0 }} 个。历史补贴仅计所选时段内可核对的付费期用量。
+              </p>
+              <p v-if="(report.commonCost ?? 0) > 0.000001">
+                公共开销 {{ currency(report.commonCost ?? 0) }}，已计入全池。
+              </p>
+              <p v-if="report.retiredUsageGap">历史用量覆盖不全，交付指标仅含可见记录。</p>
               <p v-if="!clientKey && mode === '自动估算'">
                 自动估算优先采用账号实付。按约定期限摊销，超期不再摊首购，提前结束当天结清。未填期限按
                 30
@@ -355,27 +387,18 @@ const views = [
           >
           <ZButton @click="emit('reset')">切换到全部账号</ZButton>
         </div>
-        <div
-          v-if="report.retiredCount"
-          :class="{ warn: report.retiredGap || report.retiredRevenueGap }"
-        >
-          历史账号 {{ report.retiredCount }} 个 · 已计费用 {{ currency(report.retiredCost ?? 0) }}
-          <small v-if="report.retiredUsageGap">历史用量覆盖不全，交付指标仅含可见记录。</small>
-          <div v-for="(g, i) in report.gaps" :key="i">
-            尾号 {{ g.suffix }} · {{ currency(g.cost) }}
-            <span v-if="g.missing"> · 缺少采购价或起算日</span>
-            <span v-if="g.shared"> · 共享补贴待核对</span>
+        <details v-if="!efficiencyOnly && report.gaps?.length" class="audit">
+          <summary>
+            {{ report.gaps.length }} 个历史账号待核对 ·
+            {{ report.retiredGap ? '采购资料不足' : '共享补贴不完整' }}
+          </summary>
+          <div v-for="(g, i) in report.gaps" :key="i" class="controls">
+            <b>尾号 {{ g.suffix }}</b
+            ><span>{{ currency(g.cost) }}</span> <span v-if="g.missing">缺采购价或起算日</span
+            ><span v-if="g.shared">共享补贴待核对</span>
           </div>
-          <ZButton v-if="report.gaps?.length" variant="link" @click="page = '账号交付'"
-            >核对历史账号</ZButton
-          >
-        </div>
-        <small v-if="(report.commonCost ?? 0) > 0.000001"
-          >含未分配给单号的公共开销 {{ currency(report.commonCost ?? 0) }}</small
-        >
-        <small v-if="report.inferred"
-          >{{ report.inferred }} 个账号按设置价估算一次采购，超期不追加费用。</small
-        >
+          <ZButton variant="link" @click="page = '账号交付'">核对历史账号</ZButton>
+        </details>
         <ZEmpty
           v-if="!accountsCount && !report.retiredCount"
           title="范围内没有可核算的订阅"
@@ -389,9 +412,6 @@ const views = [
           />
           <template v-if="page === '成本与收支'">
             <ZCard title="个人使用成本">
-              <p v-if="!clientKey && mode === '自动估算' && report.registered" class="cost-source">
-                {{ report.registered }} 个账号按实付分摊
-              </p>
               <template #actions>
                 <div class="controls">
                   <ZButton variant="link" @click="emit('settings')">成本设置</ZButton>
@@ -554,7 +574,7 @@ const views = [
                   aria-label="收支维度"
                   v-model="dimension"
                   size="small"
-                  :options="['账号', '业务 Key', '模型'].map((value) => ({ value, label: value }))"
+                  :options="['业务 Key', '模型', '账号'].map((value) => ({ value, label: value }))"
               /></template>
               <div class="stack">
                 <small v-if="dimension === '业务 Key'"
@@ -609,6 +629,17 @@ const views = [
                         :title="row.name"
                         @click="emit('show', [row.id], '订阅账号详情')"
                         ><span class="ellipsis">{{ row.name }}</span></ZButton
+                      >
+                      <ZButton
+                        v-else-if="
+                          dimension === '业务 Key' &&
+                          !clientKey &&
+                          keys.some((k) => k.id === row.id)
+                        "
+                        variant="link"
+                        :title="'只查看 ' + row.name"
+                        @click="emit('scopeKey', row.id)"
+                        >{{ row.name }}</ZButton
                       >
                       <span v-else :title="row.name">{{ row.name }}</span>
                       <small v-if="compact && dimension === '账号'"
@@ -682,5 +713,23 @@ const views = [
 .purchase-units b {
   font-size: 19px;
   overflow-wrap: anywhere;
+}
+</style>
+
+<style scoped>
+.audit {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--signal) 6%, var(--panel));
+}
+.audit summary {
+  color: var(--signal);
+  cursor: pointer;
+  font-size: 13px;
+}
+.audit .controls {
+  margin-top: 8px;
+  gap: 14px;
+  font-size: 13px;
 }
 </style>

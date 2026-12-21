@@ -18,7 +18,7 @@ import {
   ChartNoAxesColumn,
   CircleHelp,
   Search,
-  Wallet,
+  SlidersHorizontal,
   X,
 } from '@lucide/vue'
 import { trackDialogViewport } from '../src/dialogViewport'
@@ -28,11 +28,14 @@ import type { Usage } from './data'
 import { useCompactTable } from './layout'
 import WindowBalance from './WindowBalance.vue'
 import type { Limits } from './limits'
-import { amount } from './economics'
+import { amount, economics, type Report } from './economics'
+import { costs, recomputation, purchaseRevision } from './reports'
 import HourCells from './HourCells.vue'
 import Paged from './Paged.vue'
 const props = defineProps<{
   scope?: string
+  scoped: boolean
+  loading: boolean
   now: number
   estimates: Limits
   issue: string
@@ -47,12 +50,53 @@ const emit = defineEmits<{
   pick: [ids: string[]]
   retry: []
 }>()
-const showMoney = ref(false)
+const optionsOpen = ref(false)
+const summary = ref<Report>()
+const ids = computed(() => props.items.map((p) => p.id).sort())
+watch(
+  [
+    () => JSON.stringify([props.scope, ids.value, props.end]),
+    () => props.loading,
+    recomputation,
+    purchaseRevision,
+  ],
+  async (_, __, cleanup) => {
+    let stale = false
+    cleanup(() => {
+      stale = true
+    })
+    summary.value = undefined
+    if (!props.end || props.scoped || props.loading || !ids.value.length || ids.value.length > 1000)
+      return
+    try {
+      const r = await costs(ids.value, '', props.end)
+      if (!stale && !r.partial && r.end === props.end) summary.value = r
+    } catch {
+      /* The quota and request views remain useful without a cost report. */
+    }
+  },
+  { immediate: true },
+)
+const spending = computed(
+  () =>
+    new Map(summary.value ? economics(summary.value, false).accounts.map((a) => [a.id, a]) : []),
+)
+function tokens(id: string) {
+  const stats = spending.value.get(id)?.stats
+  return stats && (stats.input || stats.output) ? stats.input + stats.output : null
+}
+const hideTokens = useCompactTable(1130)
+const hasTokens = computed(() =>
+  Array.from(spending.value.keys()).some((id) => tokens(id) !== null),
+)
+const tokenCount = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 })
 const term = ref(''),
   status = ref('全部'),
   chart = ref<Series>('requests')
 const fields = {
   available: '预计可用',
+  cost: '24h 成本',
+  tokens: '24h Token',
   requests: '请求量',
   last: '最近请求',
   share: '请求占比',
@@ -134,6 +178,9 @@ const visible = computed(() => {
     .map((p) => ({
       ...p,
       available: props.estimates.get(p.id)?.available ?? null,
+      tokens: tokens(p.id),
+      cost: spending.value.get(p.id)?.cost ?? null,
+      totals: spending.value.get(p.id)?.stats,
       reset: p.week !== null ? p.reset : null,
       shortReset: p.short !== null ? (p.a.short.reset ?? null) : null,
       recovery: p.a.recovery,
@@ -208,10 +255,6 @@ const statusText = (p: Profile) => {
 const quick = computed(() =>
   statuses.value.filter((s) => s.value === '全部' || s.value === status.value || s.count > 0),
 )
-function initials(name: string) {
-  const local = name.split('@')[0]
-  return local.match(/\d{2}$/)?.[0] || Array.from(local)[0]?.toUpperCase() || '?'
-}
 function activityCaption(p: Profile, cells: ReturnType<typeof series>) {
   if (chart.value === 'requests')
     return p.last ? '最近 ' + time(p.last) : p.requests === 0 ? '近 24h 无请求' : '最近请求未知'
@@ -228,18 +271,46 @@ const hourTitle = computed(() =>
 const compactColumns: TableColumn[] = [
   { key: 'account', kind: 'custom', label: '账号与近 24 小时用量', minWidth: 210 },
 ]
-const columns: TableColumn[] = [
-  { key: 'account', label: '账号', minWidth: 205 },
-  { key: 'short', label: '5H 剩余', minWidth: 138 },
-  { key: 'week', label: '周剩余', minWidth: 138 },
-  { key: 'available', label: '预计可用', minWidth: 100 },
-  { key: 'pattern', label: '近 24 小时', minWidth: 145 },
-  { key: 'requests', label: '请求量', minWidth: 85 },
-  { key: 'success', label: '成功率', minWidth: 90 },
-].map(
-  (c): TableColumn =>
-    c.key in fields ? { ...c, kind: 'numeric', sortable: true } : { ...c, kind: 'custom' },
-)
+const columns = computed<TableColumn[]>(() => [
+  { key: 'account', kind: 'custom', label: '账号', minWidth: 227 },
+  {
+    key: 'week',
+    kind: 'custom',
+    label: '窗口余量 · 已用 / 预计满额',
+    sortable: true,
+    minWidth: 344,
+  },
+  {
+    key: 'requests',
+    kind: 'custom',
+    label: hourTitle.value + ' · 24h',
+    sortable: true,
+    minWidth: 148,
+  },
+  { key: 'success', kind: 'custom', label: '请求质量', sortable: true, minWidth: 102 },
+  ...(!hideTokens.value && hasTokens.value
+    ? [
+        {
+          key: 'tokens',
+          kind: 'numeric' as const,
+          label: 'Token · 24h',
+          minWidth: 107,
+          sortable: true,
+        },
+      ]
+    : []),
+  ...(!props.scoped && spending.value.size
+    ? [
+        {
+          key: 'cost',
+          kind: 'numeric' as const,
+          label: '24h 成本',
+          sortable: true,
+          minWidth: 86,
+        },
+      ]
+    : []),
+])
 function sort(s?: TableSort) {
   order.value = s ? (s.key as keyof typeof fields) : 'requests'
   desc.value = s?.direction !== 'asc'
@@ -254,10 +325,6 @@ const pageKey = computed(() =>
     <div class="stack account-board">
       <div class="list-tools primary-tools">
         <div class="tool-group">
-          <h3>账号列表</h3>
-          <small class="count" :aria-busy="!usage && !error"
-            >{{ visible.length }} / {{ items.length }}</small
-          >
           <div class="query">
             <Search :size="15" aria-hidden="true" />
             <ZInput
@@ -278,34 +345,31 @@ const pageKey = computed(() =>
             v-model="status"
             :options="statuses"
           />
-          <ZSelect
-            size="small"
-            class="sort"
-            aria-label="排序依据"
-            v-model="order"
-            @change="desc = !['reset', 'shortReset', 'recovery'].includes(order)"
-            :options="Object.entries(fields).map(([value, label]) => ({ value, label }))"
-          />
-          <ZButton
-            size="small"
-            :aria-label="desc ? '从高到低' : '从低到高'"
-            :title="desc ? '从高到低' : '从低到高'"
-            @click="desc = !desc"
-          >
-            <ArrowDownWideNarrow v-if="desc" :size="15" /><ArrowUpNarrowWide v-else :size="15" />
-          </ZButton>
+          <slot name="filters" />
         </div>
+        <div v-if="!compact" class="quick" role="group" aria-label="快速查看">
+          <button
+            type="button"
+            v-for="v in quick"
+            :key="v.value"
+            :aria-pressed="status === v.value"
+            @click="status = v.value"
+          >
+            {{ v.value }} <span>{{ v.count }}</span>
+          </button>
+        </div>
+
         <div class="tool-group actions">
+          <slot name="schedule" />
           <ZButton
-            v-if="estimates.size"
             size="small"
             variant="text"
-            class="money-toggle"
-            :aria-pressed="showMoney"
-            @click="showMoney = !showMoney"
-          >
-            <Wallet :size="15" />窗口金额
-          </ZButton>
+            aria-label="排序与图表"
+            title="排序与图表"
+            :aria-expanded="optionsOpen"
+            @click="optionsOpen = !optionsOpen"
+            ><SlidersHorizontal :size="15"
+          /></ZButton>
           <div class="selection">
             <ZButton
               size="small"
@@ -334,17 +398,24 @@ const pageKey = computed(() =>
           </div>
         </div>
       </div>
-      <div class="list-tools view-tools">
-        <div v-if="!compact" class="quick" role="group" aria-label="快速查看">
-          <button
-            type="button"
-            v-for="v in quick"
-            :key="v.value"
-            :aria-pressed="status === v.value"
-            @click="status = v.value"
+      <div v-if="optionsOpen" class="list-tools view-tools">
+        <div class="tool-group">
+          <ZSelect
+            size="small"
+            class="sort"
+            aria-label="排序依据"
+            v-model="order"
+            @change="desc = !['reset', 'shortReset', 'recovery'].includes(order)"
+            :options="Object.entries(fields).map(([value, label]) => ({ value, label }))"
+          />
+          <ZButton
+            size="small"
+            :aria-label="desc ? '从高到低' : '从低到高'"
+            :title="desc ? '从高到低' : '从低到高'"
+            @click="desc = !desc"
           >
-            {{ v.value }} <span>{{ v.count }}</span>
-          </button>
+            <ArrowDownWideNarrow v-if="desc" :size="15" /><ArrowUpNarrowWide v-else :size="15" />
+          </ZButton>
         </div>
         <div class="tool-group graphs">
           <span class="chart-label">近 24 小时</span
@@ -415,7 +486,7 @@ const pageKey = computed(() =>
           </p>
           <b>额度估算说明</b>
           <p>
-            右上角为距重置的时间。重置仅影响对应窗口，另一窗口仍可能限制使用。开启「窗口金额」后，下方显示本窗口已计价的
+            倒计时为距重置的时间。重置仅影响对应窗口，另一窗口仍可能限制使用。每行金额分别表示该窗口已计价的
             API 等价值和满窗估值，单位为美元。仅包含可匹配的 CPR
             记录，外部使用、模型组合和缓存会影响结果。5H
             斜纹优先按近期两窗共同消耗的比例计算，配对不足时依次参考每点 Token
@@ -426,14 +497,15 @@ const pageKey = computed(() =>
             个百分点，优先本账号，再用同套餐。悬停金额查看依据。窗口重置时间不匹配时隐藏本窗金额。
           </p>
           <p>
-            预计可用取 5H 和周窗剩余金额中较小者，停用或受限时为零。未启用 5H 限额的套餐只看周窗。
+            详情中的预计可用取 5H 和周窗剩余金额中较小者，停用或受限时为零。未启用 5H
+            限额的套餐只看周窗。
           </p>
 
           <p>余量偏低指有余量的账号中，任一窗口剩余不超过 10%。一小时内重置按任一有效窗口计算。</p>
           <p>
-            请求按所选 Key 的近 24
-            小时记录统计，占比以筛选分组和套餐前为准。额度为账号共享。在小时图下方悬停查看近 24
-            小时和近 7 天的周增量，点账号查看最近请求和周利用率。— 表示缺少可用数据。
+            请求按当前范围的近 24
+            小时记录统计，占比以筛选分组和套餐前为准。额度为账号共享。点账号查看最近请求、周增量与周利用率。—
+            表示缺少可用数据。
           </p>
         </div>
       </ZDialog>
@@ -444,7 +516,7 @@ const pageKey = computed(() =>
         <ZTable
           class="profiles"
           :stripe="false"
-          :class="{ narrow: compact, money: showMoney }"
+          :class="{ narrow: compact }"
           size="small"
           :columns="compact ? compactColumns : columns"
           :data="rows"
@@ -460,7 +532,7 @@ const pageKey = computed(() =>
                 :model-value="selected.has(p.id)"
                 @update:model-value="toggle([p], $event)"
               />
-              <span class="monogram" aria-hidden="true">{{ initials(p.name) }}</span>
+
               <div class="identity">
                 <button
                   type="button"
@@ -487,9 +559,27 @@ const pageKey = computed(() =>
                     <i class="account-dot" :data-state="p.a.state" aria-hidden="true"></i>
                     {{ statusText(p) }}
                   </span>
-                  <span v-if="p.name.includes('@')" class="domain-small ellipsis" :title="p.name">{{
-                    p.a.row.name.slice(p.a.row.name.indexOf('@') + 1)
-                  }}</span>
+                  <span
+                    v-if="p.available != null"
+                    class="usable"
+                    :class="{ muted: !p.available }"
+                    :title="estimates.get(p.id)?.reason + ' · 预计可用 API 等价值'"
+                  >
+                    可用
+                    <b>{{ amount(p.available, '$', Number.isInteger(p.available) ? 0 : 2) }}</b>
+                  </span>
+                  <small
+                    v-if="p.a.recovery"
+                    class="recovery"
+                    :title="time(p.a.recovery) + ' 可能恢复'"
+                  >
+                    {{
+                      p.a.recovery - end < 24 * hour
+                        ? time(p.a.recovery).slice(-5)
+                        : time(p.a.recovery).split(' ')[0]
+                    }}
+                    恢复
+                  </small>
                 </div>
               </div>
             </div>
@@ -502,14 +592,9 @@ const pageKey = computed(() =>
                   :period="k"
                   :end="now"
                   :limit="estimates.get(p.id)"
-                  :show-money="showMoney"
                   mobile
                 />
               </div>
-              <b v-if="estimates.has(p.id)"
-                >预计可用 {{ amount(p.available) }} · {{ estimates.get(p.id)?.reason }}</b
-              >
-              <small v-if="p.a.recovery">可能恢复 {{ time(p.a.recovery) }}</small>
               <HourCells
                 :p="p"
                 :cells="cells"
@@ -517,71 +602,82 @@ const pageKey = computed(() =>
                 :desc-cell="descCell"
                 @open="emit('show', [p.id], $event)"
               />
-              <small>近 24h 请求 {{ format(p.requests) }} 次 · 占比 {{ pct(p.share) }}</small>
-              <small>成功率 {{ pct(p.success) }} · 缓存命中 {{ pct(p.hit) }}</small>
-              <small
-                >周重置 {{ time(p.reset) }} · 周增量 24h / 7天 {{ format(p.delta) }} /
-                {{ format(p.seven) }}</small
-              >
+              <div class="compact-metrics">
+                <span
+                  >24h <b>{{ format(p.requests) }}</b> · {{ pct(p.share) }}</span
+                >
+                <span>成功 {{ pct(p.success) }}</span
+                ><span>缓存 {{ pct(p.hit) }}</span>
+                <span v-if="p.cost != null">成本 {{ amount(p.cost, '¥') }}</span>
+              </div>
             </div>
           </template>
-          <template #header-pattern
-            ><span>{{ hourTitle }} · 24h</span></template
-          >
-          <template #pattern="{ row: { p, cells } }">
-            <HourCells
-              :p="p"
-              :cells="cells"
-              :peak="peak"
-              :desc-cell="descCell"
-              @open="emit('show', [p.id], $event)"
-            />
-            <small
-              class="heat-caption"
-              :title="
-                '周增量 24h / 7天 · ' + format(p.delta) + ' / ' + format(p.seven) + ' 个百分点'
-              "
-            >
-              {{ activityCaption(p, cells) }}
-            </small>
-          </template>
-          <template v-for="k in ['short', 'week'] as const" :key="k" #[k]="{ row: { p } }">
-            <WindowBalance
-              :account="p.a"
-              :period="k"
-              :end="now"
-              :limit="estimates.get(p.id)"
-              :show-money="showMoney"
-            />
-          </template>
-          <template #available="{ row: { p } }">
-            <div
-              class="limit-amount"
-              :class="{
-                warn: estimates.get(p.id)?.reason === '周窗限制',
-                unavailable: !p.available,
-              }"
-            >
-              <strong>{{ amount(p.available) }}</strong>
-              <small v-if="p.a.recovery" :title="'可能恢复 ' + time(p.a.recovery)"
-                >约
-                {{
-                  p.a.recovery - end < 24 * hour
-                    ? time(p.a.recovery).slice(-5)
-                    : time(p.a.recovery).split(' ')[0]
-                }}
-                恢复</small
-              >
-              <small v-else>{{ estimates.get(p.id)?.reason ?? '—' }}</small>
+          <template #week="{ row: { p } }">
+            <div class="quota-lines">
+              <WindowBalance
+                v-for="k in ['short', 'week'] as const"
+                :key="k"
+                :account="p.a"
+                :period="k"
+                :end="now"
+                :limit="estimates.get(p.id)"
+              />
             </div>
           </template>
-          <template #requests="{ row: { p } }"
-            ><b class="metric">{{ format(p.requests) }}</b
-            ><small>占比 {{ pct(p.share) }}</small></template
-          >
+          <template #requests="{ row: { p, cells } }">
+            <div class="activity" :title="activityCaption(p, cells)">
+              <div class="counts">
+                <b>{{ format(p.requests) }} 次</b><span>{{ pct(p.share) }}</span>
+                <small v-if="p.last">{{ time(p.last).slice(-5) }}</small>
+              </div>
+              <HourCells
+                :p="p"
+                :cells="cells"
+                :peak="peak"
+                :desc-cell="descCell"
+                @open="emit('show', [p.id], $event)"
+              />
+            </div>
+          </template>
           <template #success="{ row: { p } }">
-            <b class="metric" title="成功率">{{ pct(p.success) }}</b>
-            <small title="缓存命中率">缓存 {{ pct(p.hit) }}</small>
+            <div class="quality">
+              <span>成功</span
+              ><b :class="{ warn: p.success !== null && p.success < 99 }">{{ pct(p.success) }}</b>
+              <span>缓存</span><b>{{ pct(p.hit) }}</b>
+            </div>
+          </template>
+          <template #tokens="{ row: { p } }">
+            <div
+              v-if="p.tokens != null"
+              class="stacked-metric"
+              :title="format(p.tokens) + ' Token · 输入含缓存与输出'"
+            >
+              <b>{{ tokenCount.format(p.tokens) }}</b>
+              <small
+                v-if="p.totals?.priced"
+                :title="'API 等价值 · 已计价 ' + p.totals.priced + ' / ' + p.totals.count"
+                >{{ p.totals.priced === p.totals.count ? '' : '部分 '
+                }}{{ amount(p.totals.reference) }}</small
+              >
+            </div>
+            <span v-else>—</span>
+          </template>
+          <template #cost="{ row: { p } }">
+            <div class="stacked-metric">
+              <b>{{ amount(p.cost, '¥') }}</b>
+              <small
+                v-if="p.totals && p.totals.revenue > 0"
+                :title="'共享补贴 ' + amount(p.totals.revenue, '¥')"
+                >{{
+                  p.cost != null && p.totals.priced + p.totals.resolved === p.totals.count
+                    ? '净 ' + amount(p.cost - p.totals.revenue, '¥')
+                    : '补贴待核'
+                }}</small
+              >
+              <small v-else-if="hideTokens && p.tokens != null"
+                >{{ tokenCount.format(p.tokens) }} Token</small
+              >
+            </div>
           </template>
         </ZTable>
       </Paged>
@@ -656,7 +752,7 @@ const pageKey = computed(() =>
   font-variant-numeric: tabular-nums;
 }
 .account-board {
-  gap: 10px;
+  gap: 5px;
 }
 .quick {
   display: flex;
@@ -672,7 +768,7 @@ const pageKey = computed(() =>
   color: var(--muted);
   cursor: pointer;
   background: none;
-  padding: 6px 10px;
+  padding: 4px 8px;
   font: inherit;
   font-size: 13px;
   border-radius: 7px;
@@ -696,39 +792,81 @@ const pageKey = computed(() =>
   background: color-mix(in srgb, var(--accent) 13%, var(--panel));
   color: var(--accent);
 }
-.account-board .money-toggle[aria-pressed='true'] {
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 9%, var(--panel));
-}
 .primary-tools {
-  border-bottom: 1px solid var(--edge);
-  padding-bottom: 11px;
+  justify-content: flex-start;
+  gap: 14px;
 }
-.primary-tools h3 {
-  font-weight: 650;
-}
-.primary-tools .count {
-  color: var(--muted);
-  font-size: 13px;
+.primary-tools .actions {
+  margin-left: auto;
 }
 .view-tools {
-  gap: 8px;
+  padding: 6px 10px;
+  background: var(--tint);
+  border-radius: 8px;
 }
-.monogram {
-  width: 32px;
-  height: 32px;
+.quota-lines,
+.quality,
+.activity {
   display: grid;
-  place-items: center;
-  background: color-mix(in srgb, var(--accent) 10%, var(--panel));
-  color: var(--accent);
-  font-weight: 600;
-  font-size: 13px;
-  flex: none;
-  border-radius: 50%;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
 }
-.account-name:has(.status-mark[data-state='受限']) .monogram {
-  background: color-mix(in srgb, var(--signal) 10%, var(--panel));
-  color: var(--signal);
+.quality {
+  grid-template-columns: auto minmax(55px, auto);
+  align-items: center;
+  column-gap: 7px;
+  justify-content: start;
+}
+.quality span,
+.counts small,
+.counts span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.quality b {
+  text-align: right;
+  font-weight: 560;
+}
+.quality b:last-child {
+  color: var(--teal);
+}
+.activity {
+  max-width: 176px;
+  min-width: 0;
+}
+.counts,
+.compact-metrics {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.counts small {
+  margin-left: auto;
+}
+.counts span {
+  background: var(--tint);
+  padding: 0 5px;
+  border-radius: 4px;
+}
+.compact-metrics {
+  justify-content: space-between;
+  font-size: 12px;
+}
+@media (max-width: 1180px) {
+  .primary-tools {
+    gap: 4px;
+  }
+  .quick button {
+    padding: 4px 6px;
+  }
+  .query {
+    width: 154px;
+  }
+  .counts small {
+    display: none;
+  }
 }
 .domain {
   min-width: 0;
@@ -743,10 +881,6 @@ const pageKey = computed(() =>
 }
 .account-board .account-link:hover .domain {
   color: inherit;
-}
-.account-board .profiles:not(.money) :deep(.window-balance) {
-  grid-template-rows: minmax(21px, auto) 6px;
-  gap: 6px;
 }
 .account-board .profiles :deep(.window-head small),
 .account-board .profiles :deep(td small) {
@@ -768,40 +902,47 @@ const pageKey = computed(() =>
 .account-board .profiles :deep(.window-head b) {
   font-weight: 600;
 }
-.account-board .profiles :deep(.limit-amount strong) {
-  color: var(--fg);
-  font-weight: 620;
-}
-.account-board .profiles :deep(.limit-amount.warn strong) {
-  color: var(--signal);
-}
-.account-board .profiles :deep(.limit-amount.unavailable strong) {
-  color: var(--muted);
-}
 .same-name {
   flex: none;
   white-space: pre;
   font-size: 12px;
   color: var(--muted);
 }
-.domain-small {
-  display: none;
+.usable {
+  white-space: nowrap;
+  color: var(--muted);
+  border-left: 1px solid var(--edge);
+  padding-left: 7px;
+  line-height: 1.1;
 }
-@media (min-width: 941px) and (max-width: 1240px) {
-  .domain-small {
-    display: block;
-    min-width: 0;
-  }
-  .identity-info .plan-flag {
-    flex-shrink: 0;
+.usable b {
+  color: var(--fg);
+  font-weight: 650;
+}
+.usable.muted b {
+  color: var(--muted);
+}
+.identity-info .recovery {
+  white-space: nowrap;
+  margin: 0;
+}
+.stacked-metric {
+  display: grid;
+  gap: 1px;
+  line-height: 1.34;
+}
+.stacked-metric small {
+  margin: 0;
+  white-space: nowrap;
+}
+@media (min-width: 941px) and (max-width: 1320px) {
+  .identity-info .recovery {
+    display: none;
   }
 }
 @media (max-width: 1240px) {
-  .monogram {
-    display: none;
-  }
   .profiles :deep(td) {
-    padding-inline: 8px;
+    padding-inline: 6px;
   }
   .account-link .domain {
     display: none;
@@ -817,6 +958,9 @@ const pageKey = computed(() =>
   }
 }
 @media (max-width: 940px) {
+  .primary-tools .actions {
+    margin-left: 0;
+  }
   .graphs {
     justify-content: space-between;
   }
@@ -828,6 +972,9 @@ const pageKey = computed(() =>
   }
   .account-board .account-link .domain {
     display: inline;
+  }
+  .identity-info {
+    flex-wrap: wrap;
   }
   .profiles.narrow :deep(thead) {
     display: none;
@@ -843,11 +990,11 @@ const pageKey = computed(() =>
   margin-right: 3px;
 }
 .account-name {
-  gap: 10px;
+  gap: 7px;
 }
 .identity {
   display: grid;
-  gap: 5px;
+  gap: 1px;
   grid-template-columns: minmax(0, 1fr);
 }
 .identity-info,
@@ -864,7 +1011,7 @@ const pageKey = computed(() =>
   text-align: left;
   font: inherit;
   font-weight: 550;
-  font-size: 14px;
+  font-size: 13px;
   color: var(--fg);
   cursor: pointer;
   gap: 0;
@@ -873,7 +1020,7 @@ const pageKey = computed(() =>
   color: var(--accent);
 }
 .identity-info {
-  gap: 10px;
+  gap: 6px;
   color: var(--muted);
   font-size: 12px;
 }
@@ -899,7 +1046,7 @@ const pageKey = computed(() =>
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  line-height: 19px;
+  line-height: 16px;
   padding: 0 6px;
   border-radius: 5px;
   background: var(--z-color-fill-secondary);
@@ -917,11 +1064,13 @@ const pageKey = computed(() =>
   font-variant-numeric: tabular-nums;
 }
 .profiles :deep(td) {
-  padding-block: 8px;
+  padding: 2px 8px;
+  line-height: 1.25;
   border-radius: 0;
   border-bottom: 1px solid var(--edge);
 }
 .profiles :deep(th) {
+  padding-inline: 9px;
   font-size: 13px;
   color: var(--muted);
   font-weight: 500;
@@ -937,29 +1086,8 @@ const pageKey = computed(() =>
 .profiles :deep(th:nth-child(3) button) {
   justify-content: flex-start;
 }
-.metric,
-.limit-amount strong {
-  display: block;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.6;
-}
-.limit-amount strong {
-  font-size: 16px;
-}
-.limit-amount small,
-.metric + small,
-.heat-caption {
-  color: var(--muted);
-  margin-top: 4px;
-  line-height: 18px;
-}
-.heat-caption {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .profiles :deep(.window-balance) {
+  line-height: 1.2;
   gap: 4px;
   padding: 0;
 }
@@ -974,7 +1102,7 @@ const pageKey = computed(() =>
   background: var(--accent);
 }
 .profiles :deep(.cells button) {
-  height: 23px;
+  height: 15px;
 }
 .profiles :deep(.cells button:not(.blank)) {
   display: flex;
@@ -999,7 +1127,7 @@ const pageKey = computed(() =>
 .mobile-windows {
   display: grid;
   gap: 10px;
-  grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr));
 }
 .mobile-usage {
   margin-top: 8px;

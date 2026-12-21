@@ -158,6 +158,7 @@ impl Purchase {
 #[derive(Default, Serialize, Deserialize, Clone)]
 struct Service {
     first_record: Option<i64>,
+    last_usage: Option<i64>,
     first: Option<i64>,
     last: Option<i64>,
     active: BTreeSet<i64>,
@@ -199,6 +200,10 @@ impl Service {
         }
         if usage {
             self.usage += 1;
+            self.last_usage = Some(
+                self.last_usage
+                    .map_or(d.started_at_ms, |t| t.max(d.started_at_ms)),
+            );
             if let Some(q) = ledger.quote(d) {
                 self.priced += 1;
                 self.reference += q.reference;
@@ -419,6 +424,9 @@ impl Service {
             sum.usd += d.usd;
             sum.known += d.known;
             sum.usage += d.usage;
+            if d.usage > 0 {
+                sum.last_usage = d.last_usage;
+            }
             sum.priced += d.priced;
             sum.reference += d.reference;
         }
@@ -651,6 +659,7 @@ pub(super) async fn read(
         "priced":service.priced,"reference":service.reference,"usd":service.usd,"known":service.known,"usage":service.usage,"cycles":cycles,"finished":h.finished,
         "gaps":h.gaps,"early":h.early,"rollbacks":h.rollbacks,"resets":h.resets.iter().rev().take(64).collect::<Vec<_>>()});
         row["firstRecord"] = json!(service.first_record);
+        row["lastUsage"] = json!(service.last_usage);
         row["quotaDeferred"] = json!(summary);
         row["scanStart"] = json!(resume);
         row["cacheError"] = json!(failed || cache_errors.contains(&id));
@@ -686,7 +695,16 @@ async fn recover(host: &HostClient, id: &str, offset: i64) -> Result<Value, Plug
         .unwrap_or(day(now, offset));
     let first = row["purchase"]["start"].as_i64().unwrap_or(last - 365);
     let start = midnight(first.max(last - 365), offset);
-    let end = now.min(midnight(last + 1, offset));
+    let mut end = now.min(midnight(last + 1, offset));
+    if row["identity"]["freeSince"].is_number()
+        && let Some(stop) = crate::archive::paid_until(&row["identity"], &row, now)
+    {
+        end = end.min(stop);
+        if end <= start {
+            row["recovery"] = json!("missing");
+            return Ok(row);
+        }
+    }
     let (version, mut ledger) = pricing::read(host).await?;
     if version.is_some() {
         ledger.current_preview(start)?;
@@ -710,7 +728,7 @@ async fn recover(host: &HostClient, id: &str, offset: i64) -> Result<Value, Plug
     }
     let mut recovered = json!({"id":id,"version":row["version"],"defaults":row["defaults"],"today":day(now,offset),"offset":offset,
         "start":start,"end":end,"truncated":false,"partial":false,"quotaPartial":true,"quotaDeferred":true,
-        "firstRecord":s.first_record,"first":s.first,"last":s.last,"active":s.active.len(),
+        "firstRecord":s.first_record,"lastUsage":s.last_usage,"first":s.first,"last":s.last,"active":s.active.len(),
         "requests":s.requests,"success":s.success,"usage":s.usage,"input":s.input,"output":s.output,"tokens":s.tokens,
         "known":s.known,"usd":s.usd,"priced":s.priced,"reference":s.reference,"cycles":[],"early":0,"rollbacks":0,"gaps":0,
         "recovered":true});

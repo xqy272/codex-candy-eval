@@ -228,26 +228,20 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
               ><strong>{{ totals.tokenRecords ? num(totals.input + totals.output) : '—' }}</strong
               ><small>每百万 {{ money(totals.million) }} · {{ totals.active }} 活跃账号日</small>
             </div>
-            <div>
-              <span>提前结清 · 退款前</span><strong>{{ money(totals.loss) }}</strong
-              ><small>已计入成本，含后续获补号的原号</small>
-            </div>
-            <div>
-              <span>超期使用</span><strong>{{ totals.extra }} 天</strong
-              ><small>按确认结束日或末次成功日</small>
-            </div>
-            <div>
-              <span>每份实测周额度</span><strong>{{ money(totals.unit) }}</strong
-              ><small>每 $100 交付价值 {{ money(totals.hundred) }}</small>
-            </div>
           </div>
-          <small
-            >自动估算 {{ automatic.length }} 个 ·
-            {{
-              saved.length - registered.length >= 0 && category === '*'
-                ? '未计价 ' + (saved.length - registered.length) + ' 个 · '
-                : ''
-            }}实付优先，按首次成功日估算一次采购，超期不推断续费。不含固定费用与共享补贴。</small
+          <details v-if="registered.length">
+            <summary>
+              采购明细 · 估算 {{ automatic.length }} 个 · 超期 {{ totals.extra }} 天
+            </summary>
+            <div class="controls">
+              <span>提前结清 {{ money(totals.loss) }}（已计入，退款前）</span>
+              <span v-if="totals.unit != null">每份周额度 {{ money(totals.unit) }}</span>
+              <span v-if="totals.hundred != null">每 $100 交付 {{ money(totals.hundred) }}</span>
+              <small>按首次成功日估一笔，实付优先。超期不续摊，不含固定开销与共享补贴。</small>
+            </div>
+          </details>
+          <small v-if="category === '*' && saved.length > registered.length"
+            >未计价 {{ saved.length - registered.length }} 个</small
           >
           <small v-if="totals.unknownPrice || totals.undated" class="warn"
             >原号缺价 {{ totals.unknownPrice }} 个，缺购入日
@@ -305,7 +299,7 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
           placeholder="搜索名称、ID、备注或批次"
           v-model="query"
         />
-        <small>点接替账号的「关联补号」，可以同时确认历史原号的结束日期。正常到期默认隐藏。</small>
+
         <Paged
           v-if="unresolved.length"
           label="历史资料"
@@ -343,7 +337,13 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
                 {{ money(g.stats.unit) }}</span
               >
             </div>
-            <div class="line" v-for="r in g.items" :key="r.id">
+            <div
+              class="line chain-member"
+              v-for="r in [...g.items].sort(
+                (a, b) => (a.purchase?.start ?? 0) - (b.purchase?.start ?? 0),
+              )"
+              :key="r.id"
+            >
               <div>
                 <ZButton variant="link" @click="open(r)">{{ name(r.id) }}</ZButton>
                 <small v-if="r.note">{{ r.note }}</small>
@@ -355,14 +355,22 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
                   {{ reasons[r.closure.reason] }} · 最后有效日 {{ dateText(r.closure.last) }} ·
                   {{ r.defaults?.[0] ? '历史价估算 ' + money(r.defaults[0]) : '原价待核对' }}
                 </small>
-                <small v-else
+                <small v-else-if="!r.purchase?.replaces"
                   >{{ r.estimated ? '估算' : '登记' }} {{ lifeStats(r).elapsed }} 天 ·
                   {{ r.purchase?.last ? '结算日均' : '截至今日平均' }}
                   {{ money(lifeStats(r).calendarCost) }}</small
                 >
                 <small v-if="r.purchase"
-                  >{{ r.estimated ? '估算' : r.purchase.replaces ? '补号' : '首购' }} ·
-                  {{ dateText(r.purchase.start) }} 至
+                  >{{
+                    r.estimated
+                      ? '估算'
+                      : r.purchase.replaces
+                        ? r.purchase.price === 0
+                          ? '免费补号'
+                          : '补号差价'
+                        : '首购'
+                  }}
+                  · {{ dateText(r.purchase.start) }} 至
                   {{ r.purchase.last ? dateText(r.purchase.last) : '未结' }} ·
                   {{
                     r.purchase.reason
@@ -436,6 +444,21 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
   </div>
 </template>
 <style scoped>
+.chain-member {
+  border-left: 2px solid var(--edge);
+  padding-left: 12px;
+  max-width: 850px;
+}
+.chain-member > div:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  align-items: center;
+}
+.chain-member > div:first-child > button {
+  flex-basis: 100%;
+  justify-content: flex-start;
+}
 .book {
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;

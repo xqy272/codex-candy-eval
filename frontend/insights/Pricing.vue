@@ -64,7 +64,7 @@ const members = computed(() =>
     (a) =>
       a.row.profile?.auth === 'oauth' &&
       a.row.profile.plan &&
-      !['free', 'unknown'].includes(a.row.profile.plan.toLowerCase()),
+      !['', 'free', 'unknown'].includes(a.row.profile.plan.trim().toLowerCase()),
   ),
 )
 const label = (id: string) => {
@@ -84,14 +84,16 @@ const keyNames = computed(() =>
 const staleKeys = computed(() =>
   draft.value.billed.filter((id) => !props.keys.some((k) => k.id === id)),
 )
+const currentIds = computed(() => new Set(members.value.map((a) => a.row.id)))
+const expiredPrices = computed(() =>
+  Object.keys(draft.value.overrides).filter((id) => !currentIds.value.has(id)),
+)
 const invalid = computed(() => {
   const c = draft.value
   if (props.scoped) return '编辑前请切换到全部账号。'
 
   if (props.disabled) return '账号读取中或不完整，请等待完成或重新读取账号。'
   if (staleKeys.value.length) return '请先移除已失效的共享 Key。'
-  if (Object.keys(c.overrides).some((id) => !members.value.some((a) => a.row.id === id)))
-    return '请先移除失效的账号采购价。'
   if (
     c.manual.some((m) => !m.model || /\s/.test(m.model)) ||
     new Set(c.manual.map((m) => m.model)).size !== c.manual.length
@@ -124,7 +126,18 @@ async function sync(save = false) {
   try {
     const next = await post<Settings>(
       'rates',
-      save ? { config: draft.value, version: data.value?.version, backfill: backfill.value } : {},
+      save
+        ? {
+            config: {
+              ...draft.value,
+              overrides: Object.fromEntries(
+                Object.entries(draft.value.overrides).filter(([id]) => currentIds.value.has(id)),
+              ),
+            },
+            version: data.value?.version,
+            backfill: backfill.value,
+          }
+        : {},
     )
     if (next.blocked) {
       failed.value = true
@@ -298,7 +311,7 @@ onMounted(() => sync())
               >{{ '已失效 · ' + id.slice(-6) }}</ZTag
             >
           </div>
-          <small>仅选择参与共享补贴的 Key，未选中的用量计为自用。</small>
+
           <h3>单独定价 · 未登记账号</h3>
           <div class="controls">
             <ZSelect
@@ -311,7 +324,15 @@ onMounted(() => sync())
             />
             <ZButton @click="addAccount" :disabled="!purchaseId">添加账号</ZButton>
           </div>
-          <div v-for="(p, id) in draft.overrides" :key="id" class="line">
+          <small v-if="expiredPrices.length"
+            >已离池 {{ expiredPrices.length }} 个 · 旧价保留在历史记录，保存时从新名单排除。</small
+          >
+          <div
+            v-for="(p, id) in draft.overrides"
+            :key="id"
+            v-show="currentIds.has(String(id))"
+            class="price-row"
+          >
             <span class="price-name">{{ label(String(id)) }}</span>
             <div class="controls">
               <ZInputNumber
@@ -427,17 +448,20 @@ onMounted(() => sync())
                 .join('、') || '无'
             }}</small
           >
-          <div v-if="Object.keys(version.config.overrides).length">
+          <details v-if="Object.keys(version.config.overrides).length">
+            <summary>单号定价 · {{ Object.keys(version.config.overrides).length }} 个</summary>
             <Paged
               :items="Object.entries(version.config.overrides)"
               label="历史采购价"
               v-slot="{ rows }"
             >
-              <small v-for="[id, p] in rows" :key="id"
-                >{{ label(id) }} · {{ amount(p.price, '¥') }} / {{ p.days }} 天</small
-              >
+              <div v-for="[id, p] in rows" :key="id" class="history-rate">
+                <span>{{ label(id) }}</span
+                ><b>{{ amount(p.price, '¥') }}</b
+                ><span>{{ p.days }} 天</span><span>{{ amount(p.price / p.days, '¥') }} / 天</span>
+              </div>
             </Paged>
-          </div>
+          </details>
         </template>
         <small v-else>尚无已保存的价格版本。下方展示当前目录。</small>
         <ZSelect
@@ -448,7 +472,7 @@ onMounted(() => sync())
           v-model="model"
           :options="models.map((value) => ({ value, label: value }))"
         />
-        <div v-for="(rates, band) in currentBook?.[model]" :key="band" class="controls">
+        <div v-for="(rates, band) in currentBook?.[model]" :key="band" class="model-rate">
           <ZTag size="small">{{ band }}</ZTag>
           <small v-for="(rate, i) in rates" :key="i"
             >{{ names[i] }} {{ amount(rate, '$', 4) }}</small
@@ -459,3 +483,46 @@ onMounted(() => sync())
     </ZCard>
   </div>
 </template>
+
+<style scoped>
+.price-row,
+.history-rate,
+.model-rate {
+  display: grid;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 0;
+  max-width: 870px;
+  grid-template-columns: minmax(0, 1fr) 390px;
+  border-bottom: 1px solid var(--edge);
+  font-variant-numeric: tabular-nums;
+}
+.history-rate {
+  grid-template-columns: minmax(0, 1fr) 74px 68px 95px;
+  overflow-wrap: anywhere;
+}
+.model-rate {
+  grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr));
+}
+.price-row .price-name {
+  min-width: 0;
+}
+.price-grid {
+  max-width: 760px;
+}
+summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+@media (max-width: 740px) {
+  .price-row {
+    grid-template-columns: 1fr;
+  }
+  .history-rate {
+    grid-template-columns: repeat(3, auto);
+  }
+  .history-rate span:first-child {
+    grid-column: 1/-1;
+  }
+}
+</style>

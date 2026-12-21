@@ -483,135 +483,138 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
         </div>
       </div></ZCard
     >
-    <ZCard title="账号交付明细" v-if="lines.length">
-      <template #actions
-        ><div class="controls">
-          <ZButton
-            variant="link"
-            :disabled="!!pending || loading || partial || !eligible.length || registering"
-            @click="openBatch"
-            >批量登记</ZButton
-          >
-          <ZInput
-            class="search"
-            type="search"
-            aria-label="搜索周期账号"
-            placeholder="账号名称或 ID"
-            clearable
-            v-model="term"
-          />
-          <ZSelect
-            class="filter"
-            aria-label="周期排序"
-            v-model="sort"
-            :options="
-              [
-                '活跃天数',
-                '统计天数',
-                '累计投入',
-                '日均支出',
-                '交付价值',
-                ...(details ? ['周额度', '每份周额度成本'] : []),
-                '成功请求',
-                '每活跃日成本',
-              ].map((value) => ({
-                label: value + (value.endsWith('成本') || value === '日均支出' ? ' ↑' : ' ↓'),
-                value,
-              }))
+    <details v-if="lines.length" class="delivery-tools">
+      <summary>交付明细与批量登记 · {{ lines.length }} 个账号</summary>
+      <ZCard title="账号交付明细">
+        <template #actions
+          ><div class="controls">
+            <ZButton
+              variant="link"
+              :disabled="!!pending || loading || partial || !eligible.length || registering"
+              @click="openBatch"
+              >批量登记</ZButton
+            >
+            <ZInput
+              class="search"
+              type="search"
+              aria-label="搜索周期账号"
+              placeholder="账号名称或 ID"
+              clearable
+              v-model="term"
+            />
+            <ZSelect
+              class="filter"
+              aria-label="周期排序"
+              v-model="sort"
+              :options="
+                [
+                  '活跃天数',
+                  '统计天数',
+                  '累计投入',
+                  '日均支出',
+                  '交付价值',
+                  ...(details ? ['周额度', '每份周额度成本'] : []),
+                  '成功请求',
+                  '每活跃日成本',
+                ].map((value) => ({
+                  label: value + (value.endsWith('成本') || value === '日均支出' ? ' ↑' : ' ↓'),
+                  value,
+                }))
+              "
+            /></div
+        ></template>
+        <Paged :items="rows" label="周期账号" :key="term + sort" v-slot="{ rows: items }">
+          <ZTable
+            :data="items"
+            :columns="
+              compact
+                ? [{ key: 'name', label: '账号与用量', kind: 'custom' }]
+                : [
+                    { key: 'name', label: '账号', kind: 'custom', minWidth: 180 },
+                    { key: 'observed', label: '统计天数', kind: 'numeric' },
+                    { key: 'active', label: '活跃天数', kind: 'numeric' },
+                    { key: 'tokens', label: '交付 Token', kind: 'numeric' },
+                    { key: 'daily', label: '日均成本', kind: 'numeric' },
+                    ...(details
+                      ? [{ key: 'shares', label: '周额度', kind: 'numeric' as const }]
+                      : []),
+                    { key: 'usd', label: '交付价值', kind: 'numeric' },
+                    { key: 'work', label: '累计投入', kind: 'numeric' },
+                  ]
             "
-          /></div
-      ></template>
-      <Paged :items="rows" label="周期账号" :key="term + sort" v-slot="{ rows: items }">
-        <ZTable
-          :data="items"
-          :columns="
-            compact
-              ? [{ key: 'name', label: '账号与用量', kind: 'custom' }]
-              : [
-                  { key: 'name', label: '账号', kind: 'custom', minWidth: 180 },
-                  { key: 'observed', label: '统计天数', kind: 'numeric' },
-                  { key: 'active', label: '活跃天数', kind: 'numeric' },
-                  { key: 'tokens', label: '交付 Token', kind: 'numeric' },
-                  { key: 'daily', label: '日均成本', kind: 'numeric' },
-                  ...(details
-                    ? [{ key: 'shares', label: '周额度', kind: 'numeric' as const }]
-                    : []),
-                  { key: 'usd', label: '交付价值', kind: 'numeric' },
-                  { key: 'work', label: '累计投入', kind: 'numeric' },
-                ]
-          "
-        >
-          <template #name="{ row }">
-            <div class="controls">
-              <ZButton
-                class="account-link"
-                type="primary"
-                variant="link"
-                :title="row.name"
-                :disabled="loading"
-                @click="selected = row.id"
-                ><span class="ellipsis">{{ row.name }}</span></ZButton
+          >
+            <template #name="{ row }">
+              <div class="controls">
+                <ZButton
+                  class="account-link"
+                  type="primary"
+                  variant="link"
+                  :title="row.name"
+                  :disabled="loading"
+                  @click="selected = row.id"
+                  ><span class="ellipsis">{{ row.name }}</span></ZButton
+                >
+              </div>
+              <small>
+                {{ row.stats.ended ? '已结束' : row.r.purchase ? '持续统计' : '自动观测' }}
+                <template v-if="failed.has(row.id)"> · 上次数据</template>
+                <template v-if="row.r.purchase?.replaces"> · 补号</template>
+                <template v-if="row.stats.extraActive">
+                  · 超期 {{ row.stats.extraActive }} 天</template
+                >
+                <template v-if="!row.enabled"> · 已停用</template>
+                <template v-if="row.limited"> · 部分数据</template>
+              </small>
+              <small v-if="details && (compact || sort.endsWith('成本'))"
+                >每活跃日 {{ amount(row.stats.activeCost, '¥') }} · 每份周额度
+                {{ amount(row.stats.shareCost, '¥') }}</small
               >
-            </div>
-            <small>
-              {{ row.stats.ended ? '已结束' : row.r.purchase ? '持续统计' : '自动观测' }}
-              <template v-if="failed.has(row.id)"> · 上次数据</template>
-              <template v-if="row.r.purchase?.replaces"> · 补号</template>
-              <template v-if="row.stats.extraActive">
-                · 超期 {{ row.stats.extraActive }} 天</template
+              <template v-if="compact"
+                ><span
+                  >统计 {{ days(row.stats.elapsed) }} · 活跃 {{ days(row.r.active) }} ·
+                  {{ row.r.tokens ? num(row.r.input + row.r.output) : '—' }} Token · 日均
+                  {{ amount(row.stats.dailyRate, '¥') }}</span
+                >
+                <small
+                  ><template v-if="details">周额度 {{ shares(row.stats.shares) }} · </template>
+                  <template v-if="row.stats.utilization !== null"
+                    >· 利用率 ≥ {{ num(row.stats.utilization) }}% </template
+                  >交付 {{ row.r.priced ? amount(row.r.reference ?? null) : '—' }} ·
+                  {{ row.r.purchase ? '投入' : '估算' }} {{ amount(row.stats.work, '¥')
+                  }}<template v-if="row.r.purchase?.last"> · 已结算</template></small
+                ></template
               >
-              <template v-if="!row.enabled"> · 已停用</template>
-              <template v-if="row.limited"> · 部分数据</template>
-            </small>
-            <small v-if="details && (compact || sort.endsWith('成本'))"
-              >每活跃日 {{ amount(row.stats.activeCost, '¥') }} · 每份周额度
-              {{ amount(row.stats.shareCost, '¥') }}</small
+            </template>
+            <template #observed="{ row }">{{ days(row.stats.elapsed) }}</template
+            ><template #active="{ row }">{{ days(row.r.active) }}</template
+            ><template #tokens="{ row }"
+              >{{ row.r.tokens ? num(row.r.input + row.r.output) : '—'
+              }}<small>{{ row.r.tokens }} / {{ row.r.usage }} 条</small></template
             >
-            <template v-if="compact"
-              ><span
-                >统计 {{ days(row.stats.elapsed) }} · 活跃 {{ days(row.r.active) }} ·
-                {{ row.r.tokens ? num(row.r.input + row.r.output) : '—' }} Token · 日均
-                {{ amount(row.stats.dailyRate, '¥') }}</span
-              >
-              <small
-                ><template v-if="details">周额度 {{ shares(row.stats.shares) }} · </template>
-                <template v-if="row.stats.utilization !== null"
-                  >· 利用率 ≥ {{ num(row.stats.utilization) }}% </template
-                >交付 {{ row.r.priced ? amount(row.r.reference ?? null) : '—' }} ·
-                {{ row.r.purchase ? '投入' : '估算' }} {{ amount(row.stats.work, '¥')
-                }}<template v-if="row.r.purchase?.last"> · 已结算</template></small
+            <template #daily="{ row }"
+              >{{ amount(row.stats.dailyRate, '¥')
+              }}<small>{{
+                row.stats.ended ? '结算' : row.stats.extraActive ? '超期平均' : '预计'
+              }}</small></template
+            >
+            <template #shares="{ row }"
+              >{{ shares(row.stats.shares)
+              }}<small v-if="row.stats.utilization !== null"
+                >利用率 ≥ {{ num(row.stats.utilization) }}%</small
               ></template
+            ><template #usd="{ row }"
+              >{{ row.r.priced ? amount(row.r.reference ?? null) : '—'
+              }}<small>现价 API · {{ row.r.priced ?? 0 }} / {{ row.r.usage }} 条</small></template
             >
-          </template>
-          <template #observed="{ row }">{{ days(row.stats.elapsed) }}</template
-          ><template #active="{ row }">{{ days(row.r.active) }}</template
-          ><template #tokens="{ row }"
-            >{{ row.r.tokens ? num(row.r.input + row.r.output) : '—'
-            }}<small>{{ row.r.tokens }} / {{ row.r.usage }} 条</small></template
-          >
-          <template #daily="{ row }"
-            >{{ amount(row.stats.dailyRate, '¥')
-            }}<small>{{
-              row.stats.ended ? '结算' : row.stats.extraActive ? '超期平均' : '预计'
-            }}</small></template
-          >
-          <template #shares="{ row }"
-            >{{ shares(row.stats.shares)
-            }}<small v-if="row.stats.utilization !== null"
-              >利用率 ≥ {{ num(row.stats.utilization) }}%</small
-            ></template
-          ><template #usd="{ row }"
-            >{{ row.r.priced ? amount(row.r.reference ?? null) : '—'
-            }}<small>现价 API · {{ row.r.priced ?? 0 }} / {{ row.r.usage }} 条</small></template
-          >
-          <template #work="{ row }"
-            >{{ amount(row.stats.work, '¥') }}
-            <small v-if="row.r.purchase">实付扣退款</small>
-            <small v-else>{{ row.stats.work !== null ? '单次估算' : '未登记' }}</small>
-          </template>
-        </ZTable></Paged
-      ></ZCard
-    >
+            <template #work="{ row }"
+              >{{ amount(row.stats.work, '¥') }}
+              <small v-if="row.r.purchase">实付扣退款</small>
+              <small v-else>{{ row.stats.work !== null ? '单次估算' : '未登记' }}</small>
+            </template>
+          </ZTable></Paged
+        ></ZCard
+      >
+    </details>
     <p v-if="archiveError" class="warn">历史账号暂不可用，当前显示在册账号。</p>
     <PurchaseBook
       v-if="full && !archiveError"
@@ -722,6 +725,13 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
   </template>
 </template>
 <style scoped>
+.delivery-tools summary {
+  color: var(--accent);
+  cursor: pointer;
+  padding: 8px 12px;
+  font-weight: 550;
+}
+
 .pick {
   border-bottom: 1px solid var(--edge);
   padding-bottom: 8px;

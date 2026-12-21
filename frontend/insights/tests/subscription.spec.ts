@@ -328,7 +328,9 @@ test('按账号、Key 与模型切换，改时段后只展示最新核算', asyn
   await expect(page.locator('table')).toContainText('¥11.20')
   await page.getByRole('radio', { name: '模型', exact: true }).click()
   await expect(page.locator('table')).toContainText('astra')
-  await page.getByRole('radio', { name: '额度效率' }).click()
+  await page.getByRole('radio', { name: '分析', exact: true }).click()
+  await choose(page, '分析内容', '额度效率')
+  await choose(page, '核算时段', '近 7 天')
   await expect(page.locator('table')).toContainText('混合模型')
   await expect(page.locator('table')).toContainText('-20%')
   await expect(page.locator('.eff-day')).toHaveCount(7)
@@ -409,7 +411,8 @@ test('订阅三个视图明暗窄屏不溢出', async ({ page }) => {
     ['设置', '保存并冻结价格'],
   ]) {
     if (name === '额度效率') {
-      await page.getByRole('radio', { name: '额度效率', exact: true }).click()
+      await page.getByRole('radio', { name: '分析', exact: true }).click()
+      await choose(page, '分析内容', '额度效率')
     } else {
       await page.getByRole('radio', { name, exact: true }).click()
     }
@@ -479,6 +482,7 @@ test('账号周期编辑、实际消耗和窄屏', async ({ page }) => {
   await expect(page.getByText('自动观测 2 个')).toBeVisible()
   await expect(page.getByText('利用率 ≥ 77.5%')).toBeVisible()
   await expect(page.getByText('未用 ≤ 0.9 份')).toBeVisible()
+  await page.getByText(/交付明细与批量登记/).click()
   await expect(page.locator('table')).not.toContainText('Relay')
   await page.getByLabel('搜索周期账号').fill('West')
   await expect(page.locator('table')).not.toContainText('North')
@@ -715,14 +719,19 @@ test('全池日趋势在无数据时不伪造零，确认后才清空', async ({
   await page.getByRole('radio', { name: '设置', exact: true }).click()
   await page.getByRole('radio', { name: '数据管理' }).click()
   await page.getByRole('button', { name: '开启自动补算' }).click()
+  await expect(page.locator('.daily-chart')).toHaveCount(0)
+  await page.getByRole('radio', { name: '分析', exact: true }).click()
+  await page.getByRole('radio', { name: '趋势', exact: true }).click()
+  await choose(page, '分析内容', '日趋势')
   await expect(page.locator('.daily-chart circle')).toHaveCount(2)
   await expect(page.locator('.daily-chart g path')).toHaveCount(0)
   await expect(page.locator('table:visible')).toContainText('0.075×')
   await page.setViewportSize({ width: 320, height: 860 })
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await page.getByRole('radio', { name: '设置', exact: true }).click()
   await page.getByRole('button', { name: '清空每日汇总' }).click()
   await page.getByRole('button', { name: '取消', exact: true }).click()
-  await expect(page.locator('.daily-chart circle')).toHaveCount(2)
+  await expect(page.getByRole('button', { name: '清空每日汇总' })).toBeEnabled()
   await page.getByRole('button', { name: '清空每日汇总' }).click()
   await page.getByRole('button', { name: '清空', exact: true }).click()
   await expect(page.locator('.daily-chart')).toHaveCount(0)
@@ -784,7 +793,8 @@ test('混合区间组成与已计价金额对齐，未匹配记录仅计入全�
   r.participation = { a: [2, 86400000], b: [1, 86400000] }
   r.samples[3].stats.cost = 0.42
   await mount(page, r)
-  await page.getByRole('radio', { name: '额度效率' }).click()
+  await page.getByRole('radio', { name: '分析', exact: true }).click()
+  await choose(page, '分析内容', '额度效率')
   await page.getByRole('button', { name: '混合模型' }).click()
   const details = page.locator('.distribution').first()
   await expect(details).toContainText('10 条 · 66.7%')
@@ -796,7 +806,8 @@ test('混合区间组成与已计价金额对齐，未匹配记录仅计入全�
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.reload()
   await page.getByRole('radio', { name: '订阅', exact: true }).click()
-  await page.getByRole('radio', { name: '额度效率' }).click()
+  await page.getByRole('radio', { name: '分析', exact: true }).click()
+  await choose(page, '分析内容', '额度效率')
   await page.getByRole('button', { name: '混合模型' }).click()
   await expect(details).toContainText('$8.00')
   await page.screenshot({ path: '../.runtime/mobile25.png', fullPage: true })
@@ -896,11 +907,56 @@ test('历史补贴未知时总览显示已知成本，收支页能定位原号',
     retiredRevenueGap: true,
     gaps: [{ suffix: 'ab0019', cost: 32, missing: false, shared: true, from: t - 86400000, to: t }],
   })
+  await page.getByText(/1 个历史账号待核对/).click()
   await expect(page.getByText(/尾号 ab0019/)).toBeVisible()
   await expect(page.locator('.finance-grid')).toContainText('¥53.00')
   await page.getByRole('radio', { name: '总览', exact: true }).click()
   await expect(page.locator('.tile.highlight')).toContainText('已知期间成本')
   await expect(page.locator('.tile.highlight')).toContainText('¥53.00')
   await page.getByText('历史共享补贴待核对', { exact: true }).click()
+  await page.getByText(/1 个历史账号待核对/).click()
   await expect(page.getByText(/尾号 ab0019/)).toBeVisible()
+})
+
+test('离池单号旧价留在历史，保存时只提交当前名单', async ({ page }) => {
+  await mount(page)
+  await page.evaluate(() => {
+    const bridge = (window as any).codexProxyPlugin
+    const request = bridge.request
+    bridge.request = async (arg: any) => {
+      const response = await request(arg)
+      if (arg.path === 'api/rates' && !JSON.parse(new TextDecoder().decode(arg.body)).config) {
+        const r = JSON.parse(new TextDecoder().decode(response.body))
+        r.versions = [
+          {
+            at: Date.now(),
+            saved: Date.now(),
+            members: ['old'],
+            book: 0,
+            config: {
+              purchase: { price: 60, days: 30 },
+              overrides: { old: { price: 32, days: 24 } },
+              billed: [],
+              manual: [],
+              fixed: 0,
+              risk: 0,
+              sale: 0,
+            },
+          },
+        ]
+        response.body = new TextEncoder().encode(JSON.stringify(r)).buffer
+      }
+      return response
+    }
+  })
+  await page.getByRole('radio', { name: '设置', exact: true }).click()
+  await expect(page.getByText(/已离池 1 个/)).toBeVisible()
+  await page.getByText(/单号定价 · 1 个/).click()
+  await expect(page.locator('.history-rate')).toContainText('¥32.00')
+  await page.getByRole('button', { name: '保存并冻结价格' }).click()
+  await expect(page.getByText('已保存价格版本 1')).toBeVisible()
+  const saved = await page.evaluate(
+    () => (window as any).calls.find(([path, b]: any) => path === 'api/rates' && b.config)[1],
+  )
+  expect(saved.config.overrides).toEqual({})
 })

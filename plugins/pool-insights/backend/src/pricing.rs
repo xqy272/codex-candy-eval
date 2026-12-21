@@ -129,6 +129,12 @@ fn valid(c: &Config) -> bool {
                 && m.long.as_ref().is_none_or(valid_rates)
         })
 }
+pub fn free(profile: &Value) -> bool {
+    profile["auth"] == "oauth"
+        && profile["plan"]
+            .as_str()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("free"))
+}
 pub fn paid(profile: &Value) -> bool {
     profile["auth"] == "oauth"
         && profile["plan"]
@@ -426,6 +432,16 @@ impl Ledger {
     }
     pub(super) fn add_purchase(&mut self, id: String, p: crate::lifespan::Allocation) {
         self.registered.insert(id, p);
+    }
+    pub(super) fn clip_service(&mut self, id: &str, at: i64) {
+        // A downgrade stops service. Refunds and already confirmed adjustments
+        // keep their own dates, even outside the service interval.
+        if let Some(p) = self.registered.get_mut(id) {
+            p.end = p.end.min(at);
+        }
+        if let Some(end) = self.unknown.get_mut(id) {
+            *end = Some(end.map_or(at, |t| t.min(at)));
+        }
     }
     pub(super) fn service(&self, id: &str) -> Option<(i64, i64)> {
         self.registered.get(id).map(|p| (p.start, p.end))

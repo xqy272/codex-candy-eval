@@ -2,6 +2,8 @@
 import { ZButton, ZSegmented, ZTag } from '@codex-proxy/ui'
 import { computed, ref, watch } from 'vue'
 import { num, planName, time, windows, label, type Account } from './metrics'
+import type { Limit } from './limits'
+import { amount } from './economics'
 import type { Profile } from './portfolio'
 import type { Result } from './refresh'
 import { readDelivery } from './reports'
@@ -10,6 +12,7 @@ import type { LifeReport } from './lifespan'
 const props = defineProps<{
   a: Account
   profile?: Profile
+  estimate?: Limit
   reason: string
   receipt?: Result
   multi: boolean
@@ -78,6 +81,10 @@ function lock(v: boolean) {
     <ZSegmented v-if="!multi" v-model="tab" aria-label="账号详情" :options="sections" />
     <div v-show="tab === '概况'" class="stack">
       <div class="quota-card stack">
+        <div class="line" v-if="estimate">
+          <b>预计可用 {{ amount(estimate.available) }}</b
+          ><small>{{ estimate.reason }}</small>
+        </div>
         <div v-for="k in windows" :key="k">
           <div class="line">
             <b>{{ label[k] }}</b
@@ -92,6 +99,10 @@ function lock(v: boolean) {
             <small>{{ '观测 ' + time(a.row.quota?.observed) }}</small
             ><small>{{ a[k].reset ? time(a[k].reset) + ' 重置' : '重置时间未知' }}</small>
           </div>
+          <small v-if="estimate && a[k].applies !== false">
+            {{ estimate[k].missing ? '部分计价' : '已计价' }} {{ amount(estimate[k].used) }} ·
+            满窗估值 {{ amount(estimate[k].full) }} · {{ estimate[k].source }}
+          </small>
           <small v-if="a[k].reference">
             {{ a[k].basis
             }}{{ a[k].basis === '近期观测' ? ' · 近 30 分钟内，部分用量尚未扣减' : '' }} ·
@@ -126,6 +137,14 @@ function lock(v: boolean) {
             周利用率 · {{ profile.cycles }} 个周期<b>{{
               profile.utilization != null ? '≥ ' + num(profile.utilization) + '%' : '—'
             }}</b>
+          </div>
+        </div>
+        <div v-if="profile && source" class="profile-usage">
+          <div>
+            请求成功率<b>{{ profile.success == null ? '—' : num(profile.success) + '%' }}</b>
+          </div>
+          <div>
+            缓存命中率<b>{{ profile.hit == null ? '—' : num(profile.hit) + '%' }}</b>
           </div>
         </div>
         <p v-if="source">请求来源 · {{ source }}</p>

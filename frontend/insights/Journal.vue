@@ -57,17 +57,25 @@ const points = computed(() => {
     (_, i) => byDay.get(today - span.value + i)?.[metric.value] ?? null,
   )
   const values = result.filter((n): n is number => n !== null)
+  const begin = Math.max(
+    0,
+    result.findIndex((n) => n !== null),
+  )
+  const finish = Math.max(
+    begin,
+    result.length - 1 - [...result].reverse().findIndex((n) => n !== null),
+  )
   const max = Math.max(0, ...values),
     min = Math.min(0, ...values)
   return {
     values,
-    first: dateText(today - span.value),
-    last: dateText(today - 1),
+    first: dateText(today - span.value + begin),
+    last: dateText(today - span.value + finish),
     dots: result.map((v, i) =>
       v === null
         ? null
         : {
-            x: 5 + (i * 990) / (span.value - 1),
+            x: begin === finish ? 500 : 5 + ((i - begin) * 990) / (finish - begin),
             y: 132 - (122 * (v - min)) / (max - min || 1),
             v,
             date: dateText(today - span.value + i),
@@ -169,7 +177,7 @@ const fmt = (n: number) =>
         : undefined
     "
     title="全池日趋势"
-    v-if="!manage || rows.length"
+    v-if="!manage"
   >
     <template #actions
       ><div class="controls">
@@ -194,14 +202,12 @@ const fmt = (n: number) =>
       description="在「设置 → 数据管理」开启自动补算或手动重算。"
     />
     <div v-else class="stack">
-      <div class="line">
-        <span>{{ points.first }} — {{ points.last }} · UTC</span
-        ><b>{{ points.values.length }} 天有数据</b>
-      </div>
-      <div v-if="points.values.length" class="line compact-caption">
-        <span>最低 {{ fmt(Math.min(...points.values)) }}</span
-        ><span>最高 {{ fmt(Math.max(...points.values)) }}</span
-        ><b>最近 {{ fmt(points.values[points.values.length - 1]) }}</b>
+      <div class="daily-summary">
+        <b v-if="points.values.length">最近 {{ fmt(points.values[points.values.length - 1]) }}</b>
+        <span v-if="points.values.length">最低 {{ fmt(Math.min(...points.values)) }}</span>
+        <span v-if="points.values.length">最高 {{ fmt(Math.max(...points.values)) }}</span>
+        <span>{{ points.values.length }} / {{ span }} 天有数据</span>
+        <small>{{ points.first }} — {{ points.last }} · UTC</small>
       </div>
       <svg
         v-if="points.values.length"
@@ -280,3 +286,21 @@ const fmt = (n: number) =>
     </div>
   </ZCard>
 </template>
+
+<style scoped>
+.daily-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 6px 22px;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+}
+.daily-summary span,
+.daily-summary small {
+  font-size: 13px;
+  color: var(--muted);
+}
+.daily-summary b {
+  font-size: 18px;
+}
+</style>

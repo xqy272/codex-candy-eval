@@ -72,10 +72,8 @@ try {
     if (legacy) await frame.getByLabel('账号范围').selectOption(state.poolSourceId)
     else {
       await frame.locator('[aria-controls=pool-filters]').click()
-      await frame.getByRole('combobox', { name: '账号范围' }).click()
-      await frame
-        .getByRole('option', { name: new RegExp(state.poolSourceId.slice(-6) + '$') })
-        .click()
+      await choose('常用范围', 'Key fixture')
+      await frame.locator('[aria-controls=pool-filters][aria-expanded=false]').click()
     }
     await frame.getByRole('status').filter({ hasText: '3 / 3' }).waitFor()
     if (legacy) await frame.getByLabel('情景').selectOption('custom')
@@ -160,7 +158,7 @@ try {
     if (!legacy) {
       await frame.locator('[aria-controls=pool-filters]').click()
       await frame.getByRole('combobox', { name: '常用范围' }).click()
-      await frame.getByRole('option', { name: 'Fixture' }).click()
+      await frame.getByRole('option', { name: 'Fixture',exact:true }).click()
       await frame
         .getByText(/仅看已选/)
         .first()
@@ -171,11 +169,9 @@ try {
       await page.setViewportSize({ width: 1440, height: 1024 })
       await navigation.evaluate((e) => e.scrollIntoView({ block: 'center' }))
       const view = async (name) => {
-        if (name === '额度效率') {
-          await frame.getByRole('radio', { name: '额度效率', exact: true }).click()
-        } else if (['模型对比','趋势'].includes(name)) {
+        if (['模型对比','趋势','额度效率'].includes(name)) {
           await frame.getByRole('radio', { name: '分析', exact: true }).click()
-          await frame.getByRole('radio', { name: name === '趋势' ? '趋势' : '额度', exact: true }).click()
+          await frame.getByRole('radio', { name: name === '趋势' ? '趋势' : '用量', exact: true }).click()
           await frame.getByRole('combobox', { name: '分析内容' }).click()
           await frame.getByRole('option', { name, exact: true }).click()
         } else {
@@ -186,7 +182,7 @@ try {
       await frame.getByText('个人使用成本', { exact: true }).waitFor()
       await frame.getByText('切换到全部账号', { exact: true }).click()
       await frame.getByRole('status').filter({ hasText: '8 / 8' }).waitFor()
-      await frame.getByText(/3\s*\/\s*8 个账号纳入/).waitFor()
+      await frame.getByText('付费 3',{exact:true}).waitFor()
       await navigation.evaluate((e) => e.scrollIntoView({ block: 'nearest' }))
       await page.waitForTimeout(350)
       await navigation.evaluate((e) => e.scrollIntoView({ block: 'center' }))
@@ -207,11 +203,13 @@ try {
       await frame.getByText('$39.85', { exact: true }).first().waitFor()
       await page.waitForTimeout(350)
       await shot('efficiency')
+      await view('订阅')
       await view('账号交付')
       await frame.getByText('已登记 1 个', { exact: true }).waitFor()
       await frame.getByText('自动观测 2 个', { exact: true }).waitFor()
       await page.waitForTimeout(350)
       await frame.getByRole('button',{name:'读取周额度与重置'}).click()
+      await frame.getByText(/交付明细与批量登记/).click()
       await frame.getByText('周额度', {exact:true}).first().waitFor()
       await frame.locator('table').getByText(/0\.1 份/).first().waitFor()
       await shot('cycles')

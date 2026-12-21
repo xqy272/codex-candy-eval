@@ -248,15 +248,8 @@ function apply(v: View) {
   only.value = !!v.ids.length
   if (different) void load(true)
 }
-function changeKey() {
-  selected.value = '*'
-  group.value = ''
-  activity.value = 'all'
-  pick([])
-  void load(true)
-}
 function reset() {
-  apply({ name: '', key: key.value, group: '', activity: 'all', plan: '*', ids: [] })
+  apply({ name: '', key: '', group: '', activity: 'all', plan: '*', ids: [] })
 }
 const currentView = computed(() => ({
   key: key.value,
@@ -623,6 +616,27 @@ function queryMissing() {
         :options="compact ? pages.map(({ label, value }) => ({ label, value })) : pages"
       />
       <div class="controls top-actions">
+        <template v-if="!projecting && tab !== '账号' && (tab !== '设置' || key)"
+          ><ZButton
+            size="small"
+            variant="text"
+            aria-controls="pool-filters"
+            :aria-expanded="expanded"
+            @click="expanded = !expanded"
+          >
+            <ListFilter :size="15" />{{
+              key ? keys.find((k) => k.id === key)?.name || '业务 Key' : '筛选'
+            }}{{ filterCount ? ' · ' + filterCount : '' }}
+          </ZButton>
+          <ZButton
+            v-if="!expanded && (key || narrowed)"
+            variant="text"
+            size="small"
+            aria-label="清除筛选"
+            :disabled="busy"
+            @click="reset"
+            ><RotateCcw :size="14" /></ZButton
+        ></template>
         <button
           class="updated"
           aria-label="查看更新时间和设置"
@@ -676,48 +690,28 @@ function queryMissing() {
         /></ZButton>
       </div>
     </header>
-    <div class="scope-bar">
+    <div v-if="projecting" class="scope-bar">
       <div class="scope-left">
-        <ZSelect
-          v-if="!projecting"
-          class="scope"
-          size="small"
-          aria-label="账号范围"
-          v-model="key"
-          :disabled="busy"
-          @change="changeKey"
-          :filterable="keys.length > 6"
-          :options="[
-            { value: '', label: '全部 OpenAI 账号' },
-            ...keys.map((v) => ({ value: v.id, label: v.name + ' · ' + v.id.slice(-6) })),
-          ]"
-        />
-
         <ZButton
           aria-controls="pool-filters"
           :aria-expanded="expanded"
           size="small"
           variant="text"
           @click="expanded = !expanded"
-          ><template v-if="projecting"
-            >{{
-              key
-                ? keys.find((k) => k.id === key)?.name || '业务 Key'
-                : filterCount
-                  ? '已筛选账号'
-                  : '全部账号'
-            }}
-            · {{ filtered.length }}
-            <ChevronDown :size="14" :class="{ flipped: expanded }" /></template
-          ><template v-else
-            ><ListFilter :size="15" />筛选{{ filterCount ? ' · ' + filterCount : '' }}</template
-          ></ZButton
-        >
+          >{{
+            key
+              ? keys.find((k) => k.id === key)?.name || '业务 Key'
+              : filterCount
+                ? '已筛选账号'
+                : '全部账号'
+          }}
+          · {{ filtered.length }} <ChevronDown :size="14" :class="{ flipped: expanded }"
+        /></ZButton>
         <ZCheckbox v-if="picked.length" v-model="only" :disabled="busy"
           ><template #label>仅看已选 ({{ picked.length }})</template></ZCheckbox
         >
         <ZButton
-          v-if="!expanded && (narrowed || picked.length)"
+          v-if="!expanded && (key || narrowed || picked.length)"
           variant="text"
           size="small"
           aria-label="清除筛选"
@@ -727,21 +721,6 @@ function queryMissing() {
           ><RotateCcw :size="14"
         /></ZButton>
       </div>
-      <ZButton
-        v-if="tab === '账号'"
-        size="small"
-        variant="text"
-        class="schedule-toggle"
-        :aria-expanded="scheduleOpen"
-        aria-controls="reset-list"
-        @click="scheduleOpen = !scheduleOpen"
-      >
-        <CalendarClock :size="15" />重置排期 · {{ schedule.length }} 个时点
-        <span class="next-slot" v-if="!scheduleOpen && schedule.length"
-          >最近 {{ time(schedule[0][0]) }}</span
-        >
-        <ChevronDown :size="14" :class="{ flipped: scheduleOpen }" />
-      </ZButton>
       <div
         v-if="projecting && counts.some((c) => c.state === '停用' && c.ids.length)"
         class="pool-state"
@@ -811,21 +790,6 @@ function queryMissing() {
         <b>匹配 {{ filtered.length }} / {{ rows.length }} 个账号</b
         ><ZButton variant="link" @click="reset">清除筛选</ZButton>
       </div>
-      <ZSelect
-        v-if="projecting"
-        class="scope"
-        size="small"
-        aria-label="账号范围"
-        v-model="key"
-        :disabled="busy"
-        @change="changeKey"
-        :filterable="keys.length > 6"
-        :options="[
-          { value: '', label: '全部 OpenAI 账号' },
-          ...keys.map((v) => ({ value: v.id, label: v.name + ' · ' + v.id.slice(-6) })),
-        ]"
-      />
-
       <ZSelect
         v-if="plans.length > 1 || selected !== '*'"
         class="filter"
@@ -1168,6 +1132,9 @@ function queryMissing() {
       :initial="subscriptionStart"
       :initial-period="period"
       @settings="open('设置')"
+      @scope-key="
+        (id) => apply({ name: '', key: id, plan: '*', group: '', activity: 'all', ids: [] })
+      "
       :client-key="key"
       :keys="keys"
       :end="end"
@@ -1178,6 +1145,7 @@ function queryMissing() {
       @reset="apply({ name: '', key: '', plan: '*', group: '', activity: 'all', ids: [] })"
     />
     <Analysis
+      @settings="open('设置')"
       :scope="scope"
       :partial="activity !== 'all' && !!usage?.partial"
       v-model:section="analysisStart"
@@ -1212,7 +1180,49 @@ function queryMissing() {
       @pick="pick"
       @show="show"
       @retry="error ? load() : loadUsage()"
-    />
+      :scoped="!!key"
+      :loading="!!status || busy || !!error"
+    >
+      <template #filters
+        ><ZButton
+          size="small"
+          variant="text"
+          aria-controls="pool-filters"
+          :aria-expanded="expanded"
+          @click="expanded = !expanded"
+        >
+          <ListFilter :size="15" />{{
+            key ? keys.find((k) => k.id === key)?.name || '业务 Key' : '筛选'
+          }}{{ filterCount ? ' · ' + filterCount : '' }}
+        </ZButton>
+        <ZButton
+          v-if="!expanded && (key || narrowed)"
+          variant="text"
+          size="small"
+          aria-label="清除筛选"
+          :disabled="busy"
+          @click="reset"
+          ><RotateCcw :size="14"
+        /></ZButton>
+        <ZCheckbox v-if="picked.length" v-model="only" :disabled="busy"
+          ><template #label>仅看已选 ({{ picked.length }})</template></ZCheckbox
+        >
+      </template>
+      <template #schedule>
+        <ZButton
+          :title="schedule.length ? '最近重置 ' + time(schedule[0][0]) : '暂无重置时点'"
+          size="small"
+          variant="text"
+          class="schedule-toggle"
+          :aria-expanded="scheduleOpen"
+          aria-controls="reset-list"
+          @click="scheduleOpen = !scheduleOpen"
+        >
+          <CalendarClock :size="15" />重置排期 · {{ schedule.length }} 个时点
+          <ChevronDown :size="14" :class="{ flipped: scheduleOpen }" />
+        </ZButton>
+      </template>
+    </Accounts>
     <ZSegmented
       class="section-switch"
       v-if="tab === '设置'"
@@ -1230,10 +1240,14 @@ function queryMissing() {
       @saved="onPricingSaved"
       @reset="apply({ name: '', key: '', plan: '*', group: '', activity: 'all', ids: [] })"
     />
-    <ZCard v-if="tab === '设置' && settingsPage === '统计偏好'" title="本次浏览偏好">
+    <ZCard
+      v-if="tab === '设置' && settingsPage === '统计偏好'"
+      title="本次浏览偏好"
+      class="preferences"
+    >
       <div class="stack">
         <div class="line">
-          <span>总览 · 所选时段使用与成本</span
+          <span>总览内容</span
           ><ZSegmented
             v-model="autoSummary"
             aria-label="总览统计"
@@ -1249,10 +1263,7 @@ function queryMissing() {
             :options="frequencyOptions"
           />
         </div>
-        <small
-          >智能刷新通常每 3 分钟同步 CPR 记录，临近重置时缩短到 1
-          分钟。弹窗或输入期间暂停。手动模式仍会更新本地倒计时。</small
-        >
+        <small>智能刷新每 3 分钟同步，临近重置每分钟同步。弹窗或输入期间暂停。</small>
         <div class="line">
           <span>后台重算</span
           ><ZSelect
@@ -1262,13 +1273,15 @@ function queryMissing() {
             :options="reportOptions"
           />
         </div>
-        <small
-          >页面可见时预读请求记录，并计算成本、额度、默认趋势与模型对比。固定频率按最近的账号快照重算，超过一小时需重新读取。按需计算仅在打开报表时读取。</small
-        >
-        <p>仅看额度会暂停页面预计算。刷新页面后恢复默认偏好。</p>
+        <small>按需计算只在打开报表时读取。仅看额度时暂停预计算。</small>
+        <small>刷新页面后恢复默认偏好。</small>
       </div>
     </ZCard>
-    <ZCard v-if="tab === '设置' && settingsPage === '统计偏好'" title="插件后台 · 离开页面后">
+    <ZCard
+      v-if="tab === '设置' && settingsPage === '统计偏好'"
+      title="插件后台 · 离开页面后"
+      class="preferences"
+    >
       <div class="stack">
         <p>
           首次读取全部账号后，CPR 定期维护会更新最近使用的总览数据，间隔至少 3 分钟。适用于 100
@@ -1372,6 +1385,7 @@ function queryMissing() {
         :key="a.row.id"
         :a="a"
         :profile="lookup.get(a.row.id)"
+        :estimate="estimates.get(a.row.id)"
         :reason="reason(a)"
         :stamp="stamp"
         :receipt="lastResults.get(a.row.id)"
@@ -1397,6 +1411,21 @@ function queryMissing() {
 </template>
 
 <style scoped>
+.preferences .stack {
+  max-width: 660px;
+  gap: 10px;
+}
+.preferences .line {
+  justify-content: flex-start;
+  gap: 16px;
+}
+.preferences .line > :first-child {
+  min-width: 106px;
+  font-weight: 550;
+}
+.preferences small {
+  color: var(--muted);
+}
 .blend-controls .blend-select {
   width: min(280px, 100%);
 }

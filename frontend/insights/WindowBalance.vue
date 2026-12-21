@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue'
 import { amount } from './economics'
+import { computed } from 'vue'
 import { num, time, type Account, type Period } from './metrics'
 import type { Limit } from './limits'
 const props = defineProps<{
@@ -9,10 +9,11 @@ const props = defineProps<{
   limit?: Limit
   end: number
   mobile?: boolean
-  showMoney: boolean
 }>()
 const w = computed(() => props.account[props.period])
-const info = computed(() => props.limit?.[props.period])
+const info = computed(() => (w.value.applies === false ? undefined : props.limit?.[props.period]))
+const usd = (value: number | null) =>
+  value == null ? '—' : amount(value, '$', Number.isInteger(value) ? 0 : 2)
 const usable = computed(() =>
   props.period === 'short' && props.limit?.effective != null
     ? Math.min(w.value.left ?? 0, props.limit.effective * 100)
@@ -38,13 +39,14 @@ const countdown = computed(() => {
       'window-urgent': w.limited || (w.left !== null && w.left <= 10),
     }"
   >
+    <span class="period" v-if="!mobile">{{ period === 'short' ? '5H' : '7D' }}</span>
     <div class="window-head">
-      <span
+      <span :title="w.reason || w.basis"
         ><template v-if="mobile">{{ period === 'short' ? '5H 剩余 ' : '周剩余 ' }}</template>
         <b v-if="w.left !== null" :title="w.basis"
           >{{ w.reference ? '约 ' : '' }}{{ num(w.left) }}%</b
         >
-        <b v-else-if="w.previous !== null">上次 {{ num(w.previous) }}%</b>
+        <b v-else-if="w.previous !== null">{{ mobile ? '上次 ' : '旧 ' }}{{ num(w.previous) }}%</b>
         <small v-else>{{ w.reason }}</small>
       </span>
       <small :title="w.left !== null ? '预计重置 ' + time(w.reset) : w.reason">
@@ -60,30 +62,92 @@ const countdown = computed(() => {
       ></i>
     </div>
     <div v-else class="limit-bar unknown" aria-hidden="true"></div>
-    <template v-if="showMoney">
-      <small v-if="info && w.applies !== false" :title="info.source + ' · 本窗已计价 / 预计满额'">
-        <span class="sr">本窗已计价</span>{{ info.missing ? '部分 ' : '' }}{{ amount(info.used) }}
-        <span
-          >/ <span class="sr">预计满额</span
-          >{{ info.full === null ? '—' : '≈' + amount(info.full) }}</span
-        >
-      </small>
-      <small v-else-if="w.left !== null" class="window-date"
-        >{{ w.basis || '重置' }} {{ time(w.reset) }}</small
-      >
-      <small v-else class="window-date">{{
-        w.applies === false ? '无此限制' : '暂无有效余量'
-      }}</small>
-    </template>
+    <span
+      class="window-money"
+      :title="
+        info
+          ? info.source + ' · ' + (info.missing ? '仅部分计价' : '本窗已用') + ' / 预计满额'
+          : w.applies === false
+            ? '无此窗口'
+            : '暂无窗口估值'
+      "
+    >
+      <template v-if="info">
+        <b>{{ info.missing ? '部分 ' : '' }}{{ usd(info.used) }}</b
+        ><span class="divider">/</span
+        ><span>{{ info.full === null ? '—' : '≈' + usd(info.full) }}</span>
+      </template>
+      <template v-else>—</template>
+    </span>
   </div>
 </template>
 
 <style scoped>
-.sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
+.period {
+  font-weight: 600;
+  color: var(--muted);
+  font-size: 11px;
+}
+.window-balance:has(.period) {
+  grid-template-columns: 21px 54px minmax(36px, 1fr) 75px minmax(123px, auto);
+  grid-template-rows: auto;
+  gap: 5px;
+  align-items: center;
+}
+.window-balance:has(.period) .window-head {
+  display: contents;
+}
+.window-balance:has(.period) .window-head > small {
+  grid-column: 4;
+  grid-row: 1;
+  text-align: right;
+  white-space: nowrap;
+}
+.window-balance:has(.period) .limit-bar {
+  grid-column: 3;
+  grid-row: 1;
+}
+.window-balance:has(.period) .window-head > span {
+  min-width: 0;
+  text-align: right;
   overflow: hidden;
-  clip-path: inset(50%);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 1100px) {
+  .window-balance:has(.period) {
+    grid-template-columns: 18px 51px minmax(22px, 1fr) 64px minmax(112px, auto);
+    gap: 3px;
+  }
+}
+.window-money {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.window-money b {
+  color: var(--fg);
+  font-weight: 600;
+}
+.window-money .divider {
+  opacity: 0.55;
+}
+.window-balance:has(.period) .window-money {
+  grid-row: 1;
+  grid-column: 5;
+}
+.window-balance:not(:has(.period)) .window-money {
+  justify-content: start;
+}
+@media (max-width: 1100px) {
+  .window-money {
+    gap: 3px;
+    font-size: 11px;
+  }
 }
 </style>

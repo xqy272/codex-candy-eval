@@ -112,7 +112,7 @@ fn display_hint(name: &str) -> String {
     }
 }
 type Directory = BTreeMap<String, Value>;
-async fn directory(host: &HostClient) -> Result<(Option<u64>, Directory), PluginFault> {
+pub(super) async fn directory(host: &HostClient) -> Result<(Option<u64>, Directory), PluginFault> {
     let (version, record) = get(host, "labels".into()).await?;
     let labels = if version.is_some() {
         serde_json::from_value(record["items"].clone()).map_err(|_| invalid())?
@@ -124,12 +124,20 @@ async fn directory(host: &HostClient) -> Result<(Option<u64>, Directory), Plugin
 fn observe(labels: &mut Directory, rows: &[Value], now: i64) -> bool {
     let mut changed = false;
     for row in rows {
-        if !pricing::paid(&row["profile"]) {
-            continue;
-        }
         let Some(id) = row["id"].as_str() else {
             continue;
         };
+        if !pricing::paid(&row["profile"]) {
+            if pricing::free(&row["profile"])
+                && let Some(old) = labels.get_mut(id)
+                && old["freeSince"].is_null()
+                && old["seen"].as_i64().is_some_and(|t| t < now)
+            {
+                old["freeSince"] = json!(now);
+                changed = true;
+            }
+            continue;
+        }
         let name = row["name"]
             .as_str()
             .filter(|s| *s != id)
@@ -150,7 +158,8 @@ fn observe(labels: &mut Directory, rows: &[Value], now: i64) -> bool {
         } else {
             &name
         };
-        if old["label"] != label
+        if old["freeSince"].is_number()
+            || old["label"] != label
             || old["plan"] != plan
             || old["seen"].as_i64().is_none_or(|t| now - t >= DAY)
         {
@@ -398,13 +407,32 @@ pub(super) fn project(row: &mut Value, now: i64) {
         row["schedule"] = json!(a);
     }
 }
+pub(super) fn paid_until(label: &Value, row: &Value, now: i64) -> Option<i64> {
+    let stop = label["freeSince"].as_i64().unwrap_or(now);
+    let paid_end = row["end"].as_i64().filter(|_| row["recovered"] != true);
+    paid_end
+        .into_iter()
+        .chain(label["seen"].as_i64())
+        .max()
+        .map(|at| at.min(stop))
+}
 fn decorate(row: &mut Value, id: &str, labels: &Directory, ledger: &pricing::Ledger) {
     row["identity"] = json!(labels.get(id));
     if let Some(rate) = ledger.former_price(id) {
         row["defaults"] = json!([rate["price"], rate["days"]]);
         row["formerPrice"] = rate;
     }
-    project(row, accounts::now_ms());
+    let now = accounts::now_ms();
+    project(row, now);
+    if row["identity"]["freeSince"].is_number()
+        && let Some(stop) = paid_until(&row["identity"], row, now)
+        && let Some(end) = row["schedule"]["end"].as_i64()
+    {
+        row["schedule"]["end"] = json!(end.min(stop));
+        if row["lastUsage"].as_i64().is_some_and(|t| t >= stop) {
+            row["partial"] = json!(true);
+        }
+    }
 }
 pub async fn entry(
     host: &HostClient,
@@ -568,7 +596,9 @@ mod tests {
         row["name"] = json!("older");
         assert!(!observe(&mut directory, &[row.clone()], DAY - 10));
         row["profile"]["plan"] = json!("free");
-        assert!(!observe(&mut directory, &[row], 3 * DAY));
+        assert!(observe(&mut directory, &[row.clone()], 3 * DAY));
+        assert!(!observe(&mut directory, &[row], 4 * DAY));
+        assert_eq!(directory["acct"]["freeSince"], 3 * DAY);
         assert_eq!(directory["acct"]["plan"], "plus");
         assert_eq!(directory["acct"]["seen"], DAY);
     }

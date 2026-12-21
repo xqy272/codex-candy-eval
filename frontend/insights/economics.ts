@@ -90,6 +90,9 @@ export type Report = {
   }[]
   commonCost?: number
   inferred?: number
+  freeCount?: number
+  historicalInferred?: number
+  visibleHistory?: boolean
   registered?: number
   traffic?: Performance
   hourly?: Record<number, Performance>

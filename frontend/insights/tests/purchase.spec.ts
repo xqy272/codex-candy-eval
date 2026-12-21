@@ -190,6 +190,7 @@ async function openDelivery(page: Page, batch = false) {
 
 test('批量首购逐项确认，仅写入完整且未登记账号，冲突只提示核对', async ({ page }) => {
   await openDelivery(page, true)
+  await page.getByText(/交付明细与批量登记/).click()
   await page.getByRole('button', { name: '批量登记', exact: true }).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog).toContainText('Alpha')
@@ -226,6 +227,7 @@ test('批量首购逐项确认，仅写入完整且未登记账号，冲突只�
 
 test('停用账号只填价格即可保存，追加两笔费用后读回，冲突不自动重试', async ({ page }) => {
   await openDelivery(page)
+  await page.getByText(/交付明细与批量登记/).click()
   await page.getByRole('button', { name: 'Example', exact: true }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByText('修改价格', { exact: true }).click()
@@ -656,6 +658,7 @@ test('正常到期默认隐藏，未登记历史账号可从新账号直接结�
   await page.getByRole('radio', { name: '成本与额度' }).click()
   await page.getByRole('button', { name: '重新计算', exact: true }).click()
   await page.getByRole('radio', { name: '账号交付' }).click()
+  await page.getByText(/交付明细与批量登记/).click()
   await page.getByRole('button', { name: 'Example', exact: true }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByText('关联补号', { exact: true }).click()

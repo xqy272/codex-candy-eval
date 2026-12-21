@@ -8,11 +8,13 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Historical {
     pub rows: BTreeMap<String, Value>,
     pub count: usize,
+    pub inferred: usize,
     pub cost: f64,
     pub gaps: Vec<Value>,
     pub cost_gap: bool,
     pub revenue_gap: bool,
     pub usage_gap: bool,
+    pub visible_only: bool,
 }
 
 fn resolve(ledger: &mut Ledger, id: &str, row: &Value, live: bool, offset: i64, now: i64) {
@@ -58,6 +60,7 @@ pub async fn load(
     ledger: &mut Ledger,
     members: &[String],
     full: bool,
+    profiles: &BTreeMap<String, Value>,
     offset: i64,
 ) -> Result<Historical, PluginFault> {
     if !(-720..=840).contains(&offset) {
@@ -70,6 +73,11 @@ pub async fn load(
         all.extend(archive::index(host).await?.1);
         all.extend(ledger.historical_ids());
     }
+    let directory = if full {
+        archive::directory(host).await?.1
+    } else {
+        BTreeMap::new()
+    };
     let mut history = Historical::default();
     let mut cold = Vec::new();
     for chunk in all.into_iter().collect::<Vec<_>>().chunks(8) {
@@ -101,10 +109,22 @@ pub async fn load(
                 resolve(ledger, &id, &row, live, offset, now);
             }
             if !live {
+                let label = directory.get(&id).unwrap_or(&Value::Null);
+                let free = profiles.get(&id).is_some_and(crate::pricing::free)
+                    || label["freeSince"].is_number();
+                if free {
+                    let cutoff = crate::archive::paid_until(label, &row, now);
+                    if let Some(stop) = cutoff {
+                        ledger.clip_service(&id, stop);
+                    } else if ledger.service(&id).is_none_or(|(_, until)| until > now) {
+                        // No paid evidence for an open, legacy Free record.
+                        ledger.clip_service(&id, 0);
+                    }
+                }
                 // Avoid keeping every historical quota series during the usage scan.
                 history.rows.insert(
                     id,
-                    json!({"start":row["start"],"end":row["end"],"partial":row["partial"],
+                    json!({"start":row["start"],"end":row["end"],"firstRecord":row["firstRecord"],"lastUsage":row["lastUsage"],"partial":row["partial"],
                     "truncated":row["truncated"],"usage":row["usage"]}),
                 );
             }
@@ -131,8 +151,16 @@ pub async fn load(
 }
 
 impl Historical {
-    // Only compare a period count with an archive when its whole usage fits.
-    // A historical total alone cannot establish the share of an individual key.
+    pub fn accepts(&self, ledger: &Ledger, id: &str, at: i64) -> bool {
+        if let Some((start, stop)) = ledger.service(id) {
+            return (start..stop).contains(&at);
+        }
+        ledger
+            .unknown
+            .get(id)
+            .is_some_and(|last| last.is_none_or(|end| at < end))
+            && ledger.member_cost(id, at, at + 1).1 > 0
+    }
     pub fn settle(
         &mut self,
         ledger: &Ledger,
@@ -155,13 +183,12 @@ impl Historical {
                 continue;
             }
             self.count += 1;
+            self.inferred += usize::from(ledger.inferred.contains(id));
             self.cost += amount;
             let missing = ledger.unknown.contains_key(id) && (overlap || seen > 0);
-            let verified = row["partial"] == false
-                && row["truncated"] != true
-                && row["start"].as_i64().is_some_and(|t| t <= a)
-                && row["end"].as_i64().is_some_and(|t| t >= b)
-                && row["usage"].as_u64() == Some(seen);
+            let verified = covered(row, a, b, seen);
+            self.visible_only |=
+                overlap && verified && seen > 0 && row["usage"].as_u64().is_some_and(|n| n > seen);
             let usage = overlap && !verified;
             let shared = usage && ledger.shared(a, b);
             self.cost_gap |= missing;
@@ -173,6 +200,34 @@ impl Historical {
             }
         }
     }
+}
+
+// A lifetime count is comparable only if all archived usage belongs
+// to this interval. For a narrower query report visible CPR usage only.
+fn covered(row: &Value, a: i64, b: i64, seen: u64) -> bool {
+    let Some(count) = row["usage"].as_u64() else {
+        return false;
+    };
+    let Some(start) = row["start"].as_i64() else {
+        return false;
+    };
+    let Some(end) = row["end"].as_i64() else {
+        return false;
+    };
+    if row["partial"] != false || row["truncated"] == true || start > a || end < b {
+        return false;
+    }
+    let first = row["firstRecord"].as_i64().unwrap_or(start);
+    let last = row["lastUsage"].as_i64().unwrap_or(end - 1);
+    if first >= a && last < b {
+        return count == seen;
+    }
+    if first >= b || last < a || count == 0 {
+        return seen == 0;
+    }
+    // CPR does not expose a retention guarantee. Keep the visible subtotal
+    // distinct from independently reconciled coverage in the response.
+    seen > 0 && seen <= count
 }
 
 #[cfg(test)]
@@ -199,5 +254,30 @@ mod tests {
             21 * DAY,
         );
         assert!(missing.unknown.contains_key("old"));
+    }
+
+    #[test]
+    fn history_uses_only_the_paid_intersection_and_keeps_refunds() {
+        let mut ledger = Ledger::default();
+        let mut p = lifespan::estimate(DAY, 0, Some(4), 32., 24, 10 * DAY).unwrap();
+        p.events.push((8 * DAY, -5.));
+        ledger.add_purchase("old".into(), p);
+        let h = Historical::default();
+        assert!(h.accepts(&ledger, "old", 5 * DAY - 1));
+        assert!(!h.accepts(&ledger, "old", 5 * DAY));
+        assert!(!h.accepts(&ledger, "old", DAY - 1));
+        assert!(!h.accepts(&ledger, "free", 2 * DAY));
+        ledger.clip_service("old", 3 * DAY);
+        assert!(!h.accepts(&ledger, "old", 3 * DAY));
+        assert_eq!(ledger.member_cost("old", 7 * DAY, 9 * DAY), (-5., 0));
+    }
+    #[test]
+    fn narrow_usage_does_not_need_to_equal_lifetime_count() {
+        let row = json!({"start":DAY,"end":5*DAY,"partial":false,"usage":1414,"firstRecord":DAY+1,"lastUsage":5*DAY-1});
+        assert!(covered(&row, 4 * DAY, 5 * DAY, 300));
+        assert!(!covered(&row, DAY, 5 * DAY, 300));
+        assert!(!covered(&row, 4 * DAY, 5 * DAY, 0));
+        assert!(!covered(&row, 4 * DAY, 6 * DAY, 300));
+        assert!(covered(&row, DAY, 5 * DAY, 1414));
     }
 }

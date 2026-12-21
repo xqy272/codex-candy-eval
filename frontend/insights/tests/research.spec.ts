@@ -117,7 +117,7 @@ test('模型对比按需读取，切换指标不重查，5H 窗口与窄屏可�
   await page.getByRole('radio', { name: '分析', exact: true }).click()
   const reads = () => page.evaluate(() => (window as any).researchCalls)
   expect(await reads()).toEqual([])
-  await page.getByRole('radio', { name: '额度', exact: true }).click()
+  await page.getByRole('radio', { name: '用量', exact: true }).click()
   await choose(page, '分析内容', '模型对比')
   const panel = page.locator('.research')
   await expect(panel).toContainText('中位数 $240.00')

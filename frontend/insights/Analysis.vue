@@ -13,6 +13,7 @@ import { useCompactTable } from './layout'
 import ModelResearch from './ModelResearch.vue'
 import Trends from './Trends.vue'
 import Journal from './Journal.vue'
+import Subscription from './Subscription.vue'
 import InfoDialog from './InfoDialog.vue'
 import Paged from './Paged.vue'
 import { computed, ref, watch } from 'vue'
@@ -30,12 +31,16 @@ const props = defineProps<{
   narrowed: boolean
   clientKey: string
 }>()
-const emit = defineEmits<{ show: [ids: string[], title: string]; retry: []; reset: [] }>()
+const emit = defineEmits<{
+  show: [ids: string[], title: string]
+  retry: []
+  reset: []
+  settings: []
+}>()
 const section = defineModel<string>('section', { required: true })
 const groupMap = {
-  用量: ['缓存分布', '低命中请求'],
-  额度: ['已结束窗口', '模型对比'],
-  趋势: ['趋势', '日趋势'],
+  用量: ['缓存分布', '低命中请求', '模型对比', '额度效率'],
+  趋势: ['趋势', '日趋势', '已结束窗口'],
 } as const
 const analysisGroups = Object.keys(groupMap).map((value) => ({ value, label: value }))
 const analysisGroup = ref<keyof typeof groupMap>('用量')
@@ -305,6 +310,24 @@ const compact = useCompactTable()
       <span>每日汇总仅适用于全池。</span><ZButton @click="emit('reset')">切换到全部账号</ZButton>
     </div>
   </template>
+  <Subscription
+    v-else-if="section === '额度效率'"
+    efficiency-only
+    :sync-number="0"
+    initial="额度效率"
+    :scope="scope"
+    :narrowed="narrowed"
+    :accounts="props.accounts"
+    :end="end"
+    :client-key="clientKey"
+    :keys="keys"
+    :loading="loading"
+    :error="error"
+    :partial="partial"
+    @show="(ids, title) => emit('show', ids, title)"
+    @reset="emit('reset')"
+    @settings="emit('settings')"
+  />
   <ModelResearch
     v-else-if="section === '模型对比'"
     :key="scope"

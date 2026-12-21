@@ -550,7 +550,7 @@ pub async fn report(
     let mut retired = if let Basis::Estimate(_, offset) = basis
         && automatic
     {
-        crate::settlement::load(host, &mut ledger, &members, full, offset).await?
+        crate::settlement::load(host, &mut ledger, &members, full, &profiles, offset).await?
     } else {
         crate::settlement::Historical::default()
     };
@@ -612,9 +612,17 @@ pub async fn report(
                         if let Some(id) = r.data.account_ref.as_ref()
                             && retired.rows.contains_key(id)
                         {
-                            if scan.seen.insert(r.id) && r.usage_counted {
+                            if scan.seen.insert(r.id)
+                                && r.usage_counted
+                                && retired.accepts(&ledger, id, r.data.started_at_ms)
+                            {
                                 let d = &r.data;
-                                let quote = ledger.quote(d);
+                                let quote = ledger
+                                    .calculate(d)
+                                    .map_err(|reason| {
+                                        *scan.reasons.entry(reason).or_default() += 1;
+                                    })
+                                    .ok();
                                 past.add(d, quote.as_ref(), ledger.sale(d));
                                 scan.record_day(d, quote.as_ref(), &ledger);
                                 *counts.entry(id.clone()).or_default() += 1;
@@ -774,8 +782,9 @@ pub async fn report(
     Ok(
         json!({"version":version,"start":start,"end":end,"days":days,"hours":(end-start)/history::HOUR,"window":window,"plans":plans,
         "adjustments":ledger.adjustments(start,end),"calendar":calendar,"retiredCost":retired.cost,"retiredCount":retired.count,"retiredGap":retired.cost_gap,
-        "retiredRevenueGap":retired.revenue_gap,"retiredUsageGap":retired.usage_gap,"gaps":retired.gaps,"past":past,
-        "commonCost":common,"inferred":ledger.inferred.len(),"missingProfiles":ids.len()-profiles.len(),"costs":costs,"participation":participation,"registered":members.iter().filter(|id|ledger.registered(id)&& !ledger.inferred.contains(*id)).count(),"groups":groups,"samples":samples,
+        "retiredRevenueGap":retired.revenue_gap,"retiredUsageGap":retired.usage_gap,"visibleHistory":retired.visible_only,"gaps":retired.gaps,"past":past,
+        "commonCost":common,"inferred":members.iter().filter(|id|ledger.inferred.contains(*id)).count(),
+        "historicalInferred":retired.inferred,"freeCount":profiles.values().filter(|p|pricing::free(p)).count(),"missingProfiles":ids.len()-profiles.len(),"costs":costs,"participation":participation,"registered":members.iter().filter(|id|ledger.registered(id)&& !ledger.inferred.contains(*id)).count(),"groups":groups,"samples":samples,
         "current":current,"traffic":scan.traffic.finish(),"hourly":hourly,"estimatedBefore":estimated_before,"reasons":scan.reasons,"coverage":scan.coverage,"partial":scan.partial,"duplicates":scan.duplicates}),
     )
 }
