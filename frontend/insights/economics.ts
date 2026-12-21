@@ -189,7 +189,7 @@ export function personal(a: Amounts, cost: number | null, configured: boolean, f
     rate: net !== null && own ? net / own : null,
     grossRate: valued && cost !== null && a.reference ? cost / a.reference : null,
     shared: valued && a.reference ? (100 * a.billed) / a.reference : null,
-    recovery: credited && cost ? (100 * a.revenue) / cost : null,
+    recovery: credited && cost !== null && cost > 0 ? (100 * a.revenue) / cost : null,
   }
 }
 export const factor = (n: number | null) =>
@@ -260,9 +260,13 @@ export function economics(r: Report, scoped: boolean) {
     !r.missingProfiles &&
     all.priced + all.resolved === all.count
   const revenueReady = !revenueGap && visibleCreditReady
-  // A missing archive must not erase the credits we can verify. Keep the
-  // estimate separate from confirmed amounts, ratios and exports.
-  const estimatedNet = revenueGap && visibleCreditReady && cost !== null ? cost - all.revenue : null
+  // Calculate on the visible records once. Only suppress uncertain figures in
+  // the confirmed fields, never feed estimated figures into allocations.
+  const visible = personal(all, cost, r.version !== null, !r.partial && !r.missingProfiles)
+  const estimatedNet = revenueGap ? visible.net : null
+  const pricedOnly = !!(usageGap || revenueGap || r.visibleHistory || visible.pricedOnly)
+  const estimatedRate = pricedOnly || all.fallback > 0
+  const knownCredit = !!(revenueGap || r.visibleHistory)
   const profit = revenueReady && cost !== null ? all.revenue - cost : null
   const accountMap = new Map(accounts.map((a) => [a.id, a]))
   // Allocate only within a subscription, including self use. Idle cost stays in the pool.
@@ -285,8 +289,13 @@ export function economics(r: Report, scoped: boolean) {
   const models = allocated('model')
   const units = unitCosts(cost, all, complete)
   return {
-    ...personal(all, cost, r.version !== null, !revenueGap && !r.partial && !r.missingProfiles),
-    ...(usageGap ? { own: null, rate: null, grossRate: null, shared: null } : {}),
+    ...visible,
+    ...(revenueGap ? { net: null, recovery: null } : {}),
+    ...(usageGap || revenueGap ? { own: null, rate: null, grossRate: null, shared: null } : {}),
+    visible,
+    pricedOnly,
+    estimatedRate,
+    knownCredit,
     all,
     complete,
     knownCost,

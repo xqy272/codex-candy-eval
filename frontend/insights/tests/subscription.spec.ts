@@ -946,7 +946,7 @@ test('已关联原号仅缺历史补贴时保留成本和可见净额，不要�
   await page.getByRole('radio', { name: '总览', exact: true }).click()
   await expect(page.locator('.tile.highlight')).toContainText('估算净支出')
   await expect(page.locator('.tile.highlight')).toContainText('¥7.15')
-  await page.getByText('历史补贴仅计可见记录', { exact: true }).click()
+  await page.getByRole('button', { name: '自用倍率 ≈0.3575×', exact: true }).click()
   await audit.locator('summary').click()
   await expect(audit).toContainText('尾号 4c53b4')
 })
@@ -1040,4 +1040,93 @@ test('历史窄窗口区分可见净支出与确定缺失', async ({ page }) => 
   await mount(page, r)
   await expect(page.locator('.money-grid')).toContainText('估算净支出')
   await expect(page.getByText('按可见记录估算')).toBeVisible()
+})
+
+test('历史缺口保留已计价倍率和零抵扣，总览与订阅按同一数据展示', async ({ page }) => {
+  const h = {
+    ...report,
+    costs: { a: 19.58, b: 0 },
+    retiredCount: 1,
+    retiredCost: 0.15,
+    retiredUsageGap: true,
+    retiredRevenueGap: true,
+    gaps: [
+      {
+        suffix: '4c53b4',
+        linked: true,
+        missing: false,
+        shared: true,
+        cost: 0.15,
+        from: t - 86400000,
+        to: t - 22 * 3600000,
+      },
+    ],
+    groups: [
+      {
+        ...report.groups[1],
+        stats: {
+          ...stats,
+          reference: 880.77,
+          hosted: 880.77,
+          count: 6730,
+          priced: 6541,
+          known: 6541,
+          resolved: 189,
+          billed: 0,
+          revenue: 0,
+        },
+      },
+    ],
+  }
+  await page.setViewportSize({ width: 1440, height: 840 })
+  await mount(page, h)
+  const grid = page.locator('.finance-grid')
+  await expect(grid).toContainText('全池倍率 ≈0.0224×')
+  await expect(grid).toContainText('自用倍率 ≈0.0224×')
+  await expect(grid).toContainText('已知抵扣 0%')
+  await expect(grid).not.toContainText('—')
+  await expect(page.locator('.split-track')).toHaveAccessibleName('已计价共享占比 0%')
+  await grid.screenshot({ path: '../.runtime/ratios41.png', animations: 'disabled' })
+  await page.getByRole('radio', { name: '总览', exact: true }).click()
+  const overview = page.locator('.pulse-grid')
+  await expect(overview).toContainText('自用倍率 ≈0.0224×')
+  await expect(overview).toContainText('已计价共享占比 0%')
+  await overview.screenshot({ path: '../.runtime/overview41.png', animations: 'disabled' })
+  await overview.getByRole('button', { name: /共享占比/ }).click()
+  await expect(page.locator('.split-track')).toBeVisible()
+})
+test('按可见记录区分共享用量和补贴，零分母与未定价补贴不补零', () => {
+  const h = { ...report, retiredUsageGap: true, retiredRevenueGap: true }
+  const visible = economics(h, false).visible
+  expect(visible).toMatchObject({
+    rate: 0.35,
+    grossRate: 0.175,
+    recovery: expect.closeTo((100 * 14) / 21),
+    shared: expect.closeTo((100 * 100) / 120),
+  })
+  const group = { ...report.groups[0], stats: { ...stats, revenue: 0 } }
+  expect(economics({ ...h, groups: [group] }, false).visible).toMatchObject({
+    recovery: 0,
+    rate: null,
+    shared: 100,
+  })
+  expect(economics({ ...h, costs: { a: 0, b: 0 } }, false).visible.recovery).toBeNull()
+  expect(economics({ ...h, groups: [] }, false).visible).toMatchObject({
+    rate: null,
+    shared: null,
+    grossRate: null,
+  })
+  expect(economics({ ...h, past: { ...stats, priced: 9 } }, false).visible).toMatchObject({
+    rate: null,
+    recovery: null,
+    net: null,
+  })
+  for (const flags of [{ partial: true }, { missingProfiles: 1 }, { version: null }]) {
+    expect(economics({ ...h, ...flags }, false).visible).toMatchObject({
+      rate: null,
+      shared: null,
+      grossRate: null,
+      recovery: null,
+    })
+  }
 })

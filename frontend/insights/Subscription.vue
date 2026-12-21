@@ -179,6 +179,17 @@ function summary() {
     personalRate: d.rate,
     pricedOnly: d.pricedOnly,
     sharedPercent: d.shared,
+    ...(d.estimatedRate
+      ? {
+          visibleMetrics: {
+            ownUSD: d.visible.own,
+            sharedPercent: d.visible.shared,
+            poolRate: d.visible.grossRate,
+            personalRate: d.visible.rate,
+            recoveryPercent: d.visible.recovery,
+          },
+        }
+      : {}),
     profitCNY: d.profit,
     ...(page.value === '额度效率' && !props.clientKey
       ? {
@@ -331,7 +342,7 @@ const views = [
                 与单价模拟整个时段。适合比较更改共享范围的影响，不会修改历史。
               </p>
               <p v-if="data.pricedOnly">
-                未计价请求不进入自用等价值和共享占比。缺少自用价格可能使倍率偏高。补贴不确定时净支出和自用倍率留空。
+                倍率和共享占比按可见的已计价用量计算。历史补贴不全时只扣已知补贴，估算倍率可能偏高。可见请求的补贴仍未定价时，不计算自用倍率。
               </p>
               <p v-if="report.estimatedBefore">
                 早于 {{ time(report.estimatedBefore) }} 的时段按首版价格、共享 Key
@@ -470,8 +481,13 @@ const views = [
                         : '个人净支出'
                     }}</span
                     ><strong>{{ currency(data.net ?? data.estimatedNet) }}</strong
-                    ><small v-if="data.estimatedNet !== null">仅扣已知补贴</small>
-                    <small v-else>自用倍率 {{ factor(data.rate) }}</small>
+                    ><small v-if="data.visible.rate !== null"
+                      >自用倍率 {{ data.estimatedRate ? '≈' : ''
+                      }}{{ factor(data.visible.rate) }}</small
+                    >
+                    <small v-else-if="data.visible.own === 0">无已计价自用量</small>
+                    <small v-else-if="data.visible.net === null">净额未确定</small>
+                    <small v-else>缺少自用计价</small>
                   </div>
                   <div v-if="!clientKey">
                     <span>{{
@@ -490,7 +506,11 @@ const views = [
                               (data.accounts.filter((a) => a.cost === null).length +
                                 (report.gaps?.filter((g) => g.missing).length ?? 0)) +
                               ' 个账号'
-                        : '全池倍率 ' + factor(data.grossRate)
+                        : data.visible.grossRate === null
+                          ? '无可用 API 等价值'
+                          : '全池倍率 ' +
+                            (data.pricedOnly ? '≈' : '') +
+                            factor(data.visible.grossRate)
                     }}</small>
                   </div>
                   <div>
@@ -507,7 +527,17 @@ const views = [
                           : null,
                       )
                     }}</strong
-                    ><small v-if="!clientKey">抵扣 {{ pct(data.recovery) }}</small>
+                    ><small v-if="!clientKey && data.visible.recovery !== null"
+                      >{{ data.knownCredit ? '已知抵扣' : '抵扣' }}
+                      {{ pct(data.visible.recovery) }}</small
+                    >
+                    <small v-else-if="!clientKey">{{
+                      data.cost == null
+                        ? '期间成本未确定'
+                        : data.cost <= 0
+                          ? '成本非正，未折算'
+                          : '补贴未确定'
+                    }}</small>
                   </div>
                   <div>
                     <span>API 等价值</span><strong>{{ money(reference, data.all.priced) }}</strong
@@ -539,17 +569,23 @@ const views = [
                     <b v-else>净支出 {{ currency(d.net) }}</b>
                   </div>
                 </details>
-                <div v-if="data.net !== null" class="line cost-note">
-                  <span v-if="period === 7">近 7 天日均净支出 {{ currency(data.net / 7) }}</span>
+                <div v-if="data.visible.net !== null" class="line cost-note">
+                  <span v-if="period === 7"
+                    >近 7 天日均净支出 {{ currency(data.visible.net / 7) }}</span
+                  >
                   <span v-else-if="period === '5h'">仅计近 5 小时，不外推全天</span>
                   <span
-                    >{{ currency(data.cost) }} 成本 − {{ currency(data.all.revenue) }} 共享补贴 =
-                    {{ currency(data.net) }} 净支出</span
-                  ><span>自用等价值 {{ amount(data.own) }}</span>
+                    >{{ currency(data.cost) }} 成本 − {{ currency(data.all.revenue) }}
+                    {{ data.knownCredit ? '已知补贴' : '共享补贴' }} =
+                    {{ currency(data.visible.net) }}
+                    {{ data.knownCredit ? '估算净支出' : '净支出' }}</span
+                  ><span v-if="data.visible.own !== null"
+                    >自用等价值 {{ amount(data.visible.own) }}</span
+                  >
                 </div>
               </div>
             </ZCard>
-            <ZCard v-if="!clientKey && data.shared !== null" title="共享影响">
+            <ZCard v-if="!clientKey && data.visible.shared !== null" title="共享影响">
               <template #actions
                 ><ZButton variant="link" @click="dimension = '业务 Key'"
                   >按 Key 查看</ZButton
@@ -560,20 +596,26 @@ const views = [
                   <div
                     class="track split-track"
                     role="img"
-                    :aria-label="'共享占比 ' + pct(data.shared)"
+                    :aria-label="
+                      (data.pricedOnly ? '已计价共享占比 ' : '共享占比 ') + pct(data.visible.shared)
+                    "
                   >
-                    <i :style="{ width: 100 - data.shared + '%' }" />
+                    <i :style="{ width: 100 - data.visible.shared + '%' }" />
                   </div>
                   <div class="line">
-                    <b>自用 {{ amount(data.own) }} · {{ pct(100 - data.shared) }}</b
-                    ><span>共享 {{ amount(charged) }} · {{ pct(data.shared) }}</span>
+                    <b>自用 {{ amount(data.visible.own) }} · {{ pct(100 - data.visible.shared) }}</b
+                    ><span>共享 {{ amount(charged) }} · {{ pct(data.visible.shared) }}</span>
                   </div>
                 </div>
-                <p v-if="data.cost !== null && data.own && data.rate !== null">
+                <p v-if="data.cost !== null && data.visible.own && data.visible.rate !== null">
                   假设自用量与采购不变，停止共享后自用倍率为
-                  {{ factor(data.cost / data.own) }}，当前 {{ factor(data.rate) }}。
+                  {{ data.pricedOnly ? '≈' : '' }}{{ factor(data.cost / data.visible.own) }}，当前
+                  {{ data.estimatedRate ? '≈' : '' }}{{ factor(data.visible.rate) }}。
                 </p>
-                <p>占比按 API 等价值计算，周额度由各 Key 共用。</p>
+                <p>
+                  占比按{{ data.pricedOnly ? '可见已计价记录的' : '' }} API 等价值计算，周额度由各
+                  Key 共用。
+                </p>
               </div></ZCard
             >
             <ZCard v-if="!clientKey && data.cost !== null" title="采购效率">
