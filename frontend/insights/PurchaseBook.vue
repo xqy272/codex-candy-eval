@@ -170,7 +170,10 @@ const resets = computed(() =>
       : []),
   ]),
 )
-const daily = computed(() => dailyCosts(registered.value))
+const natural = ref(false)
+const rolling = computed(() => dailyCosts(registered.value))
+const daily = computed(() => (natural.value ? dailyCosts(registered.value, offset) : rolling.value))
+const dated = computed(() => registered.value.some((r) => r.periods))
 const peak = computed(() => Math.max(0.01, ...daily.value.map((d) => Math.abs(d.total))))
 const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n)))
 </script>
@@ -209,14 +212,15 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
               >
             </div>
             <div>
-              <span>近 24 小时</span><strong>{{ money(totals.periods[0]) }}</strong
-              ><small>近 7 天日均 {{ money(totals.periods[1] / 7) }}</small>
+              <span>近 24 小时</span><strong>{{ money(dated ? totals.periods[0] : null) }}</strong
+              ><small>近 7 天日均 {{ money(dated ? totals.periods[1] / 7 : null) }}</small>
             </div>
             <div>
-              <span>近 30 天采购成本</span><strong>{{ money(totals.periods[2]) }}</strong
+              <span>近 30 天采购成本</span
+              ><strong>{{ money(dated ? totals.periods[2] : null) }}</strong
               ><small
-                >30 天日均 {{ money(totals.periods[2] / 30) }} · 已覆盖
-                {{ daily.filter((d) => d.covered).length }} 天</small
+                >30 天日均 {{ money(dated ? totals.periods[2] / 30 : null) }} · 已覆盖
+                {{ rolling.filter((d) => d.covered).length }} 天</small
               >
             </div>
             <div>
@@ -255,13 +259,24 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
           <details v-if="daily.length">
             <summary>近 30 天逐日花销 · 近 7 天合计 {{ money(totals.periods[1]) }}</summary>
             <small
-              >从截止时刻往回每 24
-              小时一行。调整包含卡费、提前结清及退款，只计一次。没有采购覆盖时仅显示已知调整。</small
+              >{{
+                natural
+                  ? '按本地自然日，今天仅计至报表截止时刻。'
+                  : '从截止时刻往回每 24 小时一行。'
+              }}调整包含卡费、提前结清及退款，只计一次。</small
+            >
+            <ZButton
+              size="small"
+              v-if="registered.every((r) => !r.purchase || r.schedule)"
+              @click="natural = !natural"
+              >{{ natural ? '查看滚动 24 小时' : '查看本地自然日' }}</ZButton
             >
             <Paged label="每日成本" :items="daily" :size="10" v-slot="{ rows }">
               <div class="day entry" v-for="d in rows" :key="d.end">
                 <div class="line">
-                  <b>{{ stamp(d.end) }} 止 · {{ d.covered }} 个账号</b
+                  <b
+                    >{{ natural ? dateText(localDay(d.start, offset)) : stamp(d.end) + ' 止' }} ·
+                    {{ d.covered }} 个账号</b
                   ><b>{{ d.covered || d.adjustment ? money(d.total) : '无覆盖' }}</b>
                 </div>
                 <div class="meter">
@@ -341,7 +356,7 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
                   {{ r.defaults?.[0] ? '历史价估算 ' + money(r.defaults[0]) : '原价待核对' }}
                 </small>
                 <small v-else
-                  >登记 {{ lifeStats(r).elapsed }} 天 ·
+                  >{{ r.estimated ? '估算' : '登记' }} {{ lifeStats(r).elapsed }} 天 ·
                   {{ r.purchase?.last ? '结算日均' : '截至今日平均' }}
                   {{ money(lifeStats(r).calendarCost) }}</small
                 >

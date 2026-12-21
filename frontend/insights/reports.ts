@@ -93,6 +93,7 @@ export function costs(
       clientKeyId: key || null,
       ...(days === '5h' ? { days: 1, hours: 5 } : { days }),
       estimate,
+      offset: -new Date().getTimezoneOffset(),
       window,
       end,
       current,
@@ -113,6 +114,7 @@ export function previousDelivery(id: string, offset: number) {
 }
 export function updateDelivery(id: string, offset: number, report?: LifeReport) {
   if (!report) {
+    archive = undefined
     invalidateReports()
     purchaseRevision.value++
     deliveryGeneration++
@@ -127,7 +129,12 @@ export function updateDelivery(id: string, offset: number, report?: LifeReport) 
 let archive: { key: string; at: number; rows: LifeReport[] } | undefined
 export async function historyRows(exclude: string[], offset: number) {
   const key = JSON.stringify([exclude, offset])
-  if (archive?.key === key && Date.now() - archive.at < 600000 && Date.now() >= archive.at)
+  if (
+    archive?.key === key &&
+    Date.now() - archive.at < 600000 &&
+    Date.now() >= archive.at &&
+    archive.rows.every((r) => Math.floor((Date.now() + r.offset * 60000) / 86400000) === r.today)
+  )
     return archive.rows
   const gen = deliveryGeneration
   const { rows } = await post<{ rows: LifeReport[] }>('purchases', { offset, exclude })

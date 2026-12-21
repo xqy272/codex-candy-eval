@@ -50,6 +50,25 @@ duplicate=dict(id="manual-"+"e"*32,archived=True,offset=480,purchase=replacement
 assert client.route("api/lifespan",duplicate)[0]==409
 assert client.route("api/lifespan",dict(duplicate,origin=end))[0]==409
 assert client.route("api/lifespan",dict(id=child,offset=480,version=saved["saved"],purchase=dict(replacement,price=5)))[0]==200
+# The lifetime projection, automatic economics and local daily calendar share a cutoff.
+ids=[r["id"] for r in after["rows"]]
+code, report=client.route("api/economics", dict(ids=ids,days=7,estimate=True,offset=480))
+assert code==200 and not report["partial"] and not report["retiredGap"], (code,report.get("gaps"))
+assert len(report["calendar"])==7 and report["calendar"][0]["day"]==today
+assert "schedule" in parent and parent["schedule"]["loss"]>0
+day=86400000
+start=parent["schedule"]["start"]
+stop=parent["schedule"]["end"]
+rate=parent["formerPrice"]["price"]/parent["formerPrice"]["days"]
+days=(min(stop,report["end"])-max(start,report["start"]))/day
+# Includes the fixture's separate 25 yuan late refund. H and its replacement
+# belong to one purchase. Only the difference is added.
+expected=days*(rate+1/3)+parent["schedule"]["loss"]-25
+assert abs(report["retiredCost"]-expected)<1e-5,(report["retiredCost"],expected)
+assert abs(report["calendar"][0]["adjustment"]-(parent["schedule"]["loss"]-25))<1e-6
+assert account not in json.dumps(report)
+print("PASS closure-only historical price, one late refund, same cutoff and seven local days")
+
 # Explicit opt-in for a normally expired account. Unrelated edits preserve existing links.
 expired="manual-"+"f"*32
 paid=dict(price=30,start=today-32,last=today-2,reason="expired",offset=480)

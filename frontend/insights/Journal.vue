@@ -165,7 +165,7 @@ const fmt = (n: number) =>
   <ZCard
     :description="
       ['net', 'rate'].includes(metric)
-        ? '日成本按已保存价格版本计算，不随实付登记变化。'
+        ? 'UTC 价格模拟，按当时的价格名单计算，不含实付更正或退款。实际逐日费用见订阅 → 账号交付。'
         : undefined
     "
     title="全池日趋势"

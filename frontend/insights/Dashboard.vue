@@ -187,9 +187,24 @@ const incomplete = computed(
       ></ZCard>
       <ZCard padding="compact"
         ><div class="tile highlight">
-          <span><Wallet :size="17" />{{ clientKey ? '共享补贴' : '个人净支出' }}</span>
+          <span
+            ><Wallet :size="17" />{{
+              clientKey
+                ? '共享补贴'
+                : totals.net === null && (totals.cost ?? totals.knownCost) !== null
+                  ? '已知期间成本'
+                  : '个人净支出'
+            }}</span
+          >
           <strong>{{
-            amount(clientKey ? (totals.revenueReady ? totals.all.revenue : null) : totals.net, '¥')
+            amount(
+              clientKey
+                ? totals.revenueReady
+                  ? totals.all.revenue
+                  : null
+                : (totals.net ?? totals.cost ?? totals.knownCost),
+              '¥',
+            )
           }}</strong>
           <small v-if="!clientKey && totals.net !== null">{{
             days === '5h'
@@ -207,12 +222,16 @@ const incomplete = computed(
           <ZButton v-else variant="link" @click="emit('open', '成本与收支')"
             >{{
               !clientKey && result.retiredGap
-                ? '历史账号待核对'
-                : !clientKey && totals.cost === null && totals.knownCost !== null
-                  ? '已知成本 ' + amount(totals.knownCost, '¥')
-                  : totals.rate === null
-                    ? '查看成本与收支'
-                    : '自用倍率 ' + factor(totals.rate)
+                ? '历史采购缺少价格或日期'
+                : !clientKey && result.retiredRevenueGap
+                  ? '历史共享补贴待核对'
+                  : !clientKey && totals.net === null && totals.cost !== null
+                    ? '共享补贴待核对'
+                    : !clientKey && totals.cost === null && totals.knownCost !== null
+                      ? '已知成本 ' + amount(totals.knownCost, '¥')
+                      : totals.rate === null
+                        ? '查看成本与收支'
+                        : '自用倍率 ' + factor(totals.rate)
             }}<ArrowUpRight :size="14"
           /></ZButton></div
       ></ZCard>

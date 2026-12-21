@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { dateText } from './lifespan'
 import { computed, ref, watch } from 'vue'
 import { ZCard, ZButton, ZSelect, ZSegmented, ZTable, ZEmpty, ZTag } from '@codex-proxy/ui'
 import { ScopeError } from './data'
@@ -148,7 +149,13 @@ function summary() {
     end: new Date(r.end).toISOString(),
     version: r.version,
     accounts: d.accounts.length,
-    partial: r.partial || props.partial || !!r.missingProfiles || !!r.retiredGap,
+    partial:
+      r.partial ||
+      props.partial ||
+      !!r.missingProfiles ||
+      !!r.retiredGap ||
+      !!r.retiredUsageGap ||
+      !!r.retiredRevenueGap,
     singleKey: !!props.clientKey,
     priced: d.all.priced,
     count: d.all.count,
@@ -313,7 +320,7 @@ const views = [
                 ><b>{{ num(n) }} 条</b>
               </div>
               <p v-if="!clientKey && data.cost === null">
-                按各版价格生效期间的名单累计成本。账号没有登记、名单外有请求或价格缺失时，只展示已知部分。成员变更后请重新保存价格。
+                自动估算按登记金额或设置价计算一次采购。缺少起算日、价格或存在周期外请求时，保留已知小计。
               </p>
               <p>
                 长输入 {{ num(data.all.long) }} 条 · 去加价
@@ -348,14 +355,29 @@ const views = [
           >
           <ZButton @click="emit('reset')">切换到全部账号</ZButton>
         </div>
-        <p v-if="report.retiredCount" class="warn">
-          另有 {{ report.retiredCount }} 个历史账号，已纳入已知费用
-          {{ currency(report.retiredCost ?? 0) }}。{{
-            report.retiredGap ? '期间交付或费用无法完整核实，全池净额暂不展示。' : ''
-          }}请在账号交付核对。
-        </p>
+        <div
+          v-if="report.retiredCount"
+          :class="{ warn: report.retiredGap || report.retiredRevenueGap }"
+        >
+          历史账号 {{ report.retiredCount }} 个 · 已计费用 {{ currency(report.retiredCost ?? 0) }}
+          <small v-if="report.retiredUsageGap">历史用量覆盖不全，交付指标仅含可见记录。</small>
+          <div v-for="(g, i) in report.gaps" :key="i">
+            尾号 {{ g.suffix }} · {{ currency(g.cost) }}
+            <span v-if="g.missing"> · 缺少采购价或起算日</span>
+            <span v-if="g.shared"> · 共享补贴待核对</span>
+          </div>
+          <ZButton v-if="report.gaps?.length" variant="link" @click="page = '账号交付'"
+            >核对历史账号</ZButton
+          >
+        </div>
+        <small v-if="(report.commonCost ?? 0) > 0.000001"
+          >含未分配给单号的公共开销 {{ currency(report.commonCost ?? 0) }}</small
+        >
+        <small v-if="report.inferred"
+          >{{ report.inferred }} 个账号按设置价估算一次采购，超期不追加费用。</small
+        >
         <ZEmpty
-          v-if="!accountsCount"
+          v-if="!accountsCount && !report.retiredCount"
           title="范围内没有可核算的订阅"
           description="API Key 上游、免费套餐和资料缺失的账号不计入订阅池。"
         />
@@ -387,9 +409,7 @@ const views = [
                   "
                 >
                   <summary>检查成本缺口</summary>
-                  <p>
-                    请检查实付登记的起止日是否覆盖请求。未登记账号按保存的名单分段累计。请核对以下账号的加入时间和采购价，名单变更后重新保存成本设置。覆盖不全时暂不计算净支出。
-                  </p>
+                  <p>请核对账号的起止日期、可见成功请求和价格。历史账号的缺口见上方。</p>
                   <div v-for="a in data.accounts.filter((a) => a.cost === null)" :key="a.id">
                     {{ accounts.find((item) => item.row.id === a.id)?.row.name || a.id }} · 已覆盖
                     {{ num((report.participation?.[a.id]?.[1] ?? 0) / 3600000) }} 小时
@@ -414,7 +434,8 @@ const views = [
                           : report.version === null
                             ? '待设置采购价'
                             : '成本记录不全 · ' +
-                              data.accounts.filter((a) => a.cost === null).length +
+                              (data.accounts.filter((a) => a.cost === null).length +
+                                (report.gaps?.filter((g) => g.missing).length ?? 0)) +
                               ' 个账号'
                         : '全池倍率 ' + factor(data.grossRate)
                     }}</small>
@@ -447,6 +468,21 @@ const views = [
                   卡费、提前结清及退款净调整
                   {{ currency(report.adjustments ?? 0) }}。逐日采购明细见账号交付。</small
                 >
+                <details v-if="!partial && report.calendar?.length">
+                  <summary>本地自然日收支 · 含截止日</summary>
+                  <small
+                    >截止日只计至报表时刻。滚动 7
+                    天还包含首日的部分时段。缺少依据的净额留空。</small
+                  >
+                  <div v-for="d in report.calendar" :key="d.day" class="line">
+                    <b>{{ dateText(d.day) }}</b>
+                    <small
+                      >摊销 {{ currency(d.regular) }} · 调整 {{ currency(d.adjustment) }} · 固定
+                      {{ currency(d.fixed) }} · 补贴 {{ currency(d.credit) }}</small
+                    >
+                    <b>净支出 {{ currency(d.net) }}</b>
+                  </div>
+                </details>
                 <div v-if="data.net !== null" class="line cost-note">
                   <span v-if="period === 7">近 7 天日均净支出 {{ currency(data.net / 7) }}</span>
                   <span v-else-if="period === '5h'">仅计近 5 小时，不外推全天</span>

@@ -123,6 +123,16 @@ async function reload(recover = false) {
   loading.value = true
   error.value = ''
   try {
+    if (uncertain.value && draft.value?.replaces) {
+      const parent = await post<LifeReport>('lifespan', {
+        id: draft.value.replaces,
+        offset,
+        archived: true,
+      })
+      if (parent.id !== draft.value.replaces) throw Error()
+      patchHistory(parent)
+      emit('originUpdated', parent)
+    }
     const value = await post<LifeReport>('lifespan', {
       id,
       offset,
@@ -132,6 +142,7 @@ async function reload(recover = false) {
     })
     if (value.id !== id || !Array.isArray(value.cycles)) throw Error()
     if (props.initial.id !== id) return
+    if (value.recovery === 'found') updateDelivery(id, offset)
     if (!value.archived) updateDelivery(id, offset, value)
     report.value = value
     alias.value = value.alias ?? ''
@@ -407,7 +418,14 @@ async function save() {
       <small v-if="report.formerPrice"
         >历史{{ report.formerPrice.individual ? '单号' : '默认' }}价
         {{ cost(report.formerPrice.price) }} / {{ report.formerPrice.days }} 天 · 价格名单保存于
-        {{ stamp(report.formerPrice.last) }}，仅供核对</small
+        {{ stamp(report.formerPrice.last)
+        }}{{
+          report.purchase
+            ? '，已由登记金额覆盖'
+            : stats.work !== null
+              ? '，已用于估算'
+              : '，待核对起算日'
+        }}</small
       >
       <small v-if="report.first != null"
         >首次成功 {{ stamp(report.first) }} · 末次成功 {{ stamp(report.last) }} · 活跃
@@ -422,20 +440,24 @@ async function save() {
       >
       <small v-if="report.closure"
         >{{ reasons[report.closure.reason] }} · 最后有效日 {{ dateText(report.closure.last) }} ·
-        尚未登记实付</small
+        {{ report.defaults?.[0] ? '已采用保存的采购价' : '缺少采购价' }}</small
       >
       <small class="stable-id">账号 ID　{{ report.id }}</small>
     </section>
     <div class="line">
       <div>
         <strong>{{
-          !report.purchase
-            ? report.archived
-              ? '采购待核对'
-              : '自动观测'
-            : report.purchase.last != null
-              ? '已确认结束'
-              : '持续统计中'
+          report.closure
+            ? '已确认结束'
+            : !report.purchase
+              ? report.archived
+                ? stats.work !== null
+                  ? '按设置价估算'
+                  : '采购待核对'
+                : '自动观测'
+              : report.purchase.last != null
+                ? '已确认结束'
+                : '持续统计中'
         }}</strong>
         <small
           >{{
@@ -470,7 +492,11 @@ async function save() {
         >
         <ZButton :disabled="loading" @click="append('refund')">登记退款</ZButton>
         <ZButton type="primary" :disabled="loading" @click="edit">{{
-          report.purchase ? '编辑周期' : report.archived ? '补录采购' : '修改价格'
+          report.purchase
+            ? '编辑周期'
+            : report.archived && stats.work === null
+              ? '补录采购'
+              : '修改价格'
         }}</ZButton>
       </div>
     </div>
@@ -729,7 +755,13 @@ async function save() {
     <template v-else-if="!error && (!recorded || report.purchase || report.end)">
       <div class="summary">
         <div>
-          <small>{{ report.purchase ? '累计投入' : '单次采购估算' }}</small
+          <small>{{
+            report.purchase
+              ? '累计投入'
+              : report.formerPrice?.individual
+                ? '单号采购价'
+                : '单次采购估算'
+          }}</small
           ><strong>{{ cost(stats.work) }}</strong>
         </div>
         <div>
@@ -739,25 +771,22 @@ async function save() {
         </div>
         <div>
           <small>{{
-            report.purchase
-              ? report.purchase.last != null
-                ? '结算日均净投入'
-                : '截至今日日均支出'
-              : '预计日均成本'
+            stats.ended ? '结算日均净投入' : stats.extraActive ? '超期日均成本' : '预计日均成本'
           }}</small
-          ><strong>{{ cost(report.purchase ? stats.calendarCost : stats.dailyRate) }}</strong
+          ><strong>{{ cost(stats.dailyRate) }}</strong
           ><small>含空闲日</small>
         </div>
       </div>
       <small v-if="report.purchase"
         >首笔 {{ cost(report.purchase.price) }} · 历史卡费 {{ cost(report.purchase.cardCost) }} ·
         追加费用 {{ report.purchase.charges?.length ?? 0 }} 笔
-        <template v-if="stats.deadline !== null">
+        <template v-if="!stats.ended && report.purchase.grace && stats.deadline !== null">
           · 含预计挽留至 {{ dateText(stats.deadline) }}</template
         >
       </small>
       <small v-if="report.purchase">
-        预计日摊 {{ cost(report.purchase.price / (report.purchase.days ?? 30)) }} · 首购按
+        <template v-if="!stats.ended">截至今日日均投入 {{ cost(stats.calendarCost) }} · </template
+        >首购日摊 {{ cost(report.purchase.price / (report.purchase.days ?? 30)) }} · 首购按
         {{ report.purchase.days ?? 30 }} 天估算 · 实付 {{ cost(gross(report.purchase)) }} · 已退款
         {{ cost(refunds(report.purchase)) }} · 净投入 {{ cost(stats.work) }}
         <template v-if="report.purchase.reason"> · {{ reasons[report.purchase.reason] }}</template>
@@ -766,12 +795,12 @@ async function save() {
         >
       </small>
       <small v-if="!report.purchase && stats.work !== null"
-        >采用设置中的采购价和
-        {{ report.defaults?.[1] ?? 30 }} 天期限，未写入实付。无变动无需保存。</small
+        >按首次成功日和已保存价格估算一次采购，原计划
+        {{ report.defaults?.[1] ?? 30 }} 天。价格无变化时无需重复登记。</small
       >
       <small v-if="stats.agreed !== null">
-        预计至 {{ dateText(stats.agreed) }}
-        <template v-if="report.purchase?.last">
+        {{ stats.ended ? '原计划至' : '预计至' }} {{ dateText(stats.agreed) }}
+        <template v-if="stats.ended && (stats.days ?? 0) > 0">
           · 确认超期 {{ Math.max(0, stats.days ?? 0) }} 天</template
         >
         <template v-if="stats.extraActive">
@@ -794,7 +823,15 @@ async function save() {
       "
       >仅展示已读部分。{{ report.truncated ? '周期超过 366 天，仅读取最后 366 天。' : ''
       }}{{ report.partial ? '用量未读完。' : ''
-      }}{{ report.quotaPartial ? '额度历史未读完。' : '' }}</small
+      }}{{
+        report.quotaDeferred
+          ? report.archived
+            ? '本次仅恢复请求，未查询额度。'
+            : '本次未查询额度。'
+          : report.quotaPartial
+            ? '额度历史未读完。'
+            : ''
+      }}</small
     >
     <section v-if="!draft && !error && !(report.archived && report.partial)" class="facts">
       <div>
@@ -839,7 +876,9 @@ async function save() {
           {{ report.tokens ? num(report.output) : '—' }} Token · 完整 {{ report.tokens }} /
           {{ report.usage }} 条</small
         >
-        <small v-if="report.quotaDeferred">在账号交付页点「读取周额度与重置」查看完整额度。</small>
+        <small v-if="report.quotaDeferred && !report.archived"
+          >在账号交付页点「读取周额度与重置」查看完整额度。</small
+        >
         <small v-else
           >提前变更 {{ report.early }} 次 · 读数回退 {{ report.rollbacks }} 次
           <template v-if="stats.utilization !== null">

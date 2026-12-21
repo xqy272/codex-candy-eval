@@ -860,3 +860,47 @@ test('固定频率复用默认趋势，弹窗暂停，按需模式停止预读�
     await page.evaluate(() => (window as any).calls.some(([p]: any) => p === 'api/refresh')),
   ).toBe(false)
 })
+
+test('历史采购和补贴独立核对，公共开销与历史补贴各计一次', () => {
+  const history = {
+    ...report,
+    retiredCost: 32,
+    retiredCount: 1,
+    commonCost: 0.5,
+    retiredUsageGap: true,
+  }
+  expect(economics(history, false)).toMatchObject({
+    cost: 53.5,
+    knownCost: 53.5,
+    net: 39.5,
+    rate: null,
+  })
+  expect(economics({ ...history, retiredRevenueGap: true }, false)).toMatchObject({
+    cost: 53.5,
+    knownCost: 53.5,
+    net: null,
+  })
+  expect(
+    economics({ ...history, retiredGap: true, retiredRevenueGap: false }, false),
+  ).toMatchObject({ cost: null, net: null, knownCost: 53.5, revenueReady: true })
+  expect(economics({ ...history, past: stats, retiredUsageGap: false }, false).net).toBe(25.5)
+  expect(economics(history, true).knownCost).toBeNull()
+})
+
+test('历史补贴未知时总览显示已知成本，收支页能定位原号', async ({ page }) => {
+  await mount(page, {
+    ...report,
+    retiredCount: 1,
+    retiredCost: 32,
+    retiredUsageGap: true,
+    retiredRevenueGap: true,
+    gaps: [{ suffix: 'ab0019', cost: 32, missing: false, shared: true, from: t - 86400000, to: t }],
+  })
+  await expect(page.getByText(/尾号 ab0019/)).toBeVisible()
+  await expect(page.locator('.finance-grid')).toContainText('¥53.00')
+  await page.getByRole('radio', { name: '总览', exact: true }).click()
+  await expect(page.locator('.tile.highlight')).toContainText('已知期间成本')
+  await expect(page.locator('.tile.highlight')).toContainText('¥53.00')
+  await page.getByText('历史共享补贴待核对', { exact: true }).click()
+  await expect(page.getByText(/尾号 ab0019/)).toBeVisible()
+})

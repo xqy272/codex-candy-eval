@@ -16,7 +16,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-async fn get(host: &HostClient, key: String) -> Result<(Option<u64>, Value), PluginFault> {
+pub(super) async fn get(
+    host: &HostClient,
+    key: String,
+) -> Result<(Option<u64>, Value), PluginFault> {
     let result = host
         .call(
             host::STATE_GET,
@@ -34,7 +37,7 @@ async fn get(host: &HostClient, key: String) -> Result<(Option<u64>, Value), Plu
         .map(|r| (Some(r.version), r.value))
         .unwrap_or_default())
 }
-async fn put(
+pub(super) async fn put(
     host: &HostClient,
     key: String,
     expected_version: Option<u64>,
@@ -54,7 +57,9 @@ async fn put(
     .map_err(SessionError::into_plugin_fault)?;
     Ok(())
 }
-async fn index(host: &HostClient) -> Result<(Option<u64>, BTreeSet<String>), PluginFault> {
+pub(super) async fn index(
+    host: &HostClient,
+) -> Result<(Option<u64>, BTreeSet<String>), PluginFault> {
     let (version, v) = get(host, "members".into()).await?;
     Ok((
         version,
@@ -243,12 +248,14 @@ pub async fn check_link(
     closing: Option<(&str, i64)>,
 ) -> Result<(), PluginFault> {
     let known = index(host).await?.1;
+    // An unregistered, open ID cannot be a parent. A closure-only parent
+    // still needs validation when it is converted to a dated purchase.
     if p.replaces.is_none()
         && (!known.contains(id)
-            || lifespan::registration(host, id)
-                .await?
-                .1
-                .is_some_and(|old| old.last == p.last && old.replaces.is_none()))
+            || match lifespan::stored(host, id).await? {
+                (_, Some(old), _) => old.last == p.last && old.replaces.is_none(),
+                (_, None, closing) => closing.is_none(),
+            })
     {
         return Ok(());
     }
@@ -280,7 +287,9 @@ pub async fn snapshot(host: &HostClient, id: &str, row: &Value) -> Result<(), Pl
     let mut v = row.clone();
     let map = v.as_object_mut().ok_or_else(invalid)?;
     map.remove("purchase");
+    map.remove("closure");
     for transient in [
+        "schedule",
         "periods",
         "daily",
         "loss",
@@ -345,6 +354,7 @@ fn points(r: &Value) -> f64 {
 }
 pub(super) fn costs(row: &mut Value, p: &Purchase, now: i64) -> Result<(), PluginFault> {
     let a = p.allocation(now)?;
+    row["schedule"] = json!(a);
     row["loss"] = json!(a.loss);
     // Rolling 24-hour buckets, with the very same cutoff as the totals.
     row["daily"] = json!(
@@ -365,14 +375,36 @@ pub(super) fn costs(row: &mut Value, p: &Purchase, now: i64) -> Result<(), Plugi
     ]);
     Ok(())
 }
+pub(super) fn project(row: &mut Value, now: i64) {
+    if row["purchase"].is_null()
+        && let (Some(first), Some(offset), Some(price), Some(days)) = (
+            row["first"].as_i64(),
+            row["offset"].as_i64(),
+            row["defaults"][0].as_f64(),
+            row["defaults"][1].as_u64(),
+        )
+        && price > 0.
+        && row["truncated"] != true
+        && let Ok(days) = u16::try_from(days)
+        && let Some(a) = lifespan::estimate(
+            first,
+            offset,
+            row["closure"]["last"].as_i64(),
+            price,
+            days,
+            now,
+        )
+    {
+        row["schedule"] = json!(a);
+    }
+}
 fn decorate(row: &mut Value, id: &str, labels: &Directory, ledger: &pricing::Ledger) {
     row["identity"] = json!(labels.get(id));
     if let Some(rate) = ledger.former_price(id) {
-        if row["defaults"].is_null() {
-            row["defaults"] = json!([rate["price"], rate["days"]]);
-        }
+        row["defaults"] = json!([rate["price"], rate["days"]]);
         row["formerPrice"] = rate;
     }
+    project(row, accounts::now_ms());
 }
 pub async fn entry(
     host: &HostClient,
@@ -381,12 +413,9 @@ pub async fn entry(
     now: i64,
 ) -> Result<Value, PluginFault> {
     let mut row = record(host, id, offset, now).await?;
-    decorate(
-        &mut row,
-        id,
-        &directory(host).await?.1,
-        &pricing::read(host).await?.1,
-    );
+    let mut ledger = pricing::read(host).await?.1;
+    ledger.load_prices(host).await?;
+    decorate(&mut row, id, &directory(host).await?.1, &ledger);
     Ok(row)
 }
 async fn record(host: &HostClient, id: &str, offset: i64, now: i64) -> Result<Value, PluginFault> {
@@ -440,6 +469,12 @@ async fn record(host: &HostClient, id: &str, offset: i64, now: i64) -> Result<Va
     row["version"] = json!(version);
 
     if let Some(c) = closure {
+        if row["end"]
+            .as_i64()
+            .is_some_and(|t| t < now.min((c.last + 1) * DAY - c.offset * 60_000) - DAY)
+        {
+            row["partial"] = json!(true);
+        }
         if row["last"]
             .as_i64()
             .is_some_and(|t| lifespan::day(t, c.offset) > c.last)
@@ -465,7 +500,8 @@ pub async fn list(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFaul
         return Err(invalid());
     }
     let now = accounts::now_ms();
-    let ledger = pricing::read(host).await?.1;
+    let mut ledger = pricing::read(host).await?.1;
+    ledger.load_prices(host).await?;
     let labels = directory(host).await?.1;
     let mut known = index(host).await?.1;
     known.extend(ledger.historical_ids());

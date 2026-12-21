@@ -8,6 +8,7 @@ mod journal;
 mod lifespan;
 mod pricing;
 mod research;
+mod settlement;
 mod trends;
 mod usage;
 mod views;
@@ -79,6 +80,7 @@ struct Query {
     anomalies: Option<usage::Page>,
     days: Option<u8>,
     hours: Option<u8>,
+    offset: Option<i64>,
     prefer_cache: Option<bool>,
     window: Option<String>,
     model: Option<String>,
@@ -169,7 +171,11 @@ async fn dispatch(
             cache.clear().await;
             return reply;
         }
-        return lifespan::handle(host, &call.payload).await;
+        let result = lifespan::handle(host, &call.payload).await?;
+        if result["recovery"] == "found" {
+            cache.clear().await;
+        }
+        return Ok(result);
     }
     if path == "api/refresh" {
         let mut request: accounts::RefreshRequest =
@@ -312,7 +318,7 @@ async fn query(
                 if q.current == Some(true) {
                     economics::Basis::Current
                 } else if q.estimate == Some(true) {
-                    economics::Basis::Estimate(full)
+                    economics::Basis::Estimate(full, q.offset.unwrap_or(0))
                 } else {
                     economics::Basis::History
                 },

@@ -1,4 +1,4 @@
-"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.34."""
+"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.35."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 import hashlib
@@ -14,7 +14,7 @@ state = json.loads(state_path.read_text())
 plugin = "cloudops.codex-pool-insights"
 prefix = "/api/admin/plugins/"
 target = "x86_64-unknown-linux-gnu"
-old = ROOT / f"dist/{plugin}-1.4.34-{target}.tar.gz"
+old = ROOT / f"dist/{plugin}-1.4.35-{target}.tar.gz"
 version = json.loads((ROOT / "plugins/pool-insights/plugin.json").read_text())["version"]
 archive = ROOT / f"dist/{plugin}-{version}-{target}.tar.gz"
 payload = archive.read_bytes()
@@ -53,7 +53,7 @@ filters = {"items": [{"name": "Fixture", "key": scope["clientKeyId"], "plan": "*
                        "group": snapshot["bindings"][0], "ids": [snapshot["rows"][0]["id"]]}], "version": None}
 code, result = client.route("api/views", filters)
 assert code == 200 and result["items"] == filters["items"]
-# Create the original v1.4.34 price record before the same-instance switch.
+# Create the original v1.4.35 price record before the same-instance switch.
 ids = [r["id"] for r in snapshot["rows"]]
 code, usage = client.route("api/usage", scope)
 assert code == 200
@@ -67,7 +67,7 @@ code, saved = client.route("api/rates", price_request)
 assert code == 200 and saved["version"] and saved["versions"][0]["config"] == config, (code, list(saved))
 assert client.route("api/rates", price_request)[0] == 409
 assert client.route("api/rates", {})[1] == saved
-# Register the real 1.4.34 record on G, then compare the same state after switching.
+# Register the real 1.4.35 record on G, then compare the same state after switching.
 legacy_req = dict(id=state["poolAccounts"]["G"],offset=480)
 code, legacy = client.route("api/lifespan",legacy_req)
 assert code==200
@@ -204,8 +204,17 @@ for window in ["week", "short"]:
     code, report = client.route("api/economics", {"ids": ids + [outside], "window": window, "estimate": True})
     assert code == 200 and not report["partial"] and outside not in report["plans"]
     # G has passed its default 30 days. Only the shared fixed charge remains.
-    g_rate=config["overrides"].get(account, config["purchase"])
-    assert len(report["plans"]) == 3 and abs(sum(report["costs"].values()) - (8-g_rate["price"]/30)) < 0.00001
+    assert len(report["plans"]) == 3 and report["inferred"] == 2
+    assert abs(report["costs"][account] - 1/3) < 0.00001
+    for observed in ids:
+        if observed == account:
+            continue
+        row = client.route("api/lifespan", dict(id=observed, offset=0, summary=True))[1]
+        price = config["overrides"].get(observed, config["purchase"])
+        start = (row["first"] // 86400000) * 86400000
+        span = min(report["end"], start + 30 * 86400000) - max(start, report["start"])
+        expected = max(0, span) / 86400000 * (price["price"] / 30 + 1 / 3)
+        assert abs(report["costs"][observed] - expected) < 1e-6, (expected, report["costs"][observed])
     assert report["samples"] and report["coverage"]["unmatched"]>0
     matched = [row["stats"] for row in report["samples"] if row["id"] == account]
     assert len(matched) == 1 and matched[0]["points"] == (10 if window == "week" else 20), matched

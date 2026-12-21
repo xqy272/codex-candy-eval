@@ -282,8 +282,18 @@ struct Scan {
     hourly: BTreeMap<i64, crate::trends::Traffic>,
     estimate: bool,
     reasons: BTreeMap<&'static str, u64>,
+    calendar: Option<i64>,
+    by_day: BTreeMap<i64, Amounts>,
 }
 impl Scan {
+    fn record_day(&mut self, d: &UsageRecordData, q: Option<&Quote>, ledger: &Ledger) {
+        if let Some(offset) = self.calendar {
+            self.by_day
+                .entry(crate::lifespan::day(d.started_at_ms, offset))
+                .or_default()
+                .add(d, q, ledger.sale(d));
+        }
+    }
     fn add(
         &mut self,
         r: UsageRecordFact,
@@ -300,7 +310,7 @@ impl Scan {
         let Some(id) = d.account_ref.as_ref().filter(|id| plans.contains_key(*id)) else {
             return;
         };
-        if !ledger.has_member(&d, id) {
+        if !ledger.has_member(&d, id) && (r.usage_counted || d.outcome == UsageOutcome::Succeeded) {
             self.outside.insert(id.clone());
         }
         if r.request_counted && !collect {
@@ -330,6 +340,7 @@ impl Scan {
                 None
             }
         };
+        self.record_day(&d, quote.as_ref(), ledger);
         self.groups
             .entry((id.clone(), d.client_key_ref.clone(), model.clone()))
             .or_default()
@@ -490,7 +501,7 @@ fn window_stats(
 
 pub enum Basis {
     History,
-    Estimate(bool),
+    Estimate(bool, i64),
     Current,
 }
 pub async fn report(
@@ -534,31 +545,17 @@ pub async fn report(
         })
         .collect();
     let members: Vec<_> = plans.keys().cloned().collect();
-    let mut retired = 0.;
-    let mut retired_count = 0;
-    let mut retired_gap = false;
-    if matches!(basis, Basis::Estimate(true)) && key.is_none() && window != "capacity" {
-        // Do not query deleted identities or expose their IDs in report breakdowns.
-        let absent = crate::archive::ids(host)
-            .await?
-            .into_iter()
-            .filter(|id| !plans.contains_key(id))
-            .collect::<Vec<_>>();
-        ledger.load_registered(host, &absent).await?;
-        for id in absent {
-            let (amount, duration) = ledger.member_cost(&id, start, end);
-            if duration > 0 || amount != 0. {
-                retired_count += 1;
-                if ledger.registered(&id) {
-                    retired += amount;
-                }
-                retired_gap |= duration > 0;
-            }
-        }
-    }
-    if estimate && !current && key.is_none() && window != "capacity" {
-        ledger.load_registered(host, &members).await?;
-    }
+    let full = matches!(basis, Basis::Estimate(true, _)) && key.is_none() && window != "capacity";
+    let automatic = estimate && !current && key.is_none() && window != "capacity";
+    let mut retired = if let Basis::Estimate(_, offset) = basis
+        && automatic
+    {
+        crate::settlement::load(host, &mut ledger, &members, full, offset).await?
+    } else {
+        crate::settlement::Historical::default()
+    };
+    let mut past = Amounts::default();
+    let mut counts = BTreeMap::new();
     let participation = if key.is_some() || window == "capacity" {
         BTreeMap::new()
     } else {
@@ -566,10 +563,16 @@ pub async fn report(
     };
     let mut scan = Scan {
         span_ms: end - start,
+        calendar: match basis {
+            Basis::Estimate(true, offset) if full && window == "summary" && days == 7 => {
+                Some(offset)
+            }
+            _ => None,
+        },
         estimate,
         ..Default::default()
     };
-    if !plans.is_empty() {
+    if !plans.is_empty() || !retired.rows.is_empty() {
         let mut reader = host
             .scan_usage_records(ScanUsageRecords {
                 filter: UsageReadFilter {
@@ -606,13 +609,25 @@ pub async fn report(
                             scan.partial = true;
                             continue;
                         }
-                        scan.add(
-                            *r,
-                            &plans,
-                            &ledger,
-                            end,
-                            window != "summary" && key.is_none(),
-                        );
+                        if let Some(id) = r.data.account_ref.as_ref()
+                            && retired.rows.contains_key(id)
+                        {
+                            if scan.seen.insert(r.id) && r.usage_counted {
+                                let d = &r.data;
+                                let quote = ledger.quote(d);
+                                past.add(d, quote.as_ref(), ledger.sale(d));
+                                scan.record_day(d, quote.as_ref(), &ledger);
+                                *counts.entry(id.clone()).or_default() += 1;
+                            }
+                        } else {
+                            scan.add(
+                                *r,
+                                &plans,
+                                &ledger,
+                                end,
+                                window != "summary" && key.is_none(),
+                            );
+                        }
                         if scan.seen.len() >= 200_000 || scan.groups.len() >= 1500 {
                             scan.partial = true;
                             break 'pages;
@@ -656,10 +671,21 @@ pub async fn report(
             json!({"plans":plans,"balances":balances,"partial":scan.partial,"unmatched":scan.coverage.unmatched}),
         );
     }
+    retired.settle(&ledger, start, end, &counts);
+    // A frozen denominator may contain an already closed member. Preserve
+    // their unassigned fixed share as a pool expense, never a second purchase.
+    let common = if full {
+        let allocated = participation.values().map(|v| v.0).sum::<f64>() + retired.cost;
+        (ledger.fixed(start, end) + ledger.purchases(start, end) - allocated).max(0.)
+    } else {
+        0.
+    };
     let costs: BTreeMap<_, _> = participation
         .iter()
         .map(|(id, &(amount, duration))| {
-            let valid = if ledger.registered(id) {
+            let valid = if ledger.unknown.contains_key(id) {
+                false
+            } else if ledger.registered(id) {
                 !scan.outside.contains(id)
             } else {
                 duration == end - start
@@ -668,6 +694,27 @@ pub async fn report(
             (id, valid.then_some(amount))
         })
         .collect();
+    let mut calendar = Vec::new();
+    if let Some(offset) = scan.calendar
+        && version.is_some()
+        && !scan.partial
+        && profiles.len() == ids.len()
+    {
+        let today = crate::lifespan::day(end - 1, offset);
+        for day in (today - 6..=today).rev() {
+            let a = day * DAY - offset * 60_000;
+            let b = (a + DAY).min(end);
+            let totals = scan.by_day.remove(&day).unwrap_or_default();
+            let paid = ledger.purchases(a, b);
+            let fixed = ledger.fixed(a, b);
+            let adjustment = ledger.adjustments(a, b);
+            let credit = (!retired.revenue_gap && totals.priced + totals.resolved == totals.count)
+                .then_some(totals.revenue);
+            let complete = !retired.cost_gap && costs.values().all(Option::is_some);
+            calendar.push(json!({"day":day,"regular":paid-adjustment,"fixed":fixed,"adjustment":adjustment,"credit":credit,
+                "net":credit.filter(|_|complete).map(|n|paid+fixed-n)}));
+        }
+    }
     let mut series = Series::new();
     if window != "summary" && key.is_none() && !scan.partial {
         let bucket = if window == "week" {
@@ -726,7 +773,9 @@ pub async fn report(
         .collect();
     Ok(
         json!({"version":version,"start":start,"end":end,"days":days,"hours":(end-start)/history::HOUR,"window":window,"plans":plans,
-        "adjustments":ledger.adjustments(start,end),"retiredCost":retired,"retiredCount":retired_count,"retiredGap":retired_gap,"missingProfiles":ids.len()-profiles.len(),"costs":costs,"participation":participation,"registered":members.iter().filter(|id|ledger.registered(id)).count(),"groups":groups,"samples":samples,
+        "adjustments":ledger.adjustments(start,end),"calendar":calendar,"retiredCost":retired.cost,"retiredCount":retired.count,"retiredGap":retired.cost_gap,
+        "retiredRevenueGap":retired.revenue_gap,"retiredUsageGap":retired.usage_gap,"gaps":retired.gaps,"past":past,
+        "commonCost":common,"inferred":ledger.inferred.len(),"missingProfiles":ids.len()-profiles.len(),"costs":costs,"participation":participation,"registered":members.iter().filter(|id|ledger.registered(id)&& !ledger.inferred.contains(*id)).count(),"groups":groups,"samples":samples,
         "current":current,"traffic":scan.traffic.finish(),"hourly":hourly,"estimatedBefore":estimated_before,"reasons":scan.reasons,"coverage":scan.coverage,"partial":scan.partial,"duplicates":scan.duplicates}),
     )
 }

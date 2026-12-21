@@ -171,7 +171,8 @@ onMounted(() => sync())
         <div class="controls">
           <InfoDialog title="成本说明">
             <p>
-              已登记账号按预计期限摊销，默认 30 天。超期不再摊首购，提前结束当天结清，退款按到账日冲减。默认价和单独定价用于未登记账号，按假设天数分摊并计入风险准备金。固定开销在已保存的全部订阅账号间均分，含停用账号。新增账号后需重新保存。
+              登记金额优先，其次使用单号价、首次在册默认价。按首次成功日估算一次采购，默认 30
+              天。超期不追加，提前结束当天结清，退款按到账日冲减。固定开销未分配部分计入全池。风险准备金仅用于价格模拟。
             </p>
             <p>
               共享 Key 按 API 等价值乘单价计算，其他 Key 仅计成本。自动估算可用 CPR
@@ -251,7 +252,7 @@ onMounted(() => sync())
           </div>
           <details class="assumptions">
             <summary>
-              未登记账号的分摊假设 · {{ draft.purchase.days }} 天 · 准备金 {{ draft.risk }}%
+              首购预计期限 · {{ draft.purchase.days }} 天 · 准备金 {{ draft.risk }}%
             </summary>
             <div class="price-grid">
               <div>
@@ -265,7 +266,7 @@ onMounted(() => sync())
                 />
               </div>
               <div>
-                <small>采购风险准备金 · %</small
+                <small>模拟采购风险准备金 · %</small
                 ><ZInputNumber
                   aria-label="采购风险准备金"
                   v-model="draft.risk"

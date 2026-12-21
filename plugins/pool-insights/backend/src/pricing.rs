@@ -91,6 +91,12 @@ pub struct Ledger {
     // Request-local actual purchases. Never persist them in the rate book.
     #[serde(skip)]
     registered: BTreeMap<String, crate::lifespan::Allocation>,
+    #[serde(skip)]
+    frozen: BTreeMap<String, Value>,
+    #[serde(skip)]
+    pub(super) inferred: BTreeSet<String>,
+    #[serde(skip)]
+    pub(super) unknown: BTreeMap<String, Option<i64>>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -149,6 +155,41 @@ pub async fn read(host: &HostClient) -> Result<(Option<u64>, Ledger), PluginFaul
     }
 }
 impl Ledger {
+    // Independent of membership, purchase price and sharing changes. A cache
+    // miss only causes a rescan, it never changes the stored purchase.
+    pub fn catalog_version(&self) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        serde_json::to_vec(self.books.get(self.versions.last()?.book)?)
+            .ok()?
+            .hash(&mut hash);
+        Some(hash.finish() & ((1 << 53) - 1))
+    }
+    pub async fn load_prices(&mut self, host: &HostClient) -> Result<(), PluginFault> {
+        let (_, saved) = crate::archive::get(host, "prices".into()).await?;
+        if !saved.is_null() {
+            self.frozen = serde_json::from_value(saved).map_err(|_| invalid())?;
+        }
+        Ok(())
+    }
+    // Preserve the last named rate before the next save can prune the version
+    // that held it. Only archive already committed rates.
+    async fn freeze(&mut self, host: &HostClient) -> Result<(), PluginFault> {
+        let (version, old) = crate::archive::get(host, "prices".into()).await?;
+        if !old.is_null() {
+            self.frozen = serde_json::from_value(old.clone()).map_err(|_| invalid())?;
+        }
+        for id in self.historical_ids() {
+            if let Some(rate) = self.former_price(&id) {
+                self.frozen.insert(id, rate);
+            }
+        }
+        let value = json!(self.frozen);
+        if !self.frozen.is_empty() && value != old {
+            crate::archive::put(host, "prices".into(), version, value).await?;
+        }
+        Ok(())
+    }
     fn append(
         &mut self,
         at: i64,
@@ -221,15 +262,46 @@ impl Ledger {
             .versions
             .iter()
             .filter(|v| v.members.binary_search_by(|m| m.as_str().cmp(id)).is_ok());
-        let first = versions.clone().next()?;
+        let prior = self.frozen.get(id);
+        let Some(first) = versions.clone().next() else {
+            return prior.cloned();
+        };
         let last = versions.next_back()?;
         let special = last.config.overrides.get(id);
-        let price = special.unwrap_or(&last.config.purchase);
+        let price = special.unwrap_or_else(|| {
+            self.versions
+                .iter()
+                .find(|v| {
+                    v.config.purchase.price > 0.
+                        && v.members.binary_search_by(|m| m.as_str().cmp(id)).is_ok()
+                })
+                .map_or(&first.config.purchase, |v| &v.config.purchase)
+        });
+        let use_prior = special.is_none()
+            && prior.is_some_and(|p| {
+                p["individual"] == false && p["price"].as_f64().is_some_and(|n| n > 0.)
+            });
+        let amount = if use_prior {
+            prior?["price"].as_f64()?
+        } else {
+            price.price
+        };
+        let days = if use_prior {
+            prior?["days"].as_u64()?
+        } else {
+            price.days.into()
+        };
         Some(
-            json!({"first":first.saved,"last":last.saved,"price":price.price,"days":price.days,"individual":special.is_some()}),
+            json!({"first":prior.and_then(|r|r["first"].as_i64()).unwrap_or(first.saved),"last":last.saved,"price":amount,"days":days,"individual":special.is_some()}),
         )
     }
     pub fn defaults(&self, id: &str) -> Option<(f64, u16)> {
+        if let Some(rate) = self.former_price(id) {
+            return Some((
+                rate["price"].as_f64()?,
+                u16::try_from(rate["days"].as_u64()?).ok()?,
+            ));
+        }
         self.versions.last().map(|v| {
             let p = v.config.overrides.get(id).unwrap_or(&v.config.purchase);
             (p.price, p.days)
@@ -352,30 +424,35 @@ impl Ledger {
             revenue,
         })
     }
-    pub async fn load_registered(
-        &mut self,
-        host: &HostClient,
-        ids: &[String],
-    ) -> Result<(), PluginFault> {
-        let now = accounts::now_ms();
-        for chunk in ids.chunks(8) {
-            let mut tasks = tokio::task::JoinSet::new();
-            for id in chunk {
-                let host = host.clone();
-                let id = id.clone();
-                tasks.spawn(async move {
-                    let purchase = crate::lifespan::allocation(&host, &id, now).await?;
-                    Ok::<_, PluginFault>((id, purchase))
-                });
-            }
-            while let Some(result) = tasks.join_next().await {
-                let (id, purchase) = result.map_err(|_| invalid())??;
-                if let Some(p) = purchase {
-                    self.registered.insert(id, p);
-                }
-            }
-        }
-        Ok(())
+    pub(super) fn add_purchase(&mut self, id: String, p: crate::lifespan::Allocation) {
+        self.registered.insert(id, p);
+    }
+    pub(super) fn service(&self, id: &str) -> Option<(i64, i64)> {
+        self.registered.get(id).map(|p| (p.start, p.end))
+    }
+    pub(super) fn shared(&self, start: i64, end: i64) -> bool {
+        self.versions.iter().enumerate().any(|(i, v)| {
+            v.at < end
+                && self.versions.get(i + 1).is_none_or(|n| n.at > start)
+                && v.config.sale > 0.
+                && !v.config.billed.is_empty()
+        })
+    }
+    pub(super) fn fixed(&self, start: i64, end: i64) -> f64 {
+        self.versions
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let stop = self.versions.get(i + 1).map_or(end, |n| end.min(n.at));
+                v.config.fixed / 30. * (stop - start.max(v.at)).max(0) as f64 / DAY as f64
+            })
+            .sum()
+    }
+    pub(super) fn purchases(&self, start: i64, end: i64) -> f64 {
+        self.registered
+            .values()
+            .map(|p| p.amount(start, end, true))
+            .sum()
     }
     pub fn registered(&self, id: &str) -> bool {
         self.registered.contains_key(id)
@@ -408,6 +485,8 @@ impl Ledger {
     }
     pub fn member_cost(&self, id: &str, start: i64, end: i64) -> (f64, i64) {
         let purchase = self.registered.get(id);
+        let unknown = self.unknown.get(id);
+        let end = unknown.and_then(|v| *v).map_or(end, |stop| end.min(stop));
         let mut amount = purchase.map_or(0., |p| p.amount(start, end, true));
         let (start, end) = purchase.map_or((start, end), |p| (start.max(p.start), end.min(p.end)));
         if end <= start {
@@ -423,7 +502,7 @@ impl Ledger {
             }
             let c = &v.config;
             let p = c.overrides.get(id).unwrap_or(&c.purchase);
-            let estimate = if purchase.is_some() {
+            let estimate = if purchase.is_some() || unknown.is_some() {
                 0.
             } else {
                 p.price / f64::from(p.days) * (1. + c.risk / 100.)
@@ -516,6 +595,7 @@ pub async fn handle(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFa
         let mut ids = ledger.historical_ids();
         ids.extend(members.iter().cloned());
         crate::archive::remember(host, ids).await?;
+        ledger.freeze(host).await?;
         ledger.append(at, now, config, members, snapshot)?;
         if serde_json::to_vec(&ledger).map_err(|_| invalid())?.len() > 230_000 {
             return Ok(json!({"full":true}));
@@ -782,5 +862,103 @@ pub(crate) mod tests {
         let mut c = config();
         c.manual[0].standard[0] = -1.;
         assert!(!valid(&c));
+    }
+
+    #[test]
+    fn automatic_purchase_stops_after_term_and_common_cost_is_conserved() {
+        let mut l = Ledger::default();
+        let mut c = config();
+        c.risk = 0.;
+        c.fixed = 30.;
+        l.append(DAY, DAY, c, vec!["a".into(), "b".into()], Book::new())
+            .unwrap();
+        let end = 38 * DAY;
+        for (id, last) in [("a", Some(4)), ("b", None)] {
+            l.add_purchase(
+                id.into(),
+                crate::lifespan::estimate(DAY, 0, last, 60., 30, end).unwrap(),
+            );
+        }
+        assert_eq!(l.purchases(DAY, end), 120.);
+        assert_eq!(l.purchases(37 * DAY, end), 0.);
+        assert_eq!(l.fixed(37 * DAY, end), 1.);
+        let assigned = l.member_cost("a", 37 * DAY, end).0 + l.member_cost("b", 37 * DAY, end).0;
+        assert_eq!(assigned, 0.5);
+        assert_eq!(l.fixed(37 * DAY, end) - assigned, 0.5);
+    }
+    #[test]
+    fn frozen_rate_survives_pruning_without_invalidating_delivery_for_purchase_edits() {
+        let mut l = Ledger::default();
+        let mut c = config();
+        c.overrides.insert(
+            "old".into(),
+            Purchase {
+                price: 32.,
+                days: 24,
+            },
+        );
+        l.append(DAY, DAY, c, vec!["a".into(), "old".into()], Book::new())
+            .unwrap();
+        let fingerprint = l.catalog_version();
+        for id in ["a", "old"] {
+            l.frozen.insert(id.into(), l.former_price(id).unwrap());
+        }
+        let mut change = config();
+        change.purchase.price = 80.;
+        l.append(2 * DAY, 2 * DAY, change, vec!["a".into()], Book::new())
+            .unwrap();
+        l.retain_since(3 * DAY);
+        assert_eq!(l.defaults("a"), Some((60., 30)));
+        assert_eq!(l.defaults("old"), Some((32., 24)));
+        assert_eq!(l.catalog_version(), fingerprint);
+        let mut changed = config();
+        changed.manual[0].standard[0] += 1.;
+        l.append(4 * DAY, 4 * DAY, changed, vec!["a".into()], Book::new())
+            .unwrap();
+        assert_ne!(l.catalog_version(), fingerprint);
+    }
+    #[test]
+    fn missing_historical_usage_blocks_only_a_possible_subsidy() {
+        for shared in [false, true] {
+            let mut l = Ledger::default();
+            let mut c = config();
+            if !shared {
+                c.billed.clear();
+            }
+            c.fixed = 0.;
+            l.append(DAY, DAY, c, vec!["former-123456".into()], Book::new())
+                .unwrap();
+            l.add_purchase(
+                "former-123456".into(),
+                crate::lifespan::estimate(DAY, 0, Some(4), 32., 24, 10 * DAY).unwrap(),
+            );
+            let mut h = crate::settlement::Historical::default();
+            h.rows.insert(
+                "former-123456".into(),
+                json!({"partial":false,"start":DAY,"end":5*DAY,"usage":2}),
+            );
+            h.settle(&l, DAY, 8 * DAY, &BTreeMap::new());
+            assert_eq!(h.cost, 32.);
+            assert!(!h.cost_gap && h.usage_gap);
+            assert_eq!(h.revenue_gap, shared);
+            assert!(!json!(h.gaps).to_string().contains("former-"));
+            let mut covered = crate::settlement::Historical {
+                rows: h.rows.clone(),
+                ..Default::default()
+            };
+            covered.settle(
+                &l,
+                DAY,
+                8 * DAY,
+                &BTreeMap::from([("former-123456".into(), 2)]),
+            );
+            assert!(!covered.usage_gap && !covered.revenue_gap);
+            let mut after = crate::settlement::Historical {
+                rows: h.rows,
+                ..Default::default()
+            };
+            after.settle(&l, 5 * DAY, 8 * DAY, &BTreeMap::new());
+            assert_eq!(after.count, 0);
+        }
     }
 }

@@ -277,6 +277,7 @@ onUnmounted(() => {
 async function register() {
   if (!ready.value) return
   const list = targets.value.slice()
+  const confirmedIds: string[] = []
   const unit = price.value
   registering.value = true
   submitted.value = true
@@ -306,13 +307,19 @@ async function register() {
         continue
       }
       saved.value++
-      try {
-        const [fresh] = await readDelivery([id], offset)
-        if (!fresh.purchase) throw Error()
-        if (batch.value) reports.set(id, fresh)
-      } catch {
-        unread.value.push(a.name)
-        failed.add(id)
+      confirmedIds.push(id)
+    }
+    for (let i = 0; batch.value && i < confirmedIds.length; i += 16) {
+      const chunk = confirmedIds.slice(i, i + 16)
+      const rows = await readDelivery(chunk, offset, true, true).catch(() => [])
+      if (!batch.value) break
+      for (const id of chunk) {
+        const fresh = rows.find((r) => r.id === id)
+        if (fresh?.purchase) reports.set(id, fresh)
+        else {
+          unread.value.push(list.find((a) => a.id === id)?.name ?? id)
+          failed.add(id)
+        }
       }
     }
   } finally {
@@ -547,9 +554,7 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
               >
             </div>
             <small>
-              {{
-                row.r.purchase ? (row.r.purchase.last != null ? '已结束' : '持续统计') : '自动观测'
-              }}
+              {{ row.stats.ended ? '已结束' : row.r.purchase ? '持续统计' : '自动观测' }}
               <template v-if="failed.has(row.id)"> · 上次数据</template>
               <template v-if="row.r.purchase?.replaces"> · 补号</template>
               <template v-if="row.stats.extraActive">
@@ -587,7 +592,7 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
           <template #daily="{ row }"
             >{{ amount(row.stats.dailyRate, '¥')
             }}<small>{{
-              row.r.purchase?.last ? '结算' : row.stats.extraActive ? '超期平均' : '预计'
+              row.stats.ended ? '结算' : row.stats.extraActive ? '超期平均' : '预计'
             }}</small></template
           >
           <template #shares="{ row }"

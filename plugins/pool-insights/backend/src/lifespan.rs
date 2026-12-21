@@ -233,6 +233,7 @@ struct Batch {
 struct Period {
     version: Option<u64>,
     purchase: Option<Purchase>,
+    closure: Option<Closure>,
     offset: i64,
     start: i64,
     end: i64,
@@ -270,7 +271,7 @@ pub(super) async fn stored(
     })
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize)]
 pub struct Allocation {
     pub start: i64,
     pub end: i64,
@@ -338,26 +339,52 @@ impl Purchase {
 }
 
 // The history scan is capped at 366 days, but cost allocation spans the entire registration.
-pub async fn allocation(
-    host: &HostClient,
-    id: &str,
+pub(super) fn estimate(
+    first: i64,
+    offset: i64,
+    last: Option<i64>,
+    price: f64,
+    days: u16,
     now: i64,
-) -> Result<Option<Allocation>, PluginFault> {
-    let (_, purchase) = registration(host, id).await?;
-    purchase.map(|p| p.allocation(now)).transpose()
+) -> Option<Allocation> {
+    let p = Purchase {
+        start: day(first, offset),
+        last,
+        offset,
+        days: Some(days.into()),
+        price,
+        grace: 0,
+        cards: 0,
+        card_cost: 0.,
+        charges: Vec::new(),
+        reason: None,
+        replaces: None,
+        source: String::new(),
+        batch: String::new(),
+    };
+    p.allocation(now).ok()
 }
 
 async fn period(host: &HostClient, id: &str, offset: i64, now: i64) -> Result<Period, PluginFault> {
-    let (version, purchase) = registration(host, id).await?;
-    let offset = purchase.as_ref().map_or(offset, |p| p.offset);
+    let (version, purchase, closure) = stored(host, id).await?;
+    let offset = purchase
+        .as_ref()
+        .map(|p| p.offset)
+        .or_else(|| closure.as_ref().map(|c| c.offset))
+        .unwrap_or(offset);
     let today = day(now, offset);
-    let last = purchase.as_ref().and_then(|p| p.last).unwrap_or(today);
-    let first = purchase.as_ref().map_or(today - 44, |p| p.start);
+    let last = purchase
+        .as_ref()
+        .and_then(|p| p.last)
+        .or_else(|| closure.as_ref().map(|c| c.last))
+        .unwrap_or(today);
+    let first = purchase.as_ref().map_or(last - 44, |p| p.start);
     let start = midnight(first.max(last - 365), offset);
     let end = now.min(midnight(last + 1, offset));
     Ok(Period {
         version,
         purchase,
+        closure,
         offset,
         start,
         end,
@@ -403,7 +430,7 @@ impl Period {
         if old.offset != self.offset || old.end > now {
             return;
         }
-        if self.purchase.is_none() && old.start < self.start {
+        if self.purchase.is_none() && self.closure.is_none() && old.start < self.start {
             self.start = old
                 .start
                 .max(midnight(day(now, self.offset) - 365, self.offset));
@@ -482,14 +509,20 @@ impl Period {
         Ok(())
     }
 }
-async fn read(
+pub(super) async fn read(
     host: &HostClient,
     ids: Vec<String>,
     offset: i64,
     summary: bool,
 ) -> Result<Vec<Value>, PluginFault> {
     let now = accounts::now_ms();
-    let (price_version, mut ledger) = pricing::read(host).await?;
+    let (_, mut ledger) = pricing::read(host).await?;
+    ledger.load_prices(host).await?;
+    let defaults: BTreeMap<_, _> = ids
+        .iter()
+        .map(|id| (id.clone(), ledger.defaults(id)))
+        .collect();
+    let price_version = ledger.catalog_version();
     let mut periods = BTreeMap::new();
     let mut cache_errors = BTreeSet::new();
     for chunk in ids.chunks(8) {
@@ -583,6 +616,7 @@ async fn read(
             Period {
                 version,
                 purchase,
+                closure,
                 offset,
                 start,
                 end,
@@ -595,8 +629,12 @@ async fn read(
         ) = result.map_err(|_| invalid())?;
         let service = Service::combine(&days);
         let today = day(now, offset);
-        let last = purchase.as_ref().and_then(|p| p.last).unwrap_or(today);
-        let first = purchase.as_ref().map_or(today - 44, |p| p.start);
+        let last = purchase
+            .as_ref()
+            .and_then(|p| p.last)
+            .or_else(|| closure.as_ref().map(|c| c.last))
+            .unwrap_or(today);
+        let first = purchase.as_ref().map_or(last - 44, |p| p.start);
         let mut periods = BTreeMap::<(i64, String), f64>::new();
         for span in h.spans {
             *periods.entry((span.reset, span.plan)).or_default() += span.delta;
@@ -605,8 +643,8 @@ async fn read(
             .into_iter()
             .map(|((reset, plan), points)| json!({"reset":reset,"plan":plan,"points":points}))
             .collect();
-        let defaults = ledger.defaults(&id);
-        let mut row = json!({"id":id,"version":version,"purchase":purchase,"defaults":defaults,"today":today,"offset":offset,
+        let defaults = defaults.get(&id).copied().flatten();
+        let mut row = json!({"id":id,"version":version,"purchase":purchase,"closure":closure,"defaults":defaults,"today":today,"offset":offset,
         "start":start,"end":end,"truncated":last-first>=366,"partial":partial,"quotaPartial":h.read_incomplete,
         "first":service.first,"last":service.last,"active":service.active.len(),"requests":service.requests,
         "success":service.success,"input":service.input,"output":service.output,"tokens":service.tokens,
@@ -618,6 +656,8 @@ async fn read(
         row["cacheError"] = json!(failed || cache_errors.contains(&id));
         if let Some(p) = &purchase {
             crate::archive::costs(&mut row, p, now)?;
+        } else {
+            crate::archive::project(&mut row, now);
         }
         if !partial
             && (purchase.is_some() || service.first.is_some())
@@ -940,6 +980,7 @@ mod tests {
             end,
             offset: 0,
             purchase: None,
+            closure: None,
             version: None,
             days: BTreeMap::new(),
             resume: DAY,

@@ -685,3 +685,87 @@ test('正常到期默认隐藏，未登记历史账号可从新账号直接结�
   await expect(page.locator('.book')).toContainText('1 个补号')
   await expect(page.locator('.book')).toContainText('历史价估算 ¥35.00')
 })
+
+test('封禁原号按有效跨度结算，滚动窗口与本地日使用同一时点', () => {
+  const at = 101 * dayMs + 265 * 60000
+  const closed: LifeReport = {
+    ...base,
+    today: 101,
+    offset: 480,
+    first: 97 * dayMs,
+    last: 100 * dayMs,
+    active: 4,
+    closure: { last: 100, offset: 480, reason: 'banned' },
+    defaults: [32, 24],
+    input: 234080065,
+    usage: 1414,
+    tokens: 1394,
+    priced: 1336,
+  }
+  expect(lifeStats(closed)).toMatchObject({ dailyRate: 8, elapsed: 4, days: -20, ended: true })
+  const projected = projectedPurchase(closed, at)
+  expect(projected.periods?.[0]).toBeCloseTo(0.6435185)
+  expect(projected.periods?.[1]).toBe(32)
+  expect(purchaseTotals([projected])).toMatchObject({ net: 32, million: null, hundred: null })
+  const calendar = dailyCosts([projected], 480)
+  expect(calendar[1].total).toBeCloseTo(28)
+  const child: LifeReport = {
+    ...base,
+    purchase: { ...newPurchase(base), start: 101, price: 0, replaces: closed.id },
+    id: 'new',
+    asOf: at - 100000,
+    schedule: {
+      start: 101 * dayMs,
+      end: 102 * dayMs,
+      terms: [],
+      events: [[at - 50000, -10]],
+      loss: 0,
+    },
+  }
+  const aligned = projectedPurchase(child, at)
+  expect(aligned.asOf).toBe(at)
+  expect(dailyCosts([aligned, projected])[0].total).toBeCloseTo(-9.3564815)
+  expect(closed.purchase).toBeNull()
+})
+
+test('已封禁的历史单号显示结算日均和原计划，不再提示重复登记', async ({ page }) => {
+  await openDelivery(page)
+  await page.evaluate((b) => {
+    const bridge = (window as any).codexProxyPlugin
+    const request = bridge.request
+    bridge.request = async (arg: any) => {
+      if (arg.path !== 'api/purchases') return request(arg)
+      const row = {
+        ...b,
+        id: 'fixture-ab0019',
+        defaults: [32, 24],
+        first: 96 * 86400000,
+        last: 99 * 86400000,
+        archived: true,
+        closure: { last: 99, reason: 'banned', offset: 0 },
+        active: 4,
+        quotaDeferred: true,
+        quotaPartial: true,
+        formerPrice: {
+          individual: true,
+          price: 32,
+          days: 24,
+          first: 96 * 86400000,
+          last: 96 * 86400000,
+        },
+      }
+      return { status: 200, body: new TextEncoder().encode(JSON.stringify({ rows: [row] })).buffer }
+    }
+  }, base)
+  await page.getByRole('radio', { name: '成本与额度' }).click()
+  await page.getByRole('button', { name: '重新计算', exact: true }).click()
+  await page.getByRole('radio', { name: '账号交付' }).click()
+  await page.getByRole('button', { name: /历史账号 · ab0019/ }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('结算日均净投入')
+  await expect(dialog).toContainText('¥8.00')
+  await expect(dialog).toContainText('原计划至')
+  await expect(dialog).not.toContainText('尚未登记实付')
+  await expect(dialog).not.toContainText('额度历史未读完')
+  expect(await page.evaluate(() => (window as any).writes)).toHaveLength(0)
+})

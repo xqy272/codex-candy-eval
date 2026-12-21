@@ -64,6 +64,13 @@ export type LifeReport = {
   cacheError?: boolean
   periods?: number[]
   daily?: [number, number][]
+  schedule?: {
+    start: number
+    end: number
+    terms: [number, number, number][]
+    events: [number, number][]
+    loss: number
+  }
   asOf?: number
   loss?: number
   resets?: {
@@ -134,10 +141,20 @@ export function lifeStats(r: LifeReport) {
   const p = r.purchase
   const start = r.first != null ? localDay(r.first, r.offset) : null
   const observed = start !== null && r.last != null ? localDay(r.last, r.offset) - start + 1 : null
-  const elapsed = p ? (p.last ?? r.today) - p.start + 1 : observed
+  const last = p?.last ?? r.closure?.last
+  const elapsed = p
+    ? (p.last ?? r.today) - p.start + 1
+    : last != null && start !== null && last >= start
+      ? last - start + 1
+      : observed
   const work = p
     ? invested(p)
-    : r.defaults && r.defaults[0] > 0 && elapsed && r.defaults[1] && !r.truncated && !r.partial
+    : r.defaults &&
+        r.defaults[0] > 0 &&
+        elapsed &&
+        r.defaults[1] &&
+        !r.truncated &&
+        (!r.partial || r.schedule)
       ? r.defaults[0]
       : null
   const agreed = p
@@ -145,7 +162,7 @@ export function lifeStats(r: LifeReport) {
     : work !== null && start !== null
       ? start + (r.defaults?.[1] || 30) - 1
       : null
-  const days = agreed !== null ? (p?.last ?? r.today) - agreed : null
+  const days = agreed !== null ? (last ?? r.today) - agreed : null
   const deadline = agreed !== null ? agreed + (p?.grace || 0) : null
   const extraActive =
     agreed !== null && r.last != null ? Math.max(0, localDay(r.last, r.offset) - agreed) : null
@@ -155,12 +172,13 @@ export function lifeStats(r: LifeReport) {
   const reliable = !r.partial && !r.truncated
   const budgetDays = p?.days ?? (p ? 30 : r.defaults?.[1] || 30)
   const estimatedDays =
-    p?.last != null
+    last != null
       ? elapsed
       : p
         ? Math.max(elapsed ?? 0, termEnd(p) - p.start + 1)
         : Math.max(observed ?? 0, budgetDays)
   return {
+    ended: last != null,
     dailyRate: work !== null && estimatedDays ? work / estimatedDays : null,
     start,
     observed,

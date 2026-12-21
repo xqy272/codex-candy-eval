@@ -69,6 +69,27 @@ export type Report = {
   retiredCost?: number
   retiredCount?: number
   retiredGap?: boolean
+  retiredRevenueGap?: boolean
+  retiredUsageGap?: boolean
+  past?: Amounts
+  gaps?: {
+    suffix: string
+    cost: number
+    missing: boolean
+    shared: boolean
+    from: number
+    to: number
+  }[]
+  calendar?: {
+    day: number
+    regular: number
+    adjustment: number
+    fixed: number
+    credit: number | null
+    net: number | null
+  }[]
+  commonCost?: number
+  inferred?: number
   registered?: number
   traffic?: Performance
   hourly?: Record<number, Performance>
@@ -172,18 +193,27 @@ export function unitCosts(cost: number | null, stats: Amounts, complete: boolean
   }
 }
 export function economics(r: Report, scoped: boolean) {
-  const all = total(r.groups.map((g) => g.stats))
-  const complete = !r.retiredGap && !r.partial && !r.missingProfiles && all.count === all.priced
-  const retired = scoped || r.partial ? 0 : (r.retiredCost ?? 0)
+  const all = total([...r.groups.map((g) => g.stats), ...(r.past && !scoped ? [r.past] : [])])
+  const revenueGap = r.retiredRevenueGap ?? r.retiredGap
+  const usageGap = r.retiredUsageGap ?? r.retiredGap
+  const complete =
+    !usageGap && !r.retiredGap && !r.partial && !r.missingProfiles && all.count === all.priced
+  const retired = scoped || r.partial ? 0 : (r.retiredCost ?? 0) + (r.commonCost ?? 0)
   const byAccount = byGroup(r.groups, (g) => g.id)
   const accounts = Object.keys(r.plans).map((id) => {
     const stats = total((byAccount.get(id) ?? []).map((g) => g.stats))
     const cost = scoped || r.partial ? null : (r.costs[id] ?? null)
     return { id, stats, cost }
   })
-  const ready = accounts.length > 0 && complete && accounts.every((a) => a.cost !== null)
+  const ready =
+    accounts.length > 0 && !r.past?.count && complete && accounts.every((a) => a.cost !== null)
   const cost =
-    accounts.length && !r.retiredGap && !r.missingProfiles && accounts.every((a) => a.cost !== null)
+    !scoped &&
+    !r.partial &&
+    (accounts.length || r.retiredCount || retired) &&
+    !r.retiredGap &&
+    !r.missingProfiles &&
+    accounts.every((a) => a.cost !== null)
       ? accounts.reduce((s, a) => s + a.cost!, retired)
       : null
   const recorded = accounts.flatMap((a) => {
@@ -196,9 +226,12 @@ export function economics(r: Report, scoped: boolean) {
           ? []
           : [a.cost]
   })
-  const knownCost = recorded.length || retired ? recorded.reduce((s, n) => s + n, retired) : null
+  const knownCost =
+    recorded.length || retired || (r.retiredCount && !r.retiredGap && !scoped && !r.partial)
+      ? recorded.reduce((s, n) => s + n, retired)
+      : null
   const revenueReady =
-    !r.retiredGap &&
+    !revenueGap &&
     r.version !== null &&
     !r.partial &&
     !r.missingProfiles &&
@@ -225,7 +258,8 @@ export function economics(r: Report, scoped: boolean) {
   const models = allocated('model')
   const units = unitCosts(cost, all, complete)
   return {
-    ...personal(all, cost, r.version !== null, !r.retiredGap && !r.partial && !r.missingProfiles),
+    ...personal(all, cost, r.version !== null, !revenueGap && !r.partial && !r.missingProfiles),
+    ...(usageGap ? { own: null, rate: null, grossRate: null, shared: null } : {}),
     all,
     complete,
     knownCost,

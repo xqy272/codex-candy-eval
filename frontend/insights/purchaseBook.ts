@@ -153,33 +153,70 @@ export function survival(rows: LifeReport[], days: number) {
   return { days, reached, eligible }
 }
 
-export function dailyCosts(rows: LifeReport[]) {
+function split(
+  schedule: NonNullable<LifeReport['schedule']>,
+  start: number,
+  end: number,
+): [number, number] {
+  let regular = 0,
+    adjustment = 0
+  for (const [a, b, daily] of schedule.terms) {
+    regular += (daily * Math.max(0, Math.min(b, end, schedule.end) - Math.max(a, start))) / dayMs
+  }
+  for (const [at, value] of schedule.events) if (start <= at && at < end) adjustment += value
+  return [regular, adjustment]
+}
+
+export function dailyCosts(rows: LifeReport[], localOffset?: number) {
   const cutoff = rows.find((r) => r.asOf)?.asOf
   if (!cutoff) return []
   return Array.from({ length: 30 }, (_, i) => {
-    const end = cutoff - i * 86400000
+    const today =
+      localOffset == null
+        ? cutoff - dayMs
+        : Math.floor((cutoff + localOffset * 60000) / dayMs) * dayMs - localOffset * 60000
+    const start = today - i * dayMs
+    const end = Math.min(cutoff, start + dayMs)
     let base = 0,
       adjustment = 0,
       covered = 0
     for (const r of rows) {
-      const pair = r.daily?.[29 - i]
+      const pair = r.schedule
+        ? split(r.schedule, start, end)
+        : localOffset == null && r.asOf === cutoff
+          ? r.daily?.[29 - i]
+          : undefined
       if (!pair) continue
       base += pair[0]
       adjustment += pair[1]
       if (
         r.purchase &&
         (r.purchase.start - r.offset / 1440) * 86400000 < end &&
-        (r.purchase.last === null ||
-          (r.purchase.last + 1 - r.offset / 1440) * 86400000 > end - 86400000)
+        (r.purchase.last === null || (r.purchase.last + 1 - r.offset / 1440) * 86400000 > start)
       )
         covered++
     }
-    return { end, base, adjustment, covered, total: base + adjustment }
+    return { start, end, base, adjustment, covered, total: base + adjustment }
   })
 }
 
 // This projection never enters the write API. A later explicit receipt replaces it.
 export function projectedPurchase(r: LifeReport, asOf: number): LifeReport {
+  if (r.schedule && (r.purchase || lifeStats(r).work !== null)) {
+    const schedule = r.schedule
+    const periods = [1, 7, 30].map((n) => {
+      const [base, adjustment] = split(schedule, asOf - n * dayMs, asOf)
+      return base + adjustment
+    })
+    return {
+      ...r,
+      purchase: r.purchase ?? newPurchase(r),
+      estimated: !r.purchase,
+      periods,
+      asOf,
+      loss: schedule.loss,
+    }
+  }
   if (r.purchase || lifeStats(r).work === null || r.first == null) return r
   const purchase = newPurchase(r)
   if (purchase.last != null && purchase.start > purchase.last) return r
@@ -197,6 +234,13 @@ export function projectedPurchase(r: LifeReport, asOf: number): LifeReport {
   return {
     ...r,
     estimated: true,
+    schedule: {
+      start,
+      end: stop,
+      terms: [[start, paidEnd, purchase.price / days]],
+      events: loss ? [[stop - dayMs, loss]] : [],
+      loss,
+    },
     purchase,
     asOf,
     loss,
