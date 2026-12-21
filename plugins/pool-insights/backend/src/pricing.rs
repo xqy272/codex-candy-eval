@@ -214,6 +214,21 @@ impl Ledger {
             .flat_map(|v| v.members.iter().cloned())
             .collect()
     }
+    // Use the last version which actually named this account. Neither the
+    // membership date nor the configured price is proof of a purchase.
+    pub fn former_price(&self, id: &str) -> Option<Value> {
+        let mut versions = self
+            .versions
+            .iter()
+            .filter(|v| v.members.binary_search_by(|m| m.as_str().cmp(id)).is_ok());
+        let first = versions.clone().next()?;
+        let last = versions.next_back()?;
+        let special = last.config.overrides.get(id);
+        let price = special.unwrap_or(&last.config.purchase);
+        Some(
+            json!({"first":first.saved,"last":last.saved,"price":price.price,"days":price.days,"individual":special.is_some()}),
+        )
+    }
     pub fn defaults(&self, id: &str) -> Option<(f64, u16)> {
         self.versions.last().map(|v| {
             let p = v.config.overrides.get(id).unwrap_or(&v.config.purchase);
@@ -568,6 +583,33 @@ pub(crate) mod tests {
                 ..Default::default()
             },
         }
+    }
+    #[test]
+    fn removed_member_keeps_last_named_rate() {
+        let mut l = Ledger::default();
+        let mut c = config();
+        c.overrides.insert(
+            "gone".into(),
+            Purchase {
+                price: 35.,
+                days: 28,
+            },
+        );
+        l.append(DAY, 2 * DAY, c, vec!["gone".into()], Book::new())
+            .unwrap();
+        l.append(
+            3 * DAY,
+            3 * DAY,
+            config(),
+            vec!["other".into()],
+            Book::new(),
+        )
+        .unwrap();
+        let rate = l.former_price("gone").unwrap();
+        assert_eq!(rate["price"], 35.);
+        assert_eq!(rate["days"], 28);
+        assert_eq!(rate["first"], 2 * DAY);
+        assert!(l.former_price("unknown").is_none());
     }
     #[test]
     fn split_cost_and_freeze_old_price() {

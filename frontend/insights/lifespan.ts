@@ -43,6 +43,19 @@ export type LifeReport = {
   finished?: [string, number][]
   cycles: { reset: number; plan: string; points: number }[]
   gaps: number
+  identity?: { label: string; plan: string; seen: number } | null
+  formerPrice?: {
+    first: number
+    last: number
+    price: number
+    days: number
+    individual: boolean
+  } | null
+  alias?: string | null
+  note?: string | null
+  noteVersion?: number | null
+  recovered?: boolean
+  recovery?: 'found' | 'partial' | 'missing' | 'existing'
   archived?: boolean
   archiveError?: boolean
   estimated?: boolean
@@ -66,6 +79,10 @@ export type LifeReport = {
 export const dateText = (day: number) => new Date(day * dayMs).toISOString().slice(0, 10)
 export const ordinal = (date: string) => Date.parse(date + 'T00:00:00Z') / dayMs
 export const localDay = (t: number, offset: number) => Math.floor((t + offset * 60000) / dayMs)
+export function historicalName(r: LifeReport) {
+  const label = r.alias || r.identity?.label || (r.id.startsWith('manual-') ? '补录' : '历史账号')
+  return label + ' · ' + r.id.slice(-6)
+}
 export function newPurchase(r: LifeReport): Purchase {
   if (r.purchase)
     return { ...r.purchase, charges: r.purchase.charges?.map((c) => ({ ...c })) ?? [] }

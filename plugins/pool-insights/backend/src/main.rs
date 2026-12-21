@@ -44,6 +44,7 @@ fn registration() -> ManagementRegistration {
             "rates",
             "journal",
             "purchases",
+            "archive-note",
         ]
         .map(|path| ManagementRoute {
             method: "POST".into(),
@@ -141,6 +142,9 @@ async fn dispatch(
     }
     if path == "api/views" {
         return views::handle(host, &call.payload).await;
+    }
+    if path == "api/archive-note" {
+        return archive::save_note(host, &call.payload).await;
     }
     if path == "api/purchases" {
         let _guard = lock.lock().await;
@@ -400,7 +404,10 @@ async fn query(
     if path == "api/history" {
         Ok(json!({"rows":values}))
     } else {
-        Ok(json!({"bindings":bindings,"keys":keys,"rows":values,"next":next,"end":end}))
+        let identity_warning = all_keys && archive::capture(host, &values).await.is_err();
+        Ok(
+            json!({"bindings":bindings,"keys":keys,"rows":values,"next":next,"end":end,"identityWarning":identity_warning}),
+        )
     }
 }
 

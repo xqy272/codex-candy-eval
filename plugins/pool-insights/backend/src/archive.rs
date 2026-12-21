@@ -73,10 +73,138 @@ pub async fn remember(host: &HostClient, more: BTreeSet<String>) -> Result<(), P
     }
     Ok(())
 }
+// Keep the last paid display identity apart from purchase amounts. Never
+// store an email verbatim or let a partial page remove an older identity.
+fn display_hint(name: &str) -> String {
+    let name = name.trim();
+    if let Some((local, domain)) = name.split_once('@') {
+        let front: String = local
+            .chars()
+            .take(3.min(local.chars().count().saturating_sub(1)))
+            .collect();
+        let back = if local.chars().count() > 6 {
+            local
+                .chars()
+                .rev()
+                .take(2)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<String>()
+        } else {
+            String::new()
+        };
+        format!(
+            "{front}…{back}@{}",
+            domain
+                .chars()
+                .take(64)
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+                .collect::<String>()
+        )
+    } else {
+        name.chars().filter(|c| !c.is_control()).take(80).collect()
+    }
+}
+type Directory = BTreeMap<String, Value>;
+async fn directory(host: &HostClient) -> Result<(Option<u64>, Directory), PluginFault> {
+    let (version, record) = get(host, "labels".into()).await?;
+    let labels = if version.is_some() {
+        serde_json::from_value(record["items"].clone()).map_err(|_| invalid())?
+    } else {
+        Directory::new()
+    };
+    Ok((version, labels))
+}
+fn observe(labels: &mut Directory, rows: &[Value], now: i64) -> bool {
+    let mut changed = false;
+    for row in rows {
+        if !pricing::paid(&row["profile"]) {
+            continue;
+        }
+        let Some(id) = row["id"].as_str() else {
+            continue;
+        };
+        let name = row["name"]
+            .as_str()
+            .filter(|s| *s != id)
+            .map(display_hint)
+            .unwrap_or_default();
+        let plan = row["profile"]["plan"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(48)
+            .collect::<String>();
+        let old = labels.entry(id.to_owned()).or_default();
+        if old["seen"].as_i64().is_some_and(|t| t > now) {
+            continue;
+        }
+        let label = if name.is_empty() {
+            old["label"].as_str().unwrap_or_default()
+        } else {
+            &name
+        };
+        if old["label"] != label
+            || old["plan"] != plan
+            || old["seen"].as_i64().is_none_or(|t| now - t >= DAY)
+        {
+            *old = json!({"label":label,"plan":plan,"seen":now});
+            changed = true;
+        }
+    }
+    changed
+}
+pub async fn capture(host: &HostClient, rows: &[Value]) -> Result<(), PluginFault> {
+    let (version, mut labels) = directory(host).await?;
+    if observe(&mut labels, rows, accounts::now_ms()) {
+        put(host, "labels".into(), version, json!({"items":labels})).await?;
+    }
+    Ok(())
+}
 pub async fn ids(host: &HostClient) -> Result<BTreeSet<String>, PluginFault> {
     let mut result = index(host).await?.1;
     result.extend(pricing::read(host).await?.1.historical_ids());
     Ok(result)
+}
+pub async fn known(host: &HostClient, id: &str) -> Result<bool, PluginFault> {
+    Ok(ids(host).await?.contains(id) || directory(host).await?.1.contains_key(id))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Note {
+    id: String,
+    version: Option<u64>,
+    alias: String,
+    note: String,
+}
+pub async fn save_note(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFault> {
+    let req: Note = serde_json::from_slice(payload).map_err(|_| invalid())?;
+    let alias = req.alias.trim();
+    let note = req.note.trim();
+    if req.id.is_empty()
+        || req.id.len() > 160
+        || alias.chars().count() > 80
+        || note.chars().count() > 200
+        || alias.chars().chain(note.chars()).any(char::is_control)
+        || !known(host, &req.id).await?
+    {
+        return Err(invalid());
+    }
+    let key = format!("n-{}", req.id);
+    let put = StatePutRequest {
+        namespace: "purchases".into(),
+        key,
+        expected_version: req.version,
+        value: json!({"alias":alias,"note":note}),
+    };
+    let reply = host
+        .call(host::STATE_PUT, json!(put), vec![])
+        .await
+        .map_err(SessionError::into_plugin_fault)?;
+    let result: host::StatePutResult =
+        serde_json::from_value(reply.result).map_err(|_| invalid())?;
+    Ok(json!({"alias":alias,"note":note,"noteVersion":result.version}))
 }
 pub fn manual(id: &str) -> bool {
     id.strip_prefix("manual-")
@@ -225,12 +353,31 @@ pub(super) fn costs(row: &mut Value, p: &Purchase, now: i64) -> Result<(), Plugi
     ]);
     Ok(())
 }
+fn decorate(row: &mut Value, id: &str, labels: &Directory, ledger: &pricing::Ledger) {
+    row["identity"] = json!(labels.get(id));
+    if let Some(rate) = ledger.former_price(id) {
+        if row["defaults"].is_null() {
+            row["defaults"] = json!([rate["price"], rate["days"]]);
+        }
+        row["formerPrice"] = rate;
+    }
+}
 pub async fn entry(
     host: &HostClient,
     id: &str,
     offset: i64,
     now: i64,
 ) -> Result<Value, PluginFault> {
+    let mut row = record(host, id, offset, now).await?;
+    decorate(
+        &mut row,
+        id,
+        &directory(host).await?.1,
+        &pricing::read(host).await?.1,
+    );
+    Ok(row)
+}
+async fn record(host: &HostClient, id: &str, offset: i64, now: i64) -> Result<Value, PluginFault> {
     let (version, p) = lifespan::registration(host, id).await?;
 
     let offset = p.as_ref().map_or(offset, |p| p.offset);
@@ -268,6 +415,10 @@ pub async fn entry(
         row["offset"] = json!(offset);
         row["today"] = json!(today);
     }
+    let (note_version, note) = get(host, format!("n-{id}")).await?;
+    row["alias"] = note["alias"].clone();
+    row["note"] = note["note"].clone();
+    row["noteVersion"] = json!(note_version);
     row["id"] = json!(id);
     row["archived"] = json!(true);
     row["version"] = json!(version);
@@ -288,10 +439,14 @@ pub async fn list(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFaul
         return Err(invalid());
     }
     let now = accounts::now_ms();
-    let mut known = ids(host).await?;
+    let ledger = pricing::read(host).await?.1;
+    let labels = directory(host).await?.1;
+    let mut known = index(host).await?.1;
+    known.extend(ledger.historical_ids());
     // Earlier versions allowed purchases without saving a price book. Recover those
     // registrations from the host's current stable IDs, never from caller-supplied IDs.
     let mut candidates = known.clone();
+    candidates.extend(labels.keys().cloned());
     for account in accounts::account_facts(host, Some("openai".into())).await? {
         candidates.insert(account.account_id);
     }
@@ -317,13 +472,18 @@ pub async fn list(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFaul
         for id in chunk {
             let id = id.clone();
             let host = host.clone();
-            jobs.spawn(async move { entry(&host, &id, req.offset, now).await });
+            jobs.spawn(async move { record(&host, &id, req.offset, now).await });
         }
         while let Some(result) = jobs.join_next().await {
-            let v = result.map_err(|_| invalid())??;
-            let id = v["id"].as_str().ok_or_else(invalid)?;
-            if v["purchase"].is_object() || known.contains(id) && !manual(id) {
-                known.insert(id.to_owned());
+            let mut v = result.map_err(|_| invalid())??;
+            let id = v["id"].as_str().ok_or_else(invalid)?.to_owned();
+            if v["purchase"].is_object()
+                || (known.contains(&id) || labels.contains_key(&id)) && !manual(&id)
+            {
+                if v["purchase"].is_object() {
+                    known.insert(id.clone());
+                }
+                decorate(&mut v, &id, &labels, &ledger);
                 rows.push(v);
             }
         }
@@ -335,6 +495,21 @@ pub async fn list(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFaul
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn paid_identity_survives_removal_and_rejects_stale_snapshots() {
+        let mut directory = Directory::new();
+        let mut row = json!({"id":"acct","name":"example123@example.com","profile":{"auth":"oauth","plan":"plus"}});
+        assert!(observe(&mut directory, &[row.clone()], DAY));
+        assert_eq!(directory["acct"]["label"], "exa…23@example.com");
+        assert!(!observe(&mut directory, &[row.clone()], DAY + 10));
+        assert!(!observe(&mut directory, &[], DAY + 20));
+        row["name"] = json!("older");
+        assert!(!observe(&mut directory, &[row.clone()], DAY - 10));
+        row["profile"]["plan"] = json!("free");
+        assert!(!observe(&mut directory, &[row], 3 * DAY));
+        assert_eq!(directory["acct"]["plan"], "plus");
+        assert_eq!(directory["acct"]["seen"], DAY);
+    }
     #[test]
     fn replacements_are_linear_and_cannot_reopen_the_original() {
         let mut l = Links::from([

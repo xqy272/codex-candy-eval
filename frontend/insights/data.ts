@@ -44,6 +44,7 @@ export type Usage = {
   }[]
 }
 type Snapshot = {
+  identityWarning?: boolean
   cached?: boolean
   bindings?: string[] | null
   instance: string
@@ -156,6 +157,7 @@ export function usePool() {
           old.clear()
           if (background.value) throw new ScopeError()
         }
+        if (page.identityWarning) warning.value = '未能保存历史账号名称，请稍后重新读取。'
         snapshot ??= page
         at = page.end
         for (const row of page.rows) {

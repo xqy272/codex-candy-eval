@@ -1,4 +1,4 @@
-"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.32."""
+"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.33."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 import hashlib
@@ -14,7 +14,7 @@ state = json.loads(state_path.read_text())
 plugin = "cloudops.codex-pool-insights"
 prefix = "/api/admin/plugins/"
 target = "x86_64-unknown-linux-gnu"
-old = ROOT / f"dist/{plugin}-1.4.32-{target}.tar.gz"
+old = ROOT / f"dist/{plugin}-1.4.33-{target}.tar.gz"
 version = json.loads((ROOT / "plugins/pool-insights/plugin.json").read_text())["version"]
 archive = ROOT / f"dist/{plugin}-{version}-{target}.tar.gz"
 payload = archive.read_bytes()
@@ -53,7 +53,7 @@ filters = {"items": [{"name": "Fixture", "key": scope["clientKeyId"], "plan": "*
                        "group": snapshot["bindings"][0], "ids": [snapshot["rows"][0]["id"]]}], "version": None}
 code, result = client.route("api/views", filters)
 assert code == 200 and result["items"] == filters["items"]
-# Create the original v1.4.32 price record before the same-instance switch.
+# Create the original v1.4.33 price record before the same-instance switch.
 ids = [r["id"] for r in snapshot["rows"]]
 code, usage = client.route("api/usage", scope)
 assert code == 200
@@ -67,7 +67,7 @@ code, saved = client.route("api/rates", price_request)
 assert code == 200 and saved["version"] and saved["versions"][0]["config"] == config, (code, list(saved))
 assert client.route("api/rates", price_request)[0] == 409
 assert client.route("api/rates", {})[1] == saved
-# Register the real 1.4.32 record on G, then compare the same state after switching.
+# Register the real 1.4.33 record on G, then compare the same state after switching.
 legacy_req = dict(id=state["poolAccounts"]["G"],offset=480)
 code, legacy = client.route("api/lifespan",legacy_req)
 assert code==200
@@ -144,6 +144,14 @@ assert ledger() == (before[0], before[1]+2)
 print("PASS re-entry reuses pool snapshot only for matching scope with no extra quota reads")
 print("PASS two explicit refreshes advanced the shared snapshot with exactly two quota reads")
 
+# The historical filter can recover usage without touching an upstream.
+code, restored=client.route("api/lifespan",dict(id=state["poolAccounts"]["F"],archived=True,recover=True,offset=480))
+assert code==200 and restored["recovery"]=="found" and restored["tokens"]>0 and restored["success"]==2,(code,restored.get("recovery"))
+assert restored["identity"]["label"]=="Pool F" and restored["formerPrice"]["days"]==30
+assert client.route("api/lifespan",dict(id="never-seen",archived=True,recover=True,offset=480))[0]==409
+assert client.route("api/lifespan",dict(id=account,archived=True,recover=True,offset=480,purchase=legacy_entry))[0]==409
+assert ledger()==(before[0],before[1]+2)
+print("PASS single-ID recovery, name, last named price and no new upstream reads")
 # Price the synthetic model independently from CPR's unchanged billing settings.
 code, rates = client.route("api/rates", {})
 assert code == 200 and rates["version"] == saved["version"]
@@ -295,6 +303,13 @@ purchase_req=dict(id=manual,offset=480,archived=True,purchase=original)
 assert client.route("api/lifespan",purchase_req)[0]==200
 assert client.route("api/lifespan",purchase_req)[0]==409
 code, stored=client.route("api/lifespan",dict(id=manual,offset=480,archived=True))
+note=dict(id=manual,alias="Fixture origin",note="refund received",version=None)
+assert client.route("api/archive-note",dict(note,id="never-seen"))[0]==409
+assert client.route("api/archive-note",note)[0]==200
+assert client.route("api/archive-note",note)[0]==409
+updated=client.route("api/lifespan",dict(id=manual,archived=True,offset=480))[1]
+assert updated["alias"]=="Fixture origin" and updated["note"]=="refund received"
+assert updated["purchase"]==stored["purchase"] and updated["version"]==stored["version"]
 assert code==200 and stored["loss"]==40 and stored["periods"]==[-25,-25,35], stored
 code, all_ids=client.route("api/snapshot",{})
 code, combined=client.route("api/economics",dict(ids=[r["id"] for r in all_ids["rows"]],estimate=True))

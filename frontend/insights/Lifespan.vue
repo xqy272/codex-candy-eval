@@ -15,6 +15,7 @@ import {
   reasons,
   chargeNames,
   ordinal,
+  localDay,
   dateText,
 } from './lifespan'
 import { post } from './data'
@@ -38,6 +39,44 @@ const loading = ref(false),
   uncertain = ref(false)
 const message = ref(''),
   error = ref('')
+const alias = ref(props.initial.alias ?? '')
+const note = ref(props.initial.note ?? '')
+const editingNote = ref(false)
+const noteIssue = ref('')
+const recorded = computed(
+  () =>
+    !!report.value.archived && (!report.value.id.startsWith('manual-') || !!report.value.version),
+)
+function cancelNote() {
+  alias.value = report.value.alias ?? ''
+  note.value = report.value.note ?? ''
+  editingNote.value = false
+  noteIssue.value = ''
+}
+async function saveNote() {
+  const r = report.value
+  if (!recorded.value || saving.value || loading.value) return
+  saving.value = true
+  noteIssue.value = ''
+  try {
+    const value = await post<{ alias: string; note: string; noteVersion: number }>('archive-note', {
+      id: r.id,
+      version: r.noteVersion ?? null,
+      alias: alias.value.trim(),
+      note: note.value.trim(),
+    })
+    if (!value.noteVersion) throw Error()
+    if (r.id !== props.initial.id) return
+    report.value = { ...r, alias: value.alias, note: value.note, noteVersion: value.noteVersion }
+    emit('updated', report.value)
+    editingNote.value = false
+    message.value = '名称和备注已保存，采购金额不变'
+  } catch {
+    noteIssue.value = '未确认保存，请重新读取核对。'
+  } finally {
+    saving.value = false
+  }
+}
 const offset = -new Date().getTimezoneOffset()
 const expected = ref<number | null>(null)
 const cost = (v: number | null) => amount(v, '¥')
@@ -60,7 +99,7 @@ watch(
   () => saving.value || loading.value,
   (v) => emit('busy', v),
 )
-async function reload() {
+async function reload(recover = false) {
   const id = report.value.id
   loading.value = true
   error.value = ''
@@ -69,17 +108,33 @@ async function reload() {
       id,
       offset,
       archived: report.value.archived,
+      recover,
       summary: report.value.quotaDeferred,
     })
     if (value.id !== id || !Array.isArray(value.cycles)) throw Error()
     if (props.initial.id !== id) return
     if (!value.archived) updateDelivery(id, offset, value)
     report.value = value
+    alias.value = value.alias ?? ''
+    note.value = value.note ?? ''
+    editingNote.value = false
+    noteIssue.value = ''
+    if (recover) {
+      message.value =
+        value.recovery === 'found'
+          ? '已找回 CPR 留存的请求。请核对首末成功日，采购和结束状态未改动。'
+          : value.recovery === 'partial'
+            ? '历史读取不完整，未覆盖原记录。'
+            : value.recovery === 'missing'
+              ? '未找到保留的成功请求。仍可单独保存名称、备注或补录采购。'
+              : '已保留原有快照。'
+    }
     draft.value = undefined
     uncertain.value = false
     emit('updated', value)
   } catch {
-    error.value = '读取失败，请重新读取后核对。'
+    if (recover) message.value = '本次无法读取 CPR 历史，可稍后重试或直接补录。'
+    else error.value = '读取失败，请重新读取后核对。'
   } finally {
     loading.value = false
   }
@@ -89,7 +144,7 @@ function edit() {
   linking.value = !!r.purchase?.replaces
   expected.value = r.version
   draft.value = newPurchase(r)
-  from.value = dateText(draft.value.start)
+  from.value = recorded.value && !r.purchase && r.first == null ? '' : dateText(draft.value.start)
   to.value = draft.value.last == null ? null : dateText(draft.value.last)
   closed.value = !!to.value
   priceDays.value = draft.value.days ?? 30
@@ -110,7 +165,11 @@ function closeAccount(reason: 'expired' | 'banned') {
   if (!draft.value) return
   closed.value = true
   draft.value.reason = reason
-  to.value = dateText(report.value.today)
+  to.value = recorded.value
+    ? report.value.last != null
+      ? dateText(localDay(report.value.last, report.value.offset))
+      : null
+    : dateText(report.value.today)
 }
 function replaceAccount() {
   edit()
@@ -213,16 +272,81 @@ async function save() {
 <template>
   <div class="life stack">
     <small v-if="report.archiveError" class="warn">交付摘要未能归档，请重新计算后核对。</small>
-    <small v-if="report.archived" class="warn"
-      >历史登记 ·
-      {{
-        report.end ? '交付快照截至 ' + stamp(report.end) : '暂无交付快照'
-      }}，请核对有效期及退款。</small
-    >
+    <section v-if="recorded" class="purchase stack">
+      <div class="line">
+        <strong>历史账号资料</strong>
+        <div v-if="!draft && !editingNote" class="controls">
+          <ZButton size="small" :disabled="saving || loading" @click="editingNote = true"
+            >编辑名称与备注</ZButton
+          >
+          <ZButton
+            size="small"
+            v-if="!report.id.startsWith('manual-') && (!report.end || report.partial)"
+            :disabled="saving || loading"
+            @click="reload(true)"
+            >查找 CPR 历史</ZButton
+          >
+        </div>
+      </div>
+      <div v-if="editingNote" class="stack">
+        <label
+          ><small>自定义名称</small
+          ><ZInput
+            v-model="alias"
+            aria-label="历史账号名称"
+            :maxlength="80"
+            placeholder="只填名称也能保存"
+        /></label>
+        <label
+          ><small>备注 · 实例管理者可见</small
+          ><ZInput
+            v-model="note"
+            aria-label="历史账号备注"
+            :maxlength="200"
+            placeholder="例如购买批次、售后记录。勿填凭据"
+        /></label>
+        <small v-if="noteIssue" class="warn">{{ noteIssue }}</small>
+        <div class="controls">
+          <ZButton :disabled="saving" @click="cancelNote">取消</ZButton>
+          <ZButton v-if="noteIssue" :disabled="loading" @click="reload()">重新读取</ZButton>
+          <ZButton v-else type="primary" :loading="saving" @click="saveNote"
+            >保存名称与备注</ZButton
+          >
+        </div>
+      </div>
+      <div v-else-if="report.note">{{ report.note }}</div>
+      <small v-if="report.identity"
+        >{{ report.identity.label || '名称未保存' }} · {{ report.identity.plan }} ·
+        {{ stamp(report.identity.seen) }} 见于付费名单</small
+      >
+      <small v-if="report.formerPrice"
+        >历史{{ report.formerPrice.individual ? '单号' : '默认' }}价
+        {{ cost(report.formerPrice.price) }} / {{ report.formerPrice.days }} 天 · 价格名单保存于
+        {{ stamp(report.formerPrice.last) }}，仅供核对</small
+      >
+      <small v-if="report.first != null"
+        >首次成功 {{ stamp(report.first) }} · 末次成功 {{ stamp(report.last) }} · 活跃
+        {{ report.active }} 天</small
+      >
+      <small v-else-if="!report.end"
+        >没有交付快照。可按原 ID 查找近 366 天内保留的请求，或直接补充资料。</small
+      >
+      <small v-if="report.end"
+        >{{ report.recovered ? '从 CPR 历史恢复' : '交付快照' }} · 截至
+        {{ stamp(report.end) }}，仅含可见记录。</small
+      >
+      <small class="stable-id">账号 ID　{{ report.id }}</small>
+    </section>
     <div class="line">
       <div>
         <strong>{{
-          !report.purchase ? '自动观测' : report.purchase.last != null ? '已确认结束' : '持续统计中'
+          !report.purchase
+            ? report.archived
+              ? '采购待核对'
+              : '自动观测'
+            : report.purchase.last != null
+              ? '已确认结束'
+              : '持续统计中'
         }}</strong>
         <small
           >{{
@@ -235,11 +359,13 @@ async function save() {
           {{
             report.purchase
               ? '至 ' + (report.purchase.last != null ? dateText(report.purchase.last) : '今天')
-              : '· 按可见成功请求估算'
+              : report.first != null
+                ? '· 按可见成功请求估算'
+                : ''
           }}</small
         >
       </div>
-      <div class="controls" v-if="!draft && !error">
+      <div class="controls" v-if="!draft && !error && !editingNote">
         <template v-if="!report.purchase?.last">
           <ZButton :disabled="loading" @click="closeAccount('expired')">确认到期</ZButton>
           <ZButton :disabled="loading" @click="closeAccount('banned')">确认封禁</ZButton>
@@ -260,7 +386,7 @@ async function save() {
       <span :class="{ warn: error || uncertain }">{{
         error || (loading ? '正在更新…' : message)
       }}</span>
-      <ZButton v-if="error || uncertain" :disabled="loading" @click="reload">重新读取</ZButton>
+      <ZButton v-if="error || uncertain" :disabled="loading" @click="reload()">重新读取</ZButton>
     </div>
     <section v-if="draft" class="purchase stack" :inert="saving || loading">
       <div v-if="origins && linking">
@@ -291,7 +417,10 @@ async function save() {
           ><ZDatePicker aria-label="开始使用日" value-format="YYYY-MM-DD" v-model="from" />
         </div>
       </div>
-      <small v-if="!report.purchase"
+      <small v-if="recorded && !report.purchase"
+        >沿用原账号 ID。请核对历史价格、购入日和最后有效日，保存后才登记实付。</small
+      >
+      <small v-else-if="!report.purchase"
         >开始日默认取{{
           stats.start === null ? '今天' : '首次成功日'
         }}，可按购入日期修正。未确认结束时持续统计。</small
@@ -429,7 +558,7 @@ async function save() {
         </div>
       </div>
     </section>
-    <template v-else-if="!error">
+    <template v-else-if="!error && (!recorded || report.purchase || report.end)">
       <div class="summary">
         <div>
           <small>{{ report.purchase ? '累计投入' : '单次采购估算' }}</small
@@ -566,6 +695,11 @@ async function save() {
   </div>
 </template>
 <style scoped>
+.stable-id {
+  user-select: all;
+  overflow-wrap: anywhere;
+  font-family: monospace;
+}
 .life {
   container-type: inline-size;
   overflow-wrap: anywhere;

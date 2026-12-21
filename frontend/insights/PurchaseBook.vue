@@ -5,7 +5,7 @@ import { trackDialogViewport } from '../src/dialogViewport'
 import { type Account, num, planName } from './metrics'
 
 import { patchHistory } from './reports'
-import { dateText, lifeStats, localDay, reasons, type LifeReport } from './lifespan'
+import { dateText, lifeStats, localDay, reasons, historicalName, type LifeReport } from './lifespan'
 import {
   projectedPurchase,
   dailyCosts,
@@ -43,8 +43,9 @@ const live = computed(
         .map((a) => [a.row.id, a.row.name]),
     ),
 )
+const historical = computed(() => new Map(props.history.map((r) => [r.id, historicalName(r)])))
 const name = (id: string) =>
-  live.value.get(id) ?? (id.startsWith('manual-') ? '补录' : '历史账号') + ' · ' + id.slice(-6)
+  live.value.get(id) ?? historical.value.get(id) ?? '补录 · ' + id.slice(-6)
 const money = (n: number | null) => amount(n, '¥')
 const stamp = (t: number) =>
   new Date(t).toLocaleString('zh-CN', {
@@ -151,7 +152,7 @@ const exceptions = computed(() =>
   displayed.value.filter((g) => g.items.length > 1 || g.items.some((r) => r.archived)),
 )
 const search = (r: LifeReport) =>
-  [name(r.id), r.purchase?.batch, r.purchase?.source, r.id]
+  [name(r.id), r.identity?.label, r.note, r.purchase?.batch, r.purchase?.source, r.id]
     .join(' ')
     .toLowerCase()
     .includes(query.value.trim().toLowerCase())
@@ -278,21 +279,39 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
     <ZCard v-if="props.history.length || totals.replacements" title="历史账号与补号">
       <div class="stack">
         <ZInput
-          v-if="props.history.length > 8"
+          v-if="props.history.length"
           aria-label="查找采购"
-          placeholder="搜索历史账号、来源或批次"
+          placeholder="搜索名称、ID、备注或批次"
           v-model="query"
         />
         <small
           >在原号确认结束后，点接替账号的「关联补号」。免费补号填 0，补差价只填新增费用。</small
         >
-        <div class="controls" v-if="unresolved.length">
-          <span>历史资料不足</span
-          ><ZButton v-for="r in unresolved.filter(search)" :key="r.id" @click="open(r)">{{
-            name(r.id)
-          }}</ZButton>
-        </div>
-        <Paged label="历史采购记录" :items="exceptions" v-slot="{ rows }">
+        <Paged
+          v-if="unresolved.length"
+          label="历史资料"
+          :items="unresolved.filter(search)"
+          v-slot="{ rows }"
+        >
+          <div v-for="r in rows" :key="r.id" class="line entry">
+            <div>
+              <ZButton variant="link" @click="open(r)">{{ name(r.id) }}</ZButton>
+              <small
+                >{{ r.identity?.plan || '套餐未知'
+                }}<template v-if="r.identity">
+                  · {{ stamp(r.identity.seen) }} 见于付费名单</template
+                >
+                <template v-if="r.formerPrice">
+                  · 历史{{ r.formerPrice.individual ? '单号' : '默认' }}价
+                  {{ money(r.formerPrice.price) }} / {{ r.formerPrice.days }} 天</template
+                >
+              </small>
+              <small v-if="r.note">{{ r.note }}</small>
+            </div>
+            <ZButton size="small" @click="open(r)">查找与补全</ZButton>
+          </div>
+        </Paged>
+        <Paged v-if="exceptions.length" label="历史采购记录" :items="exceptions" v-slot="{ rows }">
           <div v-for="g in rows" :key="g.id" class="entry">
             <div class="line">
               <strong>{{
@@ -307,6 +326,7 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
             <div class="line" v-for="r in g.items" :key="r.id">
               <div>
                 <ZButton variant="link" @click="open(r)">{{ name(r.id) }}</ZButton>
+                <small v-if="r.note">{{ r.note }}</small>
                 <small v-if="!r.partial"
                   >交付 {{ r.tokens ? num(r.input + r.output) : '—' }} Token · 活跃
                   {{ r.active }} 天</small

@@ -461,3 +461,86 @@ test('14 号批量失败保留重试入口，不自动串行重放；按需模�
   expect(paths.filter((p) => p === 'api/lifespan')).toHaveLength(1)
   expect(paths.filter((p) => p === 'api/research' || p === 'api/trends')).toHaveLength(0)
 })
+
+test('旧账号按原 ID 改名和查找用量，不自动写入实付或新增账号', async ({ page }) => {
+  await openDelivery(page)
+  await page.evaluate((base) => {
+    const w = window as any
+    const bridge = w.codexProxyPlugin,
+      request = bridge.request
+    const row = {
+      ...base,
+      id: 'former-ab0019',
+      archived: true,
+      partial: true,
+      quotaPartial: true,
+      end: 0,
+      defaults: [35, 28],
+      formerPrice: { first: 1000, last: 2000, price: 35, days: 28, individual: true },
+    }
+    w.repairs = []
+    bridge.request = (arg: any) => {
+      const q = JSON.parse(new TextDecoder().decode(arg.body))
+      const send = (value: any) => ({
+        status: 200,
+        body: new TextEncoder().encode(JSON.stringify(value)).buffer,
+      })
+      if (arg.path === 'api/purchases') return send({ rows: [row] })
+      if (arg.path === 'api/archive-note') {
+        w.repairs.push(q)
+        Object.assign(row, { alias: q.alias, note: q.note, noteVersion: 1 })
+        return send(row)
+      }
+      if (arg.path === 'api/lifespan' && q.recover) {
+        w.repairs.push(q)
+        return send({
+          ...row,
+          partial: false,
+          first: 80 * 86400000,
+          last: 90 * 86400000,
+          end: 100 * 86400000,
+          success: 2,
+          active: 2,
+          usage: 2,
+          tokens: 2,
+          input: 900,
+          output: 100,
+          recovery: 'found',
+          recovered: true,
+        })
+      }
+      return request(arg)
+    }
+  }, base)
+  await page.getByRole('radio', { name: '成本与额度' }).click()
+  await page.getByRole('button', { name: '重新计算', exact: true }).click()
+  await page.getByRole('radio', { name: '账号交付' }).click()
+  await page.getByText('查找与补全').click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('former-ab0019')
+  await expect(dialog).toContainText('历史单号价 ¥35.00 / 28 天')
+  await dialog.getByText('补录采购', { exact: true }).click()
+  await expect(dialog.getByRole('textbox', { name: '开始使用日', exact: true })).toHaveValue('')
+  await dialog.getByText('取消', { exact: true }).click()
+  await dialog.getByText('编辑名称与备注').click()
+  await dialog.getByLabel('历史账号名称').fill('十二月原号')
+  await dialog.getByLabel('历史账号备注').fill('售后核对')
+  await dialog.getByText('保存名称与备注').click()
+  await expect(dialog).toContainText('十二月原号 · ab0019')
+  await dialog.getByText('查找 CPR 历史').click()
+  await expect(dialog).toContainText('已找回 CPR')
+  await expect(dialog).toContainText('1,000')
+  await dialog.getByText('确认封禁').click()
+  await expect(dialog.getByLabel('实付采购价', { exact: true })).toHaveValue('35')
+  await expect(dialog.getByRole('textbox', { name: '开始使用日', exact: true })).toHaveValue(
+    '1970-03-22',
+  )
+  await expect(dialog.getByRole('textbox', { name: '最后有效日', exact: true })).toHaveValue(
+    '1970-04-01',
+  )
+  expect(await page.evaluate(() => (window as any).repairs)).toMatchObject([
+    { id: 'former-ab0019', alias: '十二月原号' },
+    { id: 'former-ab0019', recover: true },
+  ])
+  expect(await page.evaluate(() => (window as any).writes)).toHaveLength(0)
+})

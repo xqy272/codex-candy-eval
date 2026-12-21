@@ -22,7 +22,14 @@ import {
 } from './reports'
 import { post } from './data'
 import { type Account, num, planName, time } from './metrics'
-import { lifeStats, localDay, newPurchase, dateText, type LifeReport } from './lifespan'
+import {
+  lifeStats,
+  localDay,
+  newPurchase,
+  dateText,
+  historicalName,
+  type LifeReport,
+} from './lifespan'
 import { amount } from './economics'
 import { useCompactTable } from './layout'
 import Lifespan from './Lifespan.vue'
@@ -69,8 +76,7 @@ const origins = computed(() => {
           {
             value: r.id,
             label:
-              (members.value.find((a) => a.row.id === r.id)?.row.name ||
-                '历史账号 · ' + r.id.slice(-6)) +
+              (members.value.find((a) => a.row.id === r.id)?.row.name || historicalName(r)) +
               ' · ' +
               dateText(r.purchase.last),
             last: r.purchase.last,

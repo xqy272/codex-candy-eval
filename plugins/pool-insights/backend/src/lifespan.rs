@@ -65,6 +65,8 @@ struct Request {
     #[serde(default)]
     archived: bool,
     #[serde(default)]
+    recover: bool,
+    #[serde(default)]
     summary: bool,
     offset: i64,
     version: Option<u64>,
@@ -594,6 +596,59 @@ async fn read(
     }
     Ok(rows)
 }
+// A user-triggered, single-ID read. Never resolve a deleted credential or
+// send a quota request. Missing usage must not overwrite a better archive.
+async fn recover(host: &HostClient, id: &str, offset: i64) -> Result<Value, PluginFault> {
+    let now = accounts::now_ms();
+    let mut row = crate::archive::entry(host, id, offset, now).await?;
+    if row["end"].is_number() && row["partial"] == false {
+        row["recovery"] = json!("existing");
+        return Ok(row);
+    }
+    let offset = row["offset"].as_i64().ok_or_else(invalid)?;
+    let last = row["purchase"]["last"].as_i64().unwrap_or(day(now, offset));
+    let first = row["purchase"]["start"].as_i64().unwrap_or(last - 365);
+    let start = midnight(first.max(last - 365), offset);
+    let end = now.min(midnight(last + 1, offset));
+    let (version, mut ledger) = pricing::read(host).await?;
+    if version.is_some() {
+        ledger.current_preview(start)?;
+    } else {
+        ledger.preview(host).await;
+    }
+    let mut s = Service::default();
+    let partial = trends::scan(host, start, end, None, Some(id.to_owned()), |r| {
+        if r.data.account_ref.as_deref() == Some(id) {
+            s.add(&r.data, r.request_counted, r.usage_counted, offset, &ledger);
+        }
+    })
+    .await?;
+    if partial || s.success == 0 || last - first >= 366 {
+        row["recovery"] = json!(if partial || last - first >= 366 {
+            "partial"
+        } else {
+            "missing"
+        });
+        return Ok(row);
+    }
+    let mut recovered = json!({"id":id,"version":row["version"],"defaults":row["defaults"],"today":day(now,offset),"offset":offset,
+        "start":start,"end":end,"truncated":false,"partial":false,"quotaPartial":true,"quotaDeferred":true,
+        "firstRecord":s.first_record,"first":s.first,"last":s.last,"active":s.active.len(),
+        "requests":s.requests,"success":s.success,"usage":s.usage,"input":s.input,"output":s.output,"tokens":s.tokens,
+        "known":s.known,"usd":s.usd,"priced":s.priced,"reference":s.reference,"cycles":[],"early":0,"rollbacks":0,"gaps":0,
+        "recovered":true});
+    if row["cycles"].as_array().is_some_and(|v| !v.is_empty()) && row["start"] == start {
+        recovered["cycles"] = row["cycles"].clone();
+    }
+    crate::archive::snapshot(host, id, &recovered).await?;
+    let mut saved = crate::archive::entry(host, id, offset, now).await?;
+    saved["recovery"] = json!(if saved["recovered"] == true && saved["partial"] == false {
+        "found"
+    } else {
+        "existing"
+    });
+    Ok(saved)
+}
 pub async fn handle(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFault> {
     if let Ok(batch) = serde_json::from_slice::<Batch>(payload) {
         if !(2..=16).contains(&batch.ids.len())
@@ -613,9 +668,11 @@ pub async fn handle(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFa
     if !(-720..=840).contains(&req.offset) || id.is_empty() || id.len() > 160 {
         return Err(invalid());
     }
+    if req.recover && (!req.archived || req.purchase.is_some() || crate::archive::manual(&id)) {
+        return Err(invalid());
+    }
     if req.archived {
-        let known = crate::archive::ids(host).await?;
-        if !(known.contains(&id)
+        if !(crate::archive::known(host, &id).await?
             || crate::archive::manual(&id) && req.purchase.is_some() && req.version.is_none())
         {
             return Err(invalid());
@@ -651,6 +708,9 @@ pub async fn handle(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFa
         return Ok(json!({"saved":result.version}));
     }
     if req.archived {
+        if req.recover {
+            return recover(host, &id, req.offset).await;
+        }
         return crate::archive::entry(host, &id, req.offset, accounts::now_ms()).await;
     }
     read(host, vec![id], req.offset, req.summary)
