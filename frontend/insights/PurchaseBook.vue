@@ -5,7 +5,15 @@ import { trackDialogViewport } from '../src/dialogViewport'
 import { type Account, num, planName } from './metrics'
 
 import { patchHistory } from './reports'
-import { dateText, lifeStats, localDay, reasons, historicalName, type LifeReport } from './lifespan'
+import {
+  dateText,
+  lifeStats,
+  localDay,
+  reasons,
+  replacementOptions,
+  historicalName,
+  type LifeReport,
+} from './lifespan'
 import {
   projectedPurchase,
   dailyCosts,
@@ -107,22 +115,7 @@ function updated(r: LifeReport) {
   emit('updated', r)
   category.value = '*'
 }
-const parents = computed(() => {
-  const taken = new Set(
-    saved.value.filter((r) => r.id !== selection.value?.id).map((r) => r.purchase?.replaces),
-  )
-  return saved.value.flatMap((r) =>
-    r.purchase?.last && !taken.has(r.id) && r.id !== selection.value?.id
-      ? [
-          {
-            value: r.id,
-            label: name(r.id) + ' · ' + dateText(r.purchase.last),
-            last: r.purchase.last,
-          },
-        ]
-      : [],
-  )
-})
+const parents = computed(() => replacementOptions(saved.value, selection.value?.id ?? '', name))
 const groups = computed(() =>
   purchaseGroups(saved.value.map((r) => projectedPurchase(r, props.end))),
 )
@@ -144,10 +137,14 @@ const filtered = computed(() =>
 const registered = computed(() => filtered.value.flatMap((g) => g.items))
 const totals = computed(() => purchaseTotals(registered.value))
 const unresolved = computed(() =>
-  props.history.filter((r) => !r.purchase && lifeStats(r).work === null),
+  props.history.filter((r) => !r.purchase && !r.closure && lifeStats(r).work === null),
 )
-const automatic = computed(() => registered.value.filter((r) => r.estimated))
-const estimated = computed(() => automatic.value.reduce((n, r) => n + (r.purchase?.price ?? 0), 0))
+const automatic = computed(() =>
+  registered.value.filter((r) => r.estimated || (!r.purchase && r.closure && r.defaults?.[0])),
+)
+const estimated = computed(() =>
+  automatic.value.reduce((n, r) => n + (r.purchase?.price ?? r.defaults?.[0] ?? 0), 0),
+)
 const exceptions = computed(() =>
   displayed.value.filter((g) => g.items.length > 1 || g.items.some((r) => r.archived)),
 )
@@ -159,7 +156,11 @@ const search = (r: LifeReport) =>
 const displayed = computed(() =>
   filtered.value
     .filter((g) => g.items.some(search))
-    .sort((a, b) => b.root.purchase!.start - a.root.purchase!.start),
+    .sort(
+      (a, b) =>
+        (b.root.purchase?.start ?? b.root.closure?.last ?? 0) -
+        (a.root.purchase?.start ?? a.root.closure?.last ?? 0),
+    ),
 )
 const resets = computed(() =>
   resetGroups([
@@ -200,7 +201,8 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
           </div>
           <div v-if="registered.length" class="money-grid finance-grid">
             <div>
-              <span>采购净投入</span><strong>{{ money(totals.net) }}</strong
+              <span>{{ totals.unknownPrice ? '已知采购小计' : '采购净投入' }}</span
+              ><strong>{{ money(totals.net) }}</strong
               ><small
                 >实付 {{ money(totals.paid - estimated) }} · 退款 {{ money(totals.returned)
                 }}<template v-if="automatic.length"> · 估算 {{ money(estimated) }}</template></small
@@ -243,6 +245,10 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
                 : ''
             }}实付优先，按首次成功日估算一次采购，超期不推断续费。不含固定费用与共享补贴。</small
           >
+          <small v-if="totals.unknownPrice || totals.undated" class="warn"
+            >原号缺价 {{ totals.unknownPrice }} 个，缺购入日
+            {{ totals.undated }} 个。缺价仅列已知小计，缺日期不摊入逐日花销。</small
+          >
           <small v-if="totals.missingUsage"
             >用量缺测 {{ totals.missingUsage }} 个，缺失部分不按零计算。</small
           >
@@ -284,9 +290,7 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
           placeholder="搜索名称、ID、备注或批次"
           v-model="query"
         />
-        <small
-          >在原号确认结束后，点接替账号的「关联补号」。免费补号填 0，补差价只填新增费用。</small
-        >
+        <small>点接替账号的「关联补号」，可以同时确认历史原号的结束日期。正常到期默认隐藏。</small>
         <Paged
           v-if="unresolved.length"
           label="历史资料"
@@ -319,8 +323,9 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
                 (g.items.length > 1 ? '关联采购' : '历史采购')
               }}</strong>
               <span
-                >净投入 {{ money(g.stats.net) }} · 每百万 Token {{ money(g.stats.million) }} ·
-                每份周额度 {{ money(g.stats.unit) }}</span
+                >{{ g.stats.unknownPrice ? '已知小计' : '净投入' }} {{ money(g.stats.net) }} ·
+                每百万 Token {{ money(g.stats.million) }} · 每份周额度
+                {{ money(g.stats.unit) }}</span
               >
             </div>
             <div class="line" v-for="r in g.items" :key="r.id">
@@ -331,7 +336,11 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
                   >交付 {{ r.tokens ? num(r.input + r.output) : '—' }} Token · 活跃
                   {{ r.active }} 天</small
                 >
-                <small
+                <small v-if="!r.purchase && r.closure">
+                  {{ reasons[r.closure.reason] }} · 最后有效日 {{ dateText(r.closure.last) }} ·
+                  {{ r.defaults?.[0] ? '历史价估算 ' + money(r.defaults[0]) : '原价待核对' }}
+                </small>
+                <small v-else
                   >登记 {{ lifeStats(r).elapsed }} 天 ·
                   {{ r.purchase?.last ? '结算日均' : '截至今日平均' }}
                   {{ money(lifeStats(r).calendarCost) }}</small
@@ -352,7 +361,7 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
                 >
               </div>
               <div>
-                <b>{{ money(lifeStats(r).work) }}</b
+                <b>{{ money(lifeStats(r).work ?? (r.closure ? r.defaults?.[0] || null : null)) }}</b
                 ><small>{{ r.end ? '交付截至 ' + stamp(r.end) : '暂无交付快照' }}</small>
               </div>
             </div>
@@ -404,6 +413,7 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
         :key="selection.id"
         :initial="selection"
         :origins="parents"
+        @origin-updated="(r) => emit('updated', r)"
         @busy="saving = $event"
         @updated="updated"
       />

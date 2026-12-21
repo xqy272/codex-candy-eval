@@ -236,24 +236,36 @@ fn valid_links(links: &Links) -> bool {
     }
     true
 }
-pub async fn check_link(host: &HostClient, id: &str, p: &Purchase) -> Result<(), PluginFault> {
+pub async fn check_link(
+    host: &HostClient,
+    id: &str,
+    p: &Purchase,
+    closing: Option<(&str, i64)>,
+) -> Result<(), PluginFault> {
     let known = index(host).await?.1;
     if p.replaces.is_none()
         && (!known.contains(id)
             || lifespan::registration(host, id)
                 .await?
                 .1
-                .is_none_or(|old| old.last == p.last && old.replaces.is_none()))
+                .is_some_and(|old| old.last == p.last && old.replaces.is_none()))
     {
         return Ok(());
     }
     let mut links = Links::new();
     for other in known {
-        if other != id
-            && let (_, Some(q)) = lifespan::registration(host, &other).await?
-        {
-            links.insert(other, (q.last, q.start, q.replaces));
+        if other == id {
+            continue;
         }
+        let (_, registration, closure) = lifespan::stored(host, &other).await?;
+        if let Some(q) = registration {
+            links.insert(other, (q.last, q.start, q.replaces));
+        } else if let Some(c) = closure {
+            links.insert(other, (Some(c.last), c.last, None));
+        }
+    }
+    if let Some((prev, last)) = closing {
+        links.entry(prev.into()).or_insert((None, last, None)).0 = Some(last);
     }
     links.insert(id.into(), (p.last, p.start, p.replaces.clone()));
     if !valid_links(&links) {
@@ -378,9 +390,12 @@ pub async fn entry(
     Ok(row)
 }
 async fn record(host: &HostClient, id: &str, offset: i64, now: i64) -> Result<Value, PluginFault> {
-    let (version, p) = lifespan::registration(host, id).await?;
-
-    let offset = p.as_ref().map_or(offset, |p| p.offset);
+    let (version, p, closure) = lifespan::stored(host, id).await?;
+    let offset = p
+        .as_ref()
+        .map(|p| p.offset)
+        .or_else(|| closure.as_ref().map(|c| c.offset))
+        .unwrap_or(offset);
     let today = lifespan::day(now, offset);
     let mut row = get(host, format!("d-{id}")).await?.1;
     if row.is_null() {
@@ -408,6 +423,7 @@ async fn record(host: &HostClient, id: &str, offset: i64, now: i64) -> Result<Va
         }
     }
     if p.is_none()
+        && closure.is_none()
         && let Some(saved_offset) = row["offset"].as_i64()
     {
         row["today"] = json!(lifespan::day(now, saved_offset));
@@ -423,6 +439,16 @@ async fn record(host: &HostClient, id: &str, offset: i64, now: i64) -> Result<Va
     row["archived"] = json!(true);
     row["version"] = json!(version);
 
+    if let Some(c) = closure {
+        if row["last"]
+            .as_i64()
+            .is_some_and(|t| lifespan::day(t, c.offset) > c.last)
+        {
+            row["partial"] = json!(true);
+            row["quotaPartial"] = json!(true);
+        }
+        row["closure"] = json!(c);
+    }
     row["purchase"] = json!(p);
     Ok(row)
 }

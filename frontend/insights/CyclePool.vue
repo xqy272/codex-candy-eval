@@ -28,6 +28,7 @@ import {
   newPurchase,
   dateText,
   historicalName,
+  replacementOptions,
   type LifeReport,
 } from './lifespan'
 import { amount } from './economics'
@@ -69,22 +70,13 @@ const details = ref(false)
 const liveReports = computed(() => lines.value.map((a) => a.r))
 const origins = computed(() => {
   const all = [...history.value, ...liveReports.value]
-  const taken = new Set(all.filter((r) => r.id !== selected.value).map((r) => r.purchase?.replaces))
-  return all.flatMap((r) =>
-    r.purchase?.last && !taken.has(r.id) && r.id !== selected.value
-      ? [
-          {
-            value: r.id,
-            label:
-              (members.value.find((a) => a.row.id === r.id)?.row.name || historicalName(r)) +
-              ' · ' +
-              dateText(r.purchase.last),
-            last: r.purchase.last,
-          },
-        ]
-      : [],
-  )
+  const names = new Map(history.value.map((r) => [r.id, historicalName(r)]))
+  for (const a of members.value) names.set(a.row.id, a.row.name)
+  return replacementOptions(all, selected.value, (id) => names.get(id) ?? id.slice(-6))
 })
+function updateHistory(r: LifeReport) {
+  history.value = [r, ...history.value.filter((a) => a.id !== r.id)]
+}
 watch(
   [scope, () => props.full, () => props.loading, () => props.error, recomputation],
   async (_, prev, cleanup) => {
@@ -623,11 +615,7 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
       :history="history"
       :pending="!!pending || !!failed.size || historyLoading"
       :end="end"
-      @updated="
-        (r) => {
-          history = [r, ...history.filter((a) => a.id !== r.id)]
-        }
-      "
+      @updated="updateHistory"
       @open="(id) => (selected = id)"
     />
     <ZDialog
@@ -721,6 +709,7 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
         :key="current.id"
         :initial="current.r"
         :origins="full ? origins : undefined"
+        @origin-updated="updateHistory"
         @updated="(r) => reports.set(r.id, r)"
         @busy="saving = $event"
       />

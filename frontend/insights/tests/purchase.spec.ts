@@ -1,5 +1,12 @@
 import { test, expect, type Page } from '@playwright/test'
-import { dayMs, lifeStats, newPurchase, invested, type LifeReport } from '../lifespan'
+import {
+  dayMs,
+  lifeStats,
+  newPurchase,
+  replacementOptions,
+  invested,
+  type LifeReport,
+} from '../lifespan'
 import {
   projectedPurchase,
   purchaseGroups,
@@ -543,4 +550,138 @@ test('旧账号按原 ID 改名和查找用量，不自动写入实付或新增�
     { id: 'former-ab0019', recover: true },
   ])
   expect(await page.evaluate(() => (window as any).writes)).toHaveLength(0)
+})
+
+test('补号优先异常原号，排除在册、已被接替和链上后继，原号无采购时只计一次估算', () => {
+  const p = { ...newPurchase(base), start: 65, last: 90 }
+  const gone: LifeReport = {
+    ...base,
+    id: 'gone',
+    archived: true,
+    partial: true,
+    defaults: [35, 30],
+  }
+  const rows: LifeReport[] = [
+    gone,
+    { ...base, id: 'active' },
+    { ...base, id: 'expired', purchase: { ...p, reason: 'expired' } },
+    { ...base, id: 'ban', purchase: { ...p, reason: 'banned' } },
+    { ...base, id: 'taken', purchase: p },
+    { ...base, id: 'next', purchase: { ...p, replaces: 'taken' } },
+    { ...base, id: 'end', purchase: { ...p, replaces: 'next' } },
+  ]
+  const options = replacementOptions(rows, 'active', (id) => id)
+  expect(options.map((o) => o.value)).toEqual(['ban', 'end', 'gone', 'expired'])
+  expect(replacementOptions(rows, 'taken', (id) => id).map((o) => o.value)).toEqual([
+    'ban',
+    'gone',
+    'expired',
+  ])
+  const original: LifeReport = { ...gone, closure: { reason: 'early', last: 90, offset: 0 } }
+  const child = {
+    ...base,
+    id: 'new',
+    purchase: { ...p, last: null, start: 90, replaces: 'gone', price: 5 },
+  }
+  const groups = purchaseGroups([original, child])
+  expect(groups).toHaveLength(1)
+  expect(groups[0].stats).toMatchObject({ net: 40, undated: 1, replacements: 1 })
+  expect(purchaseTotals([{ ...original, defaults: null }, child])).toMatchObject({
+    net: 5,
+    unknownPrice: 1,
+    million: null,
+  })
+  const dated = projectedPurchase(
+    { ...original, partial: false, first: 81 * dayMs, last: 89 * dayMs },
+    101 * dayMs,
+  )
+  expect(dated.periods?.[2]).toBeCloseTo(35)
+  expect(dated.purchase?.last).toBe(90)
+})
+test('正常到期默认隐藏，未登记历史账号可从新账号直接结束并关联', async ({ page }) => {
+  await openDelivery(page)
+  await page.evaluate((base) => {
+    const bridge = (window as any).codexProxyPlugin,
+      request = bridge.request
+    const t = Date.now(),
+      today = Math.floor((t - new Date().getTimezoneOffset() * 60000) / 86400000)
+    const gone = {
+      ...base,
+      id: 'former-000123',
+      version: null,
+      today,
+      archived: true,
+      partial: true,
+      end: 0,
+      defaults: [35, 30],
+    }
+    const expired = {
+      ...gone,
+      id: 'former-000456',
+      version: 1,
+      purchase: {
+        last: today - 10,
+        start: today - 39,
+        reason: 'expired',
+        price: 60,
+        offset: 0,
+        days: 30,
+        grace: 0,
+        cards: 0,
+        cardCost: 0,
+      },
+    }
+    let saved: any
+    const send = (v: any) => ({
+      status: 200,
+      body: new TextEncoder().encode(JSON.stringify(v)).buffer,
+    })
+    bridge.request = async (arg: any) => {
+      const body = JSON.parse(new TextDecoder().decode(arg.body))
+      if (arg.path === 'api/purchases') return send({ rows: [gone, expired] })
+      if (arg.path === 'api/lifespan' && body.purchase) {
+        saved = body.purchase
+        ;(window as any).linkRequest = body
+        return send({
+          saved: 1,
+          closedVersion: 1,
+          origin: { ...gone, version: 1, closure: body.origin },
+        })
+      }
+      if (arg.path === 'api/lifespan' && saved)
+        return send({ ...base, today, purchase: saved, version: 1 })
+      return request(arg)
+    }
+  }, base)
+  await page.getByRole('radio', { name: '成本与额度' }).click()
+  await page.getByRole('button', { name: '重新计算', exact: true }).click()
+  await page.getByRole('radio', { name: '账号交付' }).click()
+  await page.getByRole('button', { name: 'Example', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByText('关联补号', { exact: true }).click()
+  const combo = dialog.getByRole('combobox', { name: '补号关联' })
+  await combo.click()
+  await expect(page.getByRole('option', { name: /000123/ })).toBeVisible()
+  await expect(page.getByRole('option', { name: /000456/ })).toHaveCount(0)
+  await page.getByRole('option', { name: /000123/ }).click()
+  await expect(dialog).toContainText('历史价 ¥35.00 估算')
+  await dialog.getByText('显示正常到期').click()
+  await combo.click()
+  await expect(page.getByRole('option', { name: /000456.*正常到期/ })).toBeVisible()
+  await page.getByRole('option', { name: /000123/ }).click()
+  await dialog.getByRole('combobox', { name: '原号结束原因' }).click()
+  await page.getByRole('option', { name: '提前失效' }).click()
+  await expect(dialog.getByRole('button', { name: '确认结束并关联补号' })).toBeDisabled()
+  await dialog.getByText('与补号开始日相同').click()
+  await dialog.getByText('确认结束并关联补号').click()
+  await expect(dialog).toContainText('已确认原号结束并关联补号')
+  const req = await page.evaluate(() => (window as any).linkRequest)
+  expect(req).toMatchObject({
+    id: 'sample',
+    purchase: { price: 0, replaces: 'former-000123' },
+    origin: { id: 'former-000123', version: null, last: req.purchase.start, reason: 'early' },
+  })
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(page.locator('.book')).toContainText('1 个补号')
+  await expect(page.locator('.book')).toContainText('历史价估算 ¥35.00')
 })

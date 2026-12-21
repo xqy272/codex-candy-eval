@@ -15,7 +15,7 @@ export function purchaseGroups(rows: LifeReport[]) {
   }
   return [
     ...byGroup(
-      rows.filter((r) => r.purchase),
+      rows.filter((r) => r.purchase || r.closure),
       (r) => original(r).id,
     ),
   ].map(([id, items]) => {
@@ -24,7 +24,9 @@ export function purchaseGroups(rows: LifeReport[]) {
   })
 }
 export function purchaseTotals(rows: LifeReport[]) {
-  let input = 0,
+  let unknownPrice = 0,
+    undated = 0,
+    input = 0,
     output = 0,
     tokenRecords = 0,
     usage = 0,
@@ -45,15 +47,21 @@ export function purchaseTotals(rows: LifeReport[]) {
     plans = new Set<string>()
   for (const r of rows) {
     const p = r.purchase
-    if (!p) continue
-    paid += gross(p)
-    returned += refunds(p)
-    loss += r.loss ?? 0
-    if (p.replaces) replacements++
-    if (p.last != null) ended++
-    if (p.reason === 'banned') banned++
+    if (!p && !r.closure) continue
+    if (p) {
+      paid += gross(p)
+      returned += refunds(p)
+      loss += r.loss ?? 0
+      if (p.replaces) replacements++
+    } else {
+      if (r.defaults?.[0]) paid += r.defaults[0]
+      else unknownPrice++
+      undated++
+    }
+    if (p?.last != null || r.closure) ended++
+    if ((p?.reason ?? r.closure?.reason) === 'banned') banned++
     const stats = lifeStats(r)
-    extra += Math.max(0, (p.last != null ? stats.days : stats.extraActive) ?? 0)
+    extra += Math.max(0, (p?.last != null ? stats.days : stats.extraActive) ?? 0)
     periods.forEach((_, i) => (periods[i] += r.periods?.[i] ?? 0))
     if (r.partial || r.truncated || r.archiveError) missingUsage++
     else {
@@ -78,6 +86,8 @@ export function purchaseTotals(rows: LifeReport[]) {
   const comparable =
     !missing && plans.size === 1 && !plans.has('') && !plans.has('unknown') && points > 0
   return {
+    unknownPrice,
+    undated,
     input,
     output,
     usage,
@@ -95,12 +105,12 @@ export function purchaseTotals(rows: LifeReport[]) {
     missing,
     active,
     shares: comparable ? points / 100 : null,
-    unit: comparable ? (net * 100) / points : null,
+    unit: comparable && !unknownPrice ? (net * 100) / points : null,
     million:
-      !missingUsage && usage === tokenRecords && input + output > 0
+      !unknownPrice && !missingUsage && usage === tokenRecords && input + output > 0
         ? (net * 1e6) / (input + output)
         : null,
-    hundred: !missingUsage && !unpriced && value > 0 ? (net * 100) / value : null,
+    hundred: !unknownPrice && !missingUsage && !unpriced && value > 0 ? (net * 100) / value : null,
   }
 }
 
@@ -144,7 +154,7 @@ export function survival(rows: LifeReport[], days: number) {
 }
 
 export function dailyCosts(rows: LifeReport[]) {
-  const cutoff = rows[0]?.asOf
+  const cutoff = rows.find((r) => r.asOf)?.asOf
   if (!cutoff) return []
   return Array.from({ length: 30 }, (_, i) => {
     const end = cutoff - i * 86400000
@@ -172,9 +182,16 @@ export function dailyCosts(rows: LifeReport[]) {
 export function projectedPurchase(r: LifeReport, asOf: number): LifeReport {
   if (r.purchase || lifeStats(r).work === null || r.first == null) return r
   const purchase = newPurchase(r)
+  if (purchase.last != null && purchase.start > purchase.last) return r
   const start = purchase.start * dayMs - r.offset * 60000
   const days = purchase.days || 30
-  const stop = start + days * dayMs
+  const paidEnd = start + days * dayMs
+  const stop = Math.min(
+    paidEnd,
+    purchase.last == null ? Infinity : (purchase.last + 1) * dayMs - r.offset * 60000,
+  )
+  const loss = (Math.max(0, paidEnd - stop) * purchase.price) / (days * dayMs)
+  const adjustment = (a: number, b: number) => (a <= stop - dayMs && stop - dayMs < b ? loss : 0)
   const amount = (a: number, b: number) =>
     (Math.max(0, Math.min(stop, b) - Math.max(start, a)) * purchase.price) / (days * dayMs)
   return {
@@ -182,10 +199,13 @@ export function projectedPurchase(r: LifeReport, asOf: number): LifeReport {
     estimated: true,
     purchase,
     asOf,
-    periods: [1, 7, 30].map((n) => amount(asOf - n * dayMs, asOf)),
+    loss,
+    periods: [1, 7, 30].map(
+      (n) => amount(asOf - n * dayMs, asOf) + adjustment(asOf - n * dayMs, asOf),
+    ),
     daily: Array.from({ length: 30 }, (_, i) => [
       amount(asOf - (30 - i) * dayMs, asOf - (29 - i) * dayMs),
-      0,
+      adjustment(asOf - (30 - i) * dayMs, asOf - (29 - i) * dayMs),
     ]),
   }
 }

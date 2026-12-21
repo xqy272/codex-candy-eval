@@ -5,6 +5,7 @@ import { num, planName } from './metrics'
 import { amount } from './economics'
 import {
   type LifeReport,
+  type OriginOption,
   type Purchase,
   type Charge,
   lifeStats,
@@ -19,17 +20,35 @@ import {
   dateText,
 } from './lifespan'
 import { post } from './data'
-import { updateDelivery } from './reports'
+import { updateDelivery, patchHistory } from './reports'
 import Paged from './Paged.vue'
 const props = defineProps<{
   initial: LifeReport
-  origins?: { value: string; label: string; last: number }[]
+  origins?: OriginOption[]
 }>()
-const emit = defineEmits<{ updated: [value: LifeReport]; busy: [value: boolean] }>()
+const emit = defineEmits<{
+  updated: [value: LifeReport]
+  originUpdated: [value: LifeReport]
+  busy: [value: boolean]
+}>()
 const report = ref(props.initial)
 const stats = computed(() => lifeStats(report.value))
 const draft = ref<Purchase>()
 const linking = ref(false)
+const showExpired = ref(false)
+const lastOriginal = ref<string | null>(null)
+const cause = ref<NonNullable<Purchase['reason']>>('removed')
+const selectedOrigin = computed(() => props.origins?.find((o) => o.value === draft.value?.replaces))
+const closing = computed(() =>
+  selectedOrigin.value?.last === null ? selectedOrigin.value.row : null,
+)
+const visibleOrigins = computed(() =>
+  (props.origins ?? [])
+    .filter((o) => !o.expired || showExpired.value || o.value === draft.value?.replaces)
+    .map(({ label, value }) => ({ label, value })),
+)
+const hasExpired = computed(() => props.origins?.some((o) => o.expired))
+const hasPreviousEnd = ref(false)
 const priceDays = ref(0)
 const from = ref(''),
   to = ref<string | null>(null),
@@ -119,6 +138,7 @@ async function reload(recover = false) {
     note.value = value.note ?? ''
     editingNote.value = false
     noteIssue.value = ''
+    if (!recover && uncertain.value) message.value = '已重新读取，请核对原号和补号的记录。'
     if (recover) {
       message.value =
         value.recovery === 'found'
@@ -142,6 +162,9 @@ async function reload(recover = false) {
 function edit() {
   const r = report.value
   linking.value = !!r.purchase?.replaces
+  lastOriginal.value = null
+  showExpired.value = false
+  hasPreviousEnd.value = false
   expected.value = r.version
   draft.value = newPurchase(r)
   from.value = recorded.value && !r.purchase && r.first == null ? '' : dateText(draft.value.start)
@@ -191,6 +214,21 @@ const problem = computed(() => {
   if (linking.value && !p.replaces && !report.value.purchase?.replaces) return '请选择接替的原号。'
   const start = ordinal(from.value)
   const end = closed.value && to.value ? ordinal(to.value) : report.value.today
+  if (
+    linking.value &&
+    p.replaces &&
+    !selectedOrigin.value &&
+    p.replaces !== report.value.purchase?.replaces
+  )
+    return '候选原号已变化，请重新选择。'
+  if (
+    p.replaces &&
+    selectedOrigin.value?.expired &&
+    !showExpired.value &&
+    p.replaces !== report.value.purchase?.replaces
+  )
+    return '请勾选显示正常到期，或重新选择原号。'
+  if (report.value.closure && !closed.value) return '请保留已确认的原号结束日期。'
   if (!Number.isInteger(start) || start < 1 || start > report.value.today)
     return '请选择有效的开始日。'
   if (
@@ -212,7 +250,20 @@ const problem = computed(() => {
   if (p.charges?.some((c) => !validMoney(c.amount) || !c.amount)) return '请填写每笔追加费用。'
   if ([p.source, p.batch].some((v) => v && new TextEncoder().encode(v).length > 96))
     return '来源和批次各限 96 字节。'
-  if (p.replaces && (props.origins?.find((o) => o.value === p.replaces)?.last ?? 0) > start)
+  if (closing.value) {
+    const last = lastOriginal.value ? ordinal(lastOriginal.value) : NaN
+    const original = closing.value
+    if (!Number.isInteger(last) || last < 1 || last > original.today)
+      return '请确认原号最后有效日。'
+    if (last > start) return '原号最后有效日不能晚于补号开始日。'
+    if (
+      original.purchase &&
+      (original.purchase.start > last ||
+        original.purchase.charges?.some((c) => c.kind !== 'refund' && c.day > last))
+    )
+      return '原号最后有效日早于原号采购或追加费用，请核对。'
+  }
+  if (p.replaces && (selectedOrigin.value?.last ?? 0) > start)
     return '补号开始日不能早于原号最后有效日。'
   let balance = p.price + p.cardCost
   for (const c of [...(p.charges ?? [])].sort(
@@ -227,7 +278,10 @@ function origin(id: string) {
   const p = draft.value
   if (!p) return
   p.replaces = id || undefined
-  if (id) p.price = 0
+  const old = closing.value
+  cause.value = 'removed'
+  lastOriginal.value = old?.last != null ? dateText(localDay(old.last, old.offset)) : null
+  if (id) p.price = id === report.value.purchase?.replaces ? report.value.purchase.price : 0
   else p.price = report.value.purchase?.price ?? report.value.defaults?.[0] ?? 0
 }
 async function save() {
@@ -245,24 +299,55 @@ async function save() {
   }
   saving.value = true
   try {
-    const result = await post<{ saved: number }>('lifespan', {
-      id,
-      offset,
-      version: expected.value,
-      archived: report.value.archived,
-      purchase,
-    })
+    const parent = closing.value
+    const origin =
+      parent && lastOriginal.value
+        ? {
+            id: parent.id,
+            version: parent.version,
+            offset: parent.offset,
+            last: ordinal(lastOriginal.value),
+            reason: cause.value,
+          }
+        : undefined
+    const result = await post<{ saved?: number; origin?: LifeReport; closedVersion?: number }>(
+      'lifespan',
+      {
+        id,
+        offset,
+        version: expected.value,
+        archived: report.value.archived,
+        purchase,
+        origin,
+        allowExpired: selectedOrigin.value?.expired || undefined,
+      },
+    )
+    if (origin && result.closedVersion) {
+      hasPreviousEnd.value = true
+      if (result.origin?.id === origin.id) {
+        patchHistory(result.origin)
+        emit('originUpdated', result.origin)
+      }
+    }
     if (!result.saved) throw Error()
     updateDelivery(id, offset)
     if (props.initial.id !== id) return
     draft.value = undefined
-    message.value = '已保存账号周期'
+    message.value = origin
+      ? result.origin
+        ? '已确认原号结束并关联补号'
+        : '已关联补号，请重新计算核对原号。'
+      : '已保存账号周期'
     await reload()
   } catch {
     updateDelivery(id, offset)
     if (props.initial.id === id) {
       uncertain.value = true
-      message.value = '未确认保存，已保留输入。请重新读取核对，避免重复登记。'
+      message.value = hasPreviousEnd.value
+        ? '原号已确认结束，补号保存结果未确认，请重新读取核对。'
+        : closing.value
+          ? '两号保存结果未确认。请重新计算核对原号与补号，避免重复提交。'
+          : '未确认保存，已保留输入。请重新读取核对，避免重复登记。'
     }
   } finally {
     saving.value = false
@@ -335,6 +420,10 @@ async function save() {
         >{{ report.recovered ? '从 CPR 历史恢复' : '交付快照' }} · 截至
         {{ stamp(report.end) }}，仅含可见记录。</small
       >
+      <small v-if="report.closure"
+        >{{ reasons[report.closure.reason] }} · 最后有效日 {{ dateText(report.closure.last) }} ·
+        尚未登记实付</small
+      >
       <small class="stable-id">账号 ID　{{ report.id }}</small>
     </section>
     <div class="line">
@@ -366,14 +455,17 @@ async function save() {
         >
       </div>
       <div class="controls" v-if="!draft && !error && !editingNote">
-        <template v-if="!report.purchase?.last">
+        <template v-if="!report.purchase?.last && !report.closure">
           <ZButton :disabled="loading" @click="closeAccount('expired')">确认到期</ZButton>
           <ZButton :disabled="loading" @click="closeAccount('banned')">确认封禁</ZButton>
         </template>
         <ZButton v-if="origins?.length" :disabled="loading" @click="replaceAccount"
           >关联补号</ZButton
         >
-        <ZButton v-if="!report.purchase?.last" :disabled="loading" @click="append('renewal')"
+        <ZButton
+          v-if="!report.purchase?.last && !report.closure"
+          :disabled="loading"
+          @click="append('renewal')"
           >追加续费</ZButton
         >
         <ZButton :disabled="loading" @click="append('refund')">登记退款</ZButton>
@@ -389,14 +481,84 @@ async function save() {
       <ZButton v-if="error || uncertain" :disabled="loading" @click="reload()">重新读取</ZButton>
     </div>
     <section v-if="draft" class="purchase stack" :inert="saving || loading">
-      <div v-if="origins && linking">
-        <small>补号关联 · 选择已结束的原号</small>
+      <div v-if="origins && linking" class="stack">
+        <div class="line">
+          <strong>选择接替的原号</strong>
+          <ZCheckbox v-if="hasExpired" v-model="showExpired"
+            ><template #label>显示正常到期</template></ZCheckbox
+          >
+        </div>
+        <small v-if="!visibleOrigins.length"
+          >暂无可选的异常退出账号。可勾选「显示正常到期」查看其他原号。</small
+        >
         <ZSelect
           aria-label="补号关联"
           :model-value="draft.replaces || '-'"
-          :options="[{ value: '-', label: '独立采购' }, ...(origins ?? [])]"
+          :options="[
+            { value: '-', label: report.purchase?.replaces ? '解除关联' : '请选择原号' },
+            ...visibleOrigins,
+          ]"
           @update:model-value="(v) => origin(v === '-' ? '' : String(v))"
         />
+        <template v-if="closing">
+          <div class="fields">
+            <div>
+              <small>原号结束原因</small>
+              <ZSelect
+                aria-label="原号结束原因"
+                v-model="cause"
+                :options="[
+                  { value: 'removed', label: '已移除，原因不明' },
+                  { value: 'banned', label: '封禁' },
+                  { value: 'early', label: '提前失效' },
+                  { value: 'other', label: '其他' },
+                ]"
+              />
+            </div>
+            <div>
+              <small>原号最后有效日（含当天）</small>
+              <ZDatePicker
+                aria-label="原号最后有效日"
+                value-format="YYYY-MM-DD"
+                v-model="lastOriginal"
+              />
+            </div>
+          </div>
+          <div class="controls">
+            <ZButton
+              v-if="from && ordinal(from) <= closing.today"
+              size="small"
+              @click="lastOriginal = from"
+              >与补号开始日相同</ZButton
+            >
+            <small v-if="closing.last != null"
+              >末次成功
+              {{ dateText(localDay(closing.last, closing.offset)) }}，请核对实际结束日。</small
+            >
+          </div>
+          <small v-if="closing.purchase"
+            >原号净投入 {{ cost(invested(closing.purchase)) }}，将保留原号的实付和退款记录。</small
+          >
+          <small v-else
+            >{{
+              closing.defaults?.[0]
+                ? '原号按历史价 ' + cost(closing.defaults[0]) + ' 估算。'
+                : '原号价格待核对。'
+            }}仅确认原号结束，不新增实付记录。</small
+          >
+        </template>
+        <small v-if="selectedOrigin?.expired" class="warn">原号为正常到期，请确认确有补号。</small>
+        <small
+          v-if="
+            draft.replaces &&
+            report.purchase &&
+            !report.purchase.replaces &&
+            report.purchase.price > 0
+          "
+          class="warn"
+          >确认后，此号原首购
+          {{ cost(report.purchase.price) }} 将改为补差价，请核对此号是否确为补号。</small
+        >
         <small v-if="draft.replaces"
           >仅填补差价，免费补号填 0。原号的实付和退款保留在原账，交付合并到同一笔采购。</small
         >
@@ -552,8 +714,14 @@ async function save() {
         ><b v-else>累计投入 {{ cost(invested(draft)) }}</b>
         <div class="controls">
           <ZButton v-if="!uncertain" @click="draft = undefined">取消</ZButton
-          ><ZButton type="primary" :disabled="uncertain || loading" :loading="saving" @click="save"
-            >保存账号周期</ZButton
+          ><ZButton
+            type="primary"
+            :disabled="
+              uncertain || loading || (linking && !!problem && (!draft.replaces || !!closing))
+            "
+            :loading="saving"
+            @click="save"
+            >{{ closing ? '确认结束并关联补号' : '保存账号周期' }}</ZButton
           >
         </div>
       </div>

@@ -62,6 +62,9 @@ pub(super) struct Purchase {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Request {
     id: String,
+    origin: Option<Origin>,
+    #[serde(default)]
+    allow_expired: bool,
     #[serde(default)]
     archived: bool,
     #[serde(default)]
@@ -71,6 +74,29 @@ struct Request {
     offset: i64,
     version: Option<u64>,
     purchase: Option<Purchase>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Origin {
+    id: String,
+    version: Option<u64>,
+    last: i64,
+    reason: String,
+    offset: i64,
+}
+// A confirmed end can be recorded without inventing a purchase date or payment.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Closure {
+    pub last: i64,
+    pub reason: String,
+    pub offset: i64,
+}
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Stored {
+    Purchase(Purchase),
+    End { closure: Closure },
 }
 pub(super) fn day(t: i64, offset: i64) -> i64 {
     (t + offset * 60_000).div_euclid(DAY)
@@ -95,7 +121,8 @@ impl Purchase {
             && self.source.len() <= 96
             && self.batch.len() <= 96
             && self.reason.as_deref().is_none_or(|v| {
-                self.last.is_some() && matches!(v, "expired" | "banned" | "removed" | "other")
+                self.last.is_some()
+                    && matches!(v, "expired" | "early" | "banned" | "removed" | "other")
             })
             && self
                 .replaces
@@ -217,6 +244,13 @@ pub(super) async fn registration(
     host: &HostClient,
     id: &str,
 ) -> Result<(Option<u64>, Option<Purchase>), PluginFault> {
+    let (version, purchase, _) = stored(host, id).await?;
+    Ok((version, purchase))
+}
+pub(super) async fn stored(
+    host: &HostClient,
+    id: &str,
+) -> Result<(Option<u64>, Option<Purchase>, Option<Closure>), PluginFault> {
     let namespace = "lifespan".to_owned();
     let get = StateGetRequest {
         namespace,
@@ -228,11 +262,11 @@ pub(super) async fn registration(
         .map_err(SessionError::into_plugin_fault)?;
     let result: StateGetResult = serde_json::from_value(reply.result).map_err(|_| invalid())?;
     Ok(match result.record {
-        Some(r) => (
-            Some(r.version),
-            Some(serde_json::from_value(r.value).map_err(|_| invalid())?),
-        ),
-        None => (None, None),
+        Some(r) => match serde_json::from_value(r.value).map_err(|_| invalid())? {
+            Stored::Purchase(p) => (Some(r.version), Some(p), None),
+            Stored::End { closure } => (Some(r.version), None, Some(closure)),
+        },
+        None => (None, None, None),
     })
 }
 
@@ -606,7 +640,10 @@ async fn recover(host: &HostClient, id: &str, offset: i64) -> Result<Value, Plug
         return Ok(row);
     }
     let offset = row["offset"].as_i64().ok_or_else(invalid)?;
-    let last = row["purchase"]["last"].as_i64().unwrap_or(day(now, offset));
+    let last = row["purchase"]["last"]
+        .as_i64()
+        .or_else(|| row["closure"]["last"].as_i64())
+        .unwrap_or(day(now, offset));
     let first = row["purchase"]["start"].as_i64().unwrap_or(last - 365);
     let start = midnight(first.max(last - 365), offset);
     let end = now.min(midnight(last + 1, offset));
@@ -649,6 +686,142 @@ async fn recover(host: &HostClient, id: &str, offset: i64) -> Result<Value, Plug
     });
     Ok(saved)
 }
+fn end_origin(
+    mut old: Option<Purchase>,
+    origin: &Origin,
+    start: i64,
+    now: i64,
+) -> Result<Value, PluginFault> {
+    if !(-720..=840).contains(&origin.offset)
+        || !(1..=start.min(day(now, origin.offset))).contains(&origin.last)
+        || !matches!(
+            origin.reason.as_str(),
+            "banned" | "early" | "removed" | "other"
+        )
+    {
+        return Err(invalid());
+    }
+    if let Some(p) = old.as_mut() {
+        if p.last.is_some() || p.offset != origin.offset {
+            return Err(invalid());
+        }
+        p.last = Some(origin.last);
+        p.reason = Some(origin.reason.clone());
+        if !p.valid(now) {
+            return Err(invalid());
+        }
+        Ok(json!(p))
+    } else {
+        Ok(
+            json!({"closure":Closure{last:origin.last,reason:origin.reason.clone(),offset:origin.offset}}),
+        )
+    }
+}
+fn fits(value: &Value) -> bool {
+    serde_json::to_vec(value).is_ok_and(|data| data.len() <= 4096)
+}
+async fn put_registration(
+    host: &HostClient,
+    key: String,
+    expected_version: Option<u64>,
+    value: Value,
+) -> Result<u64, PluginFault> {
+    let put = StatePutRequest {
+        namespace: "lifespan".into(),
+        key,
+        expected_version,
+        value,
+    };
+    let reply = host
+        .call(host::STATE_PUT, json!(put), vec![])
+        .await
+        .map_err(SessionError::into_plugin_fault)?;
+    let result: StatePutResult = serde_json::from_value(reply.result).map_err(|_| invalid())?;
+    Ok(result.version)
+}
+async fn save(
+    host: &HostClient,
+    id: String,
+    version: Option<u64>,
+    purchase: Purchase,
+    origin: Option<Origin>,
+    allow_expired: bool,
+) -> Result<Value, PluginFault> {
+    let now = accounts::now_ms();
+    let value = json!(purchase);
+    if !purchase.valid(now) || !fits(&value) {
+        return Err(invalid());
+    }
+    let (current, old, previous_end) = stored(host, &id).await?;
+    if current != version || (previous_end.is_some() && purchase.last.is_none()) {
+        return Err(invalid());
+    }
+    let mut ids = BTreeSet::from([id.clone()]);
+    let mut closure = None;
+    if let Some(o) = origin {
+        if purchase.replaces.as_ref() != Some(&o.id)
+            || o.id == id
+            || !crate::archive::known(host, &o.id).await?
+        {
+            return Err(invalid());
+        }
+        // Do not let a stale dialog close an account that has rejoined the paid pool.
+        let accounts = accounts::account_facts(host, Some("openai".into())).await?;
+        if accounts.iter().any(|a| a.account_id == o.id) {
+            let profile = crate::profile(host, &o.id).await.ok_or_else(invalid)?;
+            if profile["auth"] != "oauth"
+                || !profile["plan"]
+                    .as_str()
+                    .is_some_and(|s| s.trim().eq_ignore_ascii_case("free"))
+            {
+                return Err(invalid());
+            }
+        }
+        let (v, existing, ended) = stored(host, &o.id).await?;
+        if o.version != v || ended.is_some() {
+            return Err(invalid());
+        }
+        let record = end_origin(existing, &o, purchase.start, now)?;
+        if !fits(&record) {
+            return Err(invalid());
+        }
+        ids.insert(o.id.clone());
+        closure = Some((o, record));
+    } else if let Some(prev) = &purchase.replaces {
+        let (_, parent, _) = stored(host, prev).await?;
+        if parent
+            .as_ref()
+            .is_some_and(|p| p.reason.as_deref() == Some("expired"))
+            && !allow_expired
+            && old.as_ref().and_then(|p| p.replaces.as_ref()) != Some(prev)
+        {
+            return Err(invalid());
+        }
+    }
+    crate::archive::check_link(
+        host,
+        &id,
+        &purchase,
+        closure.as_ref().map(|(o, _)| (o.id.as_str(), o.last)),
+    )
+    .await?;
+    crate::archive::remember(host, ids).await?;
+    // CPR has per-record CAS only. Both records have been validated under the
+    // dispatch mutex. A failed second write leaves a valid, independently
+    // confirmed end. Report it explicitly and never replay either write.
+    let confirmed = if let Some((o, record)) = closure {
+        let saved = put_registration(host, o.id.clone(), o.version, record).await?;
+        Some((o, saved))
+    } else {
+        None
+    };
+    let child = put_registration(host, id, version, value).await;
+    if let Some((o, v)) = confirmed {
+        let parent = crate::archive::entry(host, &o.id, o.offset, now).await.ok();
+        return Ok(json!({"saved":child.ok(),"origin":parent,"closedVersion":v}));
+    }
+    Ok(json!({"saved":child?}))
+}
 pub async fn handle(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFault> {
     if let Ok(batch) = serde_json::from_slice::<Batch>(payload) {
         if !(2..=16).contains(&batch.ids.len())
@@ -685,27 +858,18 @@ pub async fn handle(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFa
     }
 
     if let Some(purchase) = req.purchase {
-        if !purchase.valid(accounts::now_ms()) {
-            return Err(invalid());
-        }
-        if serde_json::to_vec(&purchase).map_err(|_| invalid())?.len() > 4096 {
-            return Err(invalid());
-        }
-        crate::archive::check_link(host, &id, &purchase).await?;
-        crate::archive::remember(host, BTreeSet::from([id.clone()])).await?;
-        let put = StatePutRequest {
-            namespace: "lifespan".into(),
-            key: id,
-            expected_version: req.version,
-            value: json!(purchase),
-        };
-        let reply = host
-            .call(host::STATE_PUT, json!(put), vec![])
-            .await
-            .map_err(SessionError::into_plugin_fault)?;
-        let result: StatePutResult = serde_json::from_value(reply.result).map_err(|_| invalid())?;
-        // Reads of potentially large histories must never cause a purchase write to be replayed.
-        return Ok(json!({"saved":result.version}));
+        return save(
+            host,
+            id,
+            req.version,
+            purchase,
+            req.origin,
+            req.allow_expired,
+        )
+        .await;
+    }
+    if req.origin.is_some() || req.allow_expired {
+        return Err(invalid());
     }
     if req.archived {
         if req.recover {
@@ -721,6 +885,54 @@ pub async fn handle(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFa
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn closing_an_unregistered_origin_creates_no_payment() {
+        let mut o = Origin {
+            id: "old".into(),
+            version: None,
+            last: 50,
+            reason: "removed".into(),
+            offset: 0,
+        };
+        let v = end_origin(None, &o, 50, 60 * DAY).unwrap();
+        assert!(v.get("price").is_none() && v.get("start").is_none());
+        assert!(matches!(
+            serde_json::from_value::<Stored>(v),
+            Ok(Stored::End { .. })
+        ));
+        assert!(end_origin(None, &o, 49, 60 * DAY).is_err());
+        o.reason = "expired".into();
+        assert!(end_origin(None, &o, 50, 60 * DAY).is_err());
+    }
+    #[test]
+    fn ending_original_preserves_refunds_and_checks_paid_dates() {
+        let o = Origin {
+            id: "old".into(),
+            version: Some(3),
+            last: 50,
+            reason: "early".into(),
+            offset: 0,
+        };
+        let p = json!({"price":60,"start":40,"offset":0,"charges":[{"kind":"refund","day":55,"amount":10.0}]});
+        let closed = end_origin(
+            Some(serde_json::from_value(p.clone()).unwrap()),
+            &o,
+            51,
+            60 * DAY,
+        )
+        .unwrap();
+        assert_eq!(closed["charges"], p["charges"]);
+        assert_eq!(closed["last"], 50);
+        assert!(
+            end_origin(
+                Some(serde_json::from_value(closed).unwrap()),
+                &o,
+                51,
+                60 * DAY
+            )
+            .is_err()
+        );
+    }
     #[test]
     fn daily_cache_replaces_recent_days_and_does_not_replay_closed_periods() {
         let mk = |end| Period {

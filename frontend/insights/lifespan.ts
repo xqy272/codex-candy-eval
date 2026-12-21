@@ -13,7 +13,7 @@ export type Purchase = {
   source?: string
   batch?: string
   replaces?: string
-  reason?: 'expired' | 'banned' | 'removed' | 'other'
+  reason?: 'expired' | 'early' | 'banned' | 'removed' | 'other'
 }
 export type LifeReport = {
   id: string
@@ -56,6 +56,7 @@ export type LifeReport = {
   noteVersion?: number | null
   recovered?: boolean
   recovery?: 'found' | 'partial' | 'missing' | 'existing'
+  closure?: { last: number; reason: NonNullable<Purchase['reason']>; offset: number }
   archived?: boolean
   archiveError?: boolean
   estimated?: boolean
@@ -91,14 +92,21 @@ export function newPurchase(r: LifeReport): Purchase {
     offset: r.offset,
     price: r.defaults?.[0] ?? 0,
     days: r.defaults?.[1] || 30,
-    last: null,
+    last: r.closure?.last ?? null,
+    reason: r.closure?.reason,
     grace: 0,
     cards: 0,
     cardCost: 0,
     charges: [],
   }
 }
-export const reasons = { expired: '正常到期', banned: '封禁', removed: '主动移除', other: '其他' }
+export const reasons = {
+  expired: '正常到期',
+  early: '提前失效',
+  banned: '封禁',
+  removed: '已移除',
+  other: '其他',
+}
 export const chargeNames = { renewal: '续费', card: '重置卡', refund: '退款' }
 export function refunds(p: Purchase) {
   return (p.charges ?? []).reduce((n, c) => (c.kind === 'refund' ? n + c.amount : n), 0)
@@ -172,4 +180,53 @@ export function lifeStats(r: LifeReport) {
     shareCost: !r.truncated && !r.quotaPartial && work !== null && shares ? work / shares : null,
     perUSD: reliable && work !== null && r.known === r.usage && r.usd > 0 ? work / r.usd : null,
   }
+}
+
+export type OriginOption = {
+  value: string
+  label: string
+  last: number | null
+  expired: boolean
+  row: LifeReport
+}
+export function replacementOptions(
+  rows: LifeReport[],
+  self: string,
+  name: (id: string) => string,
+): OriginOption[] {
+  const blocked = new Set([self])
+  const child = new Map<string, string>()
+  for (const r of rows)
+    if (r.purchase?.replaces) {
+      child.set(r.purchase.replaces, r.id)
+      if (r.id !== self) blocked.add(r.purchase.replaces)
+    }
+  // A later link in the same chain cannot become its own ancestor.
+  const visited = new Set<string>()
+  let cursor = child.get(self)
+  while (cursor && !visited.has(cursor)) {
+    visited.add(cursor)
+    blocked.add(cursor)
+    cursor = child.get(cursor)
+  }
+  return rows
+    .flatMap((row) => {
+      const last = row.purchase?.last ?? row.closure?.last ?? null
+      if (blocked.has(row.id) || (!last && !row.archived)) return []
+      const reason = row.purchase?.reason ?? row.closure?.reason
+      const expired = reason === 'expired'
+      const status = reason ? reasons[reason] : last ? '已结束' : '待确认结束'
+      const priority = expired ? 3 : reason === 'banned' || reason === 'early' ? 0 : last ? 1 : 2
+      return [
+        {
+          value: row.id,
+          label: name(row.id) + ' · ' + status + (last ? ' · ' + dateText(last) : ''),
+          last,
+          expired,
+          row,
+          priority,
+        },
+      ]
+    })
+    .sort((a, b) => a.priority - b.priority || (b.last ?? 0) - (a.last ?? 0))
 }
