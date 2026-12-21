@@ -24,13 +24,14 @@ const percent = (n: number | null) => (n === null ? '—' : (n > 0 ? '+' : '') +
 </script>
 <template>
   <ZCard
-    title="额度效率"
+    title="模型用量与效率"
     :description="weekly ? '按每 100 个周额度百分点折算' : '按每 100 个 5H 额度百分点折算'"
   >
     <template #actions>
       <div class="controls">
         <InfoDialog title="折算说明">
           <p>
+            用量和缓存按在册账号的当前套餐汇总。消耗和折算只使用同套餐下可匹配的观测。混合区间可展开查看组成。
             同一账号的相邻观测按结束时间落入的 10
             分钟时间段合并，再按记录中的模型归类。同套餐、同窗口内累计至少 5
             个百分点后才折算。已计价的零增量区间一并累计，混合模型单列。外部使用和整数读数会影响估算。
@@ -72,6 +73,7 @@ const percent = (n: number | null) => (n === null ? '—' : (n > 0 ? '+' : '') +
               ? [{ key: 'model', kind: 'custom', label: '模型与额度', minWidth: 185 }]
               : [
                   { key: 'model', label: '实际模型 / 套餐', minWidth: 190 },
+                  { key: 'usage', label: '用量 / 缓存', kind: 'numeric', minWidth: 116 },
                   { key: 'points', label: '消耗百分点', kind: 'numeric', minWidth: 120 },
                   { key: 'ref', label: weekly ? '等效周额度' : '等效 5H', kind: 'numeric' },
                   { key: 'base', label: '去加价', kind: 'numeric' },
@@ -115,6 +117,20 @@ const percent = (n: number | null) => (n === null ? '—' : (n > 0 ? '+' : '') +
                 ></small
               ></template
             >
+          </template>
+          <template #usage="{ row }">
+            <template v-if="row.traffic"
+              ><b>{{ num(row.traffic.count) }} 条</b>
+              <small
+                >{{ num(row.traffic.input + row.traffic.output) }} Token ·
+                {{
+                  row.traffic.input
+                    ? num((100 * row.traffic.cached) / row.traffic.input) + '%'
+                    : '—'
+                }}</small
+              ></template
+            >
+            <span v-else>—</span>
           </template>
           <template #points="{ row }">{{ num(row.stats.points) }}</template>
           <template #ref="{ row }">{{ amount(row.ref) }}</template>
@@ -191,9 +207,10 @@ const percent = (n: number | null) => (n === null ? '—' : (n > 0 ? '+' : '') +
       </template>
     </div>
   </ZCard>
-  <ZCard title="模型使用分布" description="全部用量，含混合和未匹配记录">
+  <details>
+    <summary>模型使用分布 · 含混合和未匹配记录</summary>
     <ModelDistribution :report="report" />
-  </ZCard>
+  </details>
   <small
     >未匹配请求 {{ report.coverage.unmatched }} 条 · 缺价区间涉及 {{ report.coverage.unpriced }} 条
     · 无用量区间 {{ report.coverage.empty }} 段 · 未分配

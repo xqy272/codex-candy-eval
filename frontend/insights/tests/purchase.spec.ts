@@ -190,7 +190,6 @@ async function openDelivery(page: Page, batch = false) {
 
 test('批量首购逐项确认，仅写入完整且未登记账号，冲突只提示核对', async ({ page }) => {
   await openDelivery(page, true)
-  await page.getByText(/交付明细与批量登记/).click()
   await page.getByRole('button', { name: '批量登记', exact: true }).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog).toContainText('Alpha')
@@ -206,7 +205,8 @@ test('批量首购逐项确认，仅写入完整且未登记账号，冲突只�
   await expect(dialog).toContainText('已确认 1 / 2 个')
   await dialog.getByRole('button', { name: '完成', exact: true }).click()
   await page.getByRole('button', { name: '重试 1 个失败账号' }).click()
-  await expect(page.getByRole('button', { name: 'Beta', exact: true })).toBeVisible()
+  await page.getByRole('combobox', { name: '查找采购账号' }).click()
+  await expect(page.getByRole('option', { name: 'Beta', exact: true })).toBeVisible()
   const writes = await page.evaluate(() => (window as any).writes)
   expect(writes).toHaveLength(2)
   expect(writes).toEqual(
@@ -227,8 +227,8 @@ test('批量首购逐项确认，仅写入完整且未登记账号，冲突只�
 
 test('停用账号只填价格即可保存，追加两笔费用后读回，冲突不自动重试', async ({ page }) => {
   await openDelivery(page)
-  await page.getByText(/交付明细与批量登记/).click()
-  await page.getByRole('button', { name: 'Example', exact: true }).click()
+  await page.getByRole('combobox', { name: '查找采购账号' }).click()
+  await page.getByRole('option', { name: 'Example', exact: true }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByText('修改价格', { exact: true }).click()
   await dialog.getByLabel('实付采购价', { exact: true }).fill('70')
@@ -658,8 +658,8 @@ test('正常到期默认隐藏，未登记历史账号可从新账号直接结�
   await page.getByRole('radio', { name: '成本与额度' }).click()
   await page.getByRole('button', { name: '重新计算', exact: true }).click()
   await page.getByRole('radio', { name: '账号交付' }).click()
-  await page.getByText(/交付明细与批量登记/).click()
-  await page.getByRole('button', { name: 'Example', exact: true }).click()
+  await page.getByRole('combobox', { name: '查找采购账号' }).click()
+  await page.getByRole('option', { name: 'Example', exact: true }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByText('关联补号', { exact: true }).click()
   const combo = dialog.getByRole('combobox', { name: '补号关联' })
@@ -771,4 +771,43 @@ test('已封禁的历史单号显示结算日均和原计划，不再提示重�
   await expect(dialog).not.toContainText('尚未登记实付')
   await expect(dialog).not.toContainText('额度历史未读完')
   expect(await page.evaluate(() => (window as any).writes)).toHaveLength(0)
+})
+
+test('账号详情按需查找异常原号，保留在册与到期筛选', async ({ page }) => {
+  await openDelivery(page)
+  await page.getByRole('radio', { name: '账号', exact: true }).click()
+  await page.evaluate((base) => {
+    const bridge = (window as any).codexProxyPlugin
+    const request = bridge.request
+    bridge.request = async (req: any) =>
+      req.path === 'api/purchases'
+        ? {
+            status: 200,
+            body: new TextEncoder().encode(
+              JSON.stringify({
+                rows: [
+                  {
+                    ...base,
+                    archived: true,
+                    id: 'former-4c53b4',
+                    closure: { last: 95, reason: 'banned', offset: 0 },
+                  },
+                  {
+                    ...base,
+                    archived: true,
+                    id: 'former-ea6d82',
+                    closure: { last: 95, reason: 'expired', offset: 0 },
+                  },
+                ],
+              }),
+            ).buffer,
+          }
+        : request(req)
+  }, base)
+  await page.locator('.profiles .account-link').first().click()
+  await page.getByRole('radio', { name: '采购与交付' }).click()
+  await page.getByRole('button', { name: '关联补号', exact: true }).click()
+  await page.getByRole('combobox', { name: '补号关联' }).click()
+  await expect(page.getByRole('option', { name: /4c53b4/ })).toBeVisible()
+  await expect(page.getByRole('option', { name: /ea6d82/ })).toHaveCount(0)
 })

@@ -16,6 +16,8 @@ import {
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
   ChartNoAxesColumn,
+  CircleCheck,
+  Database,
   CircleHelp,
   Search,
   SlidersHorizontal,
@@ -85,7 +87,36 @@ function tokens(id: string) {
   const stats = spending.value.get(id)?.stats
   return stats && (stats.input || stats.output) ? stats.input + stats.output : null
 }
-const hideTokens = useCompactTable(1130)
+const hideTokens = useCompactTable(1060)
+const hideTerm = useCompactTable(1199)
+const hidePurchase = useCompactTable(999)
+const hasPurchases = computed(() => !!Object.keys(summary.value?.purchases ?? {}).length)
+const span = ref('5')
+const hours = computed(() => Number(span.value))
+const requestTotals = computed(() => {
+  const usage = props.usage
+  const sums = new Map<string, number>()
+  let total = 0
+  for (const [id, a] of Object.entries(usage?.activity ?? {})) {
+    const n = a.hours?.slice(-hours.value).reduce((s, n) => s + n, 0)
+    if (n == null) continue
+    sums.set(id, n)
+    total += n
+  }
+  return { sums, total }
+})
+function requests(p: Profile) {
+  if (hours.value === 24) return { requests: p.requests, share: p.share }
+  const { sums, total } = requestTotals.value
+  const count = sums.get(p.id) ?? (p.requests === 0 ? 0 : null)
+  return {
+    requests: count,
+    share: count === null || !total || props.usage?.partial ? null : (100 * count) / total,
+  }
+}
+const compactPrice = (n: number) => amount(n, '¥', Number.isInteger(n) ? 0 : 2)
+const roundPct = (n: number | null) => (n == null ? '—' : Number(n.toFixed(1)) + '%')
+
 const hasTokens = computed(() =>
   Array.from(spending.value.keys()).some((id) => tokens(id) !== null),
 )
@@ -95,7 +126,9 @@ const term = ref(''),
   chart = ref<Series>('requests')
 const fields = {
   available: '预计可用',
-  cost: '24h 成本',
+  cost: '期间成本',
+  purchaseAmount: '采购净投入',
+  elapsed: '已用天数',
   tokens: '24h Token',
   requests: '请求量',
   last: '最近请求',
@@ -177,6 +210,10 @@ const visible = computed(() => {
     .filter((p) => (filter ? filter.match(p) : !status.value || p.a.state === status.value))
     .map((p) => ({
       ...p,
+      ...requests(p),
+      purchase: summary.value?.purchases?.[p.id],
+      purchaseAmount: summary.value?.purchases?.[p.id]?.amount ?? null,
+      elapsed: summary.value?.purchases?.[p.id]?.elapsed ?? null,
       available: props.estimates.get(p.id)?.available ?? null,
       tokens: tokens(p.id),
       cost: spending.value.get(p.id)?.cost ?? null,
@@ -228,14 +265,17 @@ const both = computed(() =>
 )
 const unit = computed(() => (chart.value === 'requests' ? ' 次' : ' 个百分点'))
 const matrix = computed(() =>
-  visible.value.map((p) => ({ p, cells: series(p.a, chart.value, props.end, props.usage) })),
+  visible.value.map((p) => ({
+    p,
+    cells: series(p.a, chart.value, props.end, props.usage).slice(-hours.value),
+  })),
 )
 const peak = computed(() =>
   matrix.value.reduce((n, r) => Math.max(n, ...r.cells.map((c) => c.value ?? 0)), 0),
 )
 const pct = (n: number | null) => (n === null ? '—' : num(n) + '%')
 const format = (n: number | null) => (n === null ? '—' : num(n))
-const stamp = (i: number) => time(props.end + (i - 24) * hour)
+const stamp = (i: number) => time(props.end + (i - hours.value) * hour)
 const descCell = (p: Profile, i: number, n: number | null, reset: boolean) =>
   p.a.row.name +
   ' · ' +
@@ -257,60 +297,51 @@ const quick = computed(() =>
 )
 function activityCaption(p: Profile, cells: ReturnType<typeof series>) {
   if (chart.value === 'requests')
-    return p.last ? '最近 ' + time(p.last) : p.requests === 0 ? '近 24h 无请求' : '最近请求未知'
+    return p.last
+      ? '最近 ' + time(p.last)
+      : p.requests === 0
+        ? '近 ' + hours.value + 'h 无请求'
+        : '最近请求未知'
   if (!cells.some((c) => c.value !== null)) return '暂未观测'
   return '已观测 ' + num(cells.reduce((n, c) => n + (c.value ?? 0), 0)) + ' 个百分点'
 }
-const hourTitle = computed(() =>
-  chart.value === 'requests'
-    ? '小时请求量'
-    : chart.value === 'week'
-      ? '小时周增量'
-      : '小时 5H 增量',
+const hourTitle = computed(
+  () => ({ requests: '请求', week: '周增量', short: '短窗增量' })[chart.value],
 )
 const compactColumns: TableColumn[] = [
-  { key: 'account', kind: 'custom', label: '账号与近 24 小时用量', minWidth: 210 },
+  { key: 'account', kind: 'custom', label: '账号', minWidth: 210 },
 ]
-const columns = computed<TableColumn[]>(() => [
-  { key: 'account', kind: 'custom', label: '账号', minWidth: 227 },
-  {
-    key: 'week',
-    kind: 'custom',
-    label: '窗口余量 · 已用 / 预计满额',
-    sortable: true,
-    minWidth: 344,
-  },
-  {
-    key: 'requests',
-    kind: 'custom',
-    label: hourTitle.value + ' · 24h',
-    sortable: true,
-    minWidth: 148,
-  },
-  { key: 'success', kind: 'custom', label: '请求质量', sortable: true, minWidth: 102 },
-  ...(!hideTokens.value && hasTokens.value
-    ? [
-        {
-          key: 'tokens',
-          kind: 'numeric' as const,
-          label: 'Token · 24h',
-          minWidth: 107,
-          sortable: true,
-        },
-      ]
-    : []),
-  ...(!props.scoped && spending.value.size
-    ? [
-        {
-          key: 'cost',
-          kind: 'numeric' as const,
-          label: '24h 成本',
-          sortable: true,
-          minWidth: 86,
-        },
-      ]
-    : []),
-])
+const columns = computed<TableColumn[]>(() => {
+  const result: TableColumn[] = [
+    { key: 'account', kind: 'custom', label: '账号', minWidth: 246 },
+    { key: 'week', kind: 'custom', label: '窗口', sortable: true, minWidth: 193 },
+    { key: 'money', kind: 'custom', label: '用量', align: 'right', minWidth: 133 },
+    {
+      key: 'requests',
+      kind: 'custom',
+      label: hourTitle.value + ' · ' + span.value + 'h',
+      sortable: true,
+      minWidth: 104,
+    },
+    { key: 'success', kind: 'custom', label: '质量', sortable: true, minWidth: 91 },
+  ]
+  if (!props.scoped && spending.value.size) {
+    if (!hideTokens.value && hasTokens.value)
+      result.push({ key: 'tokens', kind: 'numeric', label: 'Token', sortable: true, minWidth: 91 })
+    result.push({ key: 'cost', kind: 'numeric', label: '成本', sortable: true, minWidth: 78 })
+    if (hasPurchases.value && !hidePurchase.value)
+      result.push({
+        key: 'purchaseAmount',
+        kind: 'numeric',
+        label: '采购',
+        sortable: true,
+        minWidth: 82,
+      })
+    if (hasPurchases.value && !hideTerm.value)
+      result.push({ key: 'elapsed', kind: 'numeric', label: '周期', sortable: true, minWidth: 84 })
+  }
+  return result
+})
 function sort(s?: TableSort) {
   order.value = s ? (s.key as keyof typeof fields) : 'requests'
   desc.value = s?.direction !== 'asc'
@@ -418,8 +449,16 @@ const pageKey = computed(() =>
           </ZButton>
         </div>
         <div class="tool-group graphs">
-          <span class="chart-label">近 24 小时</span
-          ><ZSegmented
+          <ZSegmented
+            size="small"
+            v-model="span"
+            aria-label="请求时段"
+            :options="[
+              { value: '5', label: '近 5 小时' },
+              { value: '24', label: '近 24 小时' },
+            ]"
+          />
+          <ZSegmented
             aria-label="小时图指标"
             v-model="chart"
             size="small"
@@ -468,14 +507,22 @@ const pageKey = computed(() =>
               <small :title="'有读数 / 启用账号'">{{ b.count }}/{{ g.enabled }}</small>
             </div>
             <span
-              >请求 {{ format(g.requests) }} 次 · {{ g.active }} 个活跃 · 命中
+              >24h 请求 {{ format(g.requests) }} 次 · {{ g.active }} 个活跃 · 命中
               {{ pct(g.hit) }}</span
             >
           </div>
         </div>
 
         <div v-else-if="dialog === '读图说明'" class="stack info-body">
-          <b>过去 24 小时 · 每格一小时</b>
+          <b>近 {{ span }} 小时 · 每格一小时</b>
+          <p>
+            上行 5 小时，下行 7 天。用量为已计价金额 / 预计满额。≈ 表示推算，*
+            表示计价不全。点击账号查看精确金额、重置时间和来源。
+          </p>
+          <p>
+            质量、Token 和成本统计最近 24 小时。采购按账号累计净投入和日均投入展示，周期为已用天数 /
+            预计天数。
+          </p>
           <span class="legend"
             >0 <i v-for="i in 5" :key="i" :style="{ opacity: i / 5 }"></i>{{ num(peak)
             }}{{ unit }}</span
@@ -503,8 +550,7 @@ const pageKey = computed(() =>
 
           <p>余量偏低指有余量的账号中，任一窗口剩余不超过 10%。一小时内重置按任一有效窗口计算。</p>
           <p>
-            请求按当前范围的近 24
-            小时记录统计，占比以筛选分组和套餐前为准。额度为账号共享。点账号查看最近请求、周增量与周利用率。—
+            请求量与占比随请求时段切换，占比以筛选分组和套餐前为准。额度为账号共享。点账号查看最近请求、周增量与周利用率。—
             表示缺少可用数据。
           </p>
         </div>
@@ -555,9 +601,15 @@ const pageKey = computed(() =>
                     :title="p.a.classified ? planName(p.a.plan) : p.a.planReason"
                     >{{ p.a.classified ? planName(p.a.plan) : '未知' }}</span
                   >
-                  <span class="status-mark" :data-state="p.a.state" :class="{ low: low(p) }">
+                  <span
+                    class="status-mark"
+                    :title="statusText(p)"
+                    :aria-label="statusText(p)"
+                    :data-state="p.a.state"
+                    :class="{ low: low(p) }"
+                  >
                     <i class="account-dot" :data-state="p.a.state" aria-hidden="true"></i>
-                    {{ statusText(p) }}
+                    <span v-if="p.a.state !== '有余量' || low(p)">{{ statusText(p) }}</span>
                   </span>
                   <span
                     v-if="p.available != null"
@@ -565,8 +617,8 @@ const pageKey = computed(() =>
                     :class="{ muted: !p.available }"
                     :title="estimates.get(p.id)?.reason + ' · 预计可用 API 等价值'"
                   >
-                    可用
-                    <b>{{ amount(p.available, '$', Number.isInteger(p.available) ? 0 : 2) }}</b>
+                    <span class="visually-hidden">可用 </span
+                    ><b>{{ amount(p.available, '$', Number.isInteger(p.available) ? 0 : 2) }}</b>
                   </span>
                   <small
                     v-if="p.a.recovery"
@@ -578,7 +630,6 @@ const pageKey = computed(() =>
                         ? time(p.a.recovery).slice(-5)
                         : time(p.a.recovery).split(' ')[0]
                     }}
-                    恢复
                   </small>
                 </div>
               </div>
@@ -604,7 +655,7 @@ const pageKey = computed(() =>
               />
               <div class="compact-metrics">
                 <span
-                  >24h <b>{{ format(p.requests) }}</b> · {{ pct(p.share) }}</span
+                  >{{ span }}h <b>{{ format(p.requests) }}</b> · {{ pct(p.share) }}</span
                 >
                 <span>成功 {{ pct(p.success) }}</span
                 ><span>缓存 {{ pct(p.hit) }}</span>
@@ -612,6 +663,25 @@ const pageKey = computed(() =>
               </div>
             </div>
           </template>
+          <template #header-week
+            ><span title="上行 5 小时，下行 7 天 · 剩余与重置倒计时">窗口</span></template
+          >
+          <template #header-money
+            ><span title="已计价 / 预计满额，* 表示部分计价">用量</span></template
+          >
+          <template #header-success
+            ><span title="近 24 小时 · 上行请求成功率，下行缓存命中率">质量</span></template
+          >
+          <template #header-tokens
+            ><span title="近 24 小时 · 输入含缓存与输出 / API 等价值">Token</span></template
+          >
+          <template #header-cost
+            ><span title="近 24 小时 · 期间成本 / 扣除共享补贴后净支出">成本</span></template
+          >
+          <template #header-purchaseAmount
+            ><span title="累计净投入 / 截至今日日均投入">采购</span></template
+          >
+          <template #header-elapsed><span title="使用天数 / 预计天数">周期</span></template>
           <template #week="{ row: { p } }">
             <div class="quota-lines">
               <WindowBalance
@@ -624,11 +694,24 @@ const pageKey = computed(() =>
               />
             </div>
           </template>
+          <template #money="{ row: { p } }">
+            <div class="amount-lines">
+              <WindowBalance
+                v-for="k in ['short', 'week'] as const"
+                :key="k"
+                money-only
+                :account="p.a"
+                :period="k"
+                :end="now"
+                :limit="estimates.get(p.id)"
+              />
+            </div>
+          </template>
           <template #requests="{ row: { p, cells } }">
             <div class="activity" :title="activityCaption(p, cells)">
               <div class="counts">
-                <b>{{ format(p.requests) }} 次</b><span>{{ pct(p.share) }}</span>
-                <small v-if="p.last">{{ time(p.last).slice(-5) }}</small>
+                <b>{{ format(p.requests) }}</b
+                ><span>{{ roundPct(p.share) }}</span>
               </div>
               <HourCells
                 :p="p"
@@ -641,10 +724,45 @@ const pageKey = computed(() =>
           </template>
           <template #success="{ row: { p } }">
             <div class="quality">
-              <span>成功</span
-              ><b :class="{ warn: p.success !== null && p.success < 99 }">{{ pct(p.success) }}</b>
-              <span>缓存</span><b>{{ pct(p.hit) }}</b>
+              <span :title="'成功率 ' + pct(p.success)" :aria-label="'成功率 ' + pct(p.success)"
+                ><CircleCheck :size="12" /><b
+                  :class="{ warn: p.success !== null && p.success < 99 }"
+                  >{{ roundPct(p.success) }}</b
+                ></span
+              >
+              <span :title="'缓存命中率 ' + pct(p.hit)" :aria-label="'缓存命中率 ' + pct(p.hit)"
+                ><Database :size="12" />{{ roundPct(p.hit) }}</span
+              >
             </div>
+          </template>
+          <template #purchaseAmount="{ row: { p } }">
+            <div
+              v-if="p.purchase"
+              class="stacked-metric"
+              :title="(p.purchase.estimated ? '估算' : '登记') + '净投入 / 日均投入'"
+            >
+              <b>{{ p.purchase.estimated ? '≈' : '' }}{{ compactPrice(p.purchase.amount) }}</b>
+              <small>{{ amount(p.purchase.amount / p.purchase.elapsed, '¥') }}/日</small>
+            </div>
+            <span v-else>—</span>
+          </template>
+          <template #elapsed="{ row: { p } }">
+            <div
+              v-if="p.purchase"
+              class="cycle-meter"
+              :title="'已用 ' + p.elapsed + ' 天 · 预计 ' + p.purchase.term + ' 天'"
+            >
+              <span
+                ><b>{{ p.elapsed }}</b> / {{ p.purchase.term }} 天</span
+              >
+              <small v-if="p.purchase.elapsed > p.purchase.term"
+                >+{{ p.purchase.elapsed - p.purchase.term }} 天</small
+              >
+              <i v-else
+                ><i :style="{ width: (100 * p.purchase.elapsed) / p.purchase.term + '%' }"
+              /></i>
+            </div>
+            <span v-else>—</span>
           </template>
           <template #tokens="{ row: { p } }">
             <div
@@ -656,7 +774,7 @@ const pageKey = computed(() =>
               <small
                 v-if="p.totals?.priced"
                 :title="'API 等价值 · 已计价 ' + p.totals.priced + ' / ' + p.totals.count"
-                >{{ p.totals.priced === p.totals.count ? '' : '部分 '
+                >{{ p.totals.priced === p.totals.count ? '' : '* '
                 }}{{ amount(p.totals.reference) }}</small
               >
             </div>
@@ -666,7 +784,10 @@ const pageKey = computed(() =>
             <div class="stacked-metric">
               <b>{{ amount(p.cost, '¥') }}</b>
               <small
-                v-if="p.totals && p.totals.revenue > 0"
+                v-if="
+                  p.totals &&
+                  (p.totals.revenue > 0 || p.totals.priced + p.totals.resolved < p.totals.count)
+                "
                 :title="'共享补贴 ' + amount(p.totals.revenue, '¥')"
                 >{{
                   p.cost != null && p.totals.priced + p.totals.resolved === p.totals.count
@@ -805,50 +926,97 @@ const pageKey = computed(() =>
   border-radius: 8px;
 }
 .quota-lines,
+.amount-lines,
 .quality,
-.activity {
+.stacked-metric,
+.activity,
+.cycle-meter {
   display: grid;
+  grid-template-rows: 18px 18px;
+  align-items: center;
   gap: 2px;
+  line-height: 1.15;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
-  line-height: 1.2;
+}
+.account-board .profiles .stacked-metric {
+  gap: 2px;
+  line-height: 1.15;
+}
+.quota-lines {
+  max-width: 226px;
+}
+.amount-lines {
+  justify-items: end;
 }
 .quality {
-  grid-template-columns: auto minmax(55px, auto);
-  align-items: center;
-  column-gap: 7px;
-  justify-content: start;
+  width: 78px;
 }
-.quality span,
-.counts small,
-.counts span {
+.quality span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   font-size: 12px;
+  gap: 4px;
+}
+.quality svg {
   color: var(--muted);
 }
-.quality b {
-  text-align: right;
-  font-weight: 560;
-}
-.quality b:last-child {
+.quality span:last-child {
   color: var(--teal);
 }
 .activity {
-  max-width: 176px;
-  min-width: 0;
+  width: min(100%, 94px);
 }
 .counts,
 .compact-metrics {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
   flex-wrap: wrap;
 }
-.counts small {
-  margin-left: auto;
+.counts {
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  white-space: nowrap;
 }
-.counts span {
-  background: var(--tint);
-  padding: 0 5px;
+.counts span,
+.cycle-meter span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.cycle-meter {
+  justify-items: end;
+  white-space: nowrap;
+}
+.cycle-meter b {
+  font-size: 13px;
+  color: var(--fg);
+}
+.cycle-meter small {
+  color: var(--teal);
+  margin: 0;
+}
+.cycle-meter > i {
+  width: 62px;
+  height: 4px;
+  background: var(--edge);
   border-radius: 4px;
+  overflow: hidden;
+}
+.cycle-meter > i > i {
+  height: 100%;
+  display: block;
+  background: var(--accent);
+  opacity: 0.72;
+}
+.activity :deep(.cells) {
+  width: 100%;
+  max-width: 82px;
+  gap: 3px;
+}
+.activity :deep(.cells:has(button:nth-child(6))) {
+  gap: 1px;
 }
 .compact-metrics {
   justify-content: space-between;
@@ -863,9 +1031,6 @@ const pageKey = computed(() =>
   }
   .query {
     width: 154px;
-  }
-  .counts small {
-    display: none;
   }
 }
 .domain {
@@ -1070,7 +1235,7 @@ const pageKey = computed(() =>
   border-bottom: 1px solid var(--edge);
 }
 .profiles :deep(th) {
-  padding-inline: 9px;
+  padding-inline: 8px;
   font-size: 13px;
   color: var(--muted);
   font-weight: 500;
@@ -1078,12 +1243,10 @@ const pageKey = computed(() =>
 .profiles :deep(tbody tr:last-child td) {
   border-bottom: 0;
 }
-.profiles :deep(th:nth-child(2)),
-.profiles :deep(th:nth-child(3)) {
+.profiles :deep(th:nth-child(2)) {
   text-align: left;
 }
-.profiles :deep(th:nth-child(2) button),
-.profiles :deep(th:nth-child(3) button) {
+.profiles :deep(th:nth-child(2) button) {
   justify-content: flex-start;
 }
 .profiles :deep(.window-balance) {
@@ -1096,7 +1259,7 @@ const pageKey = computed(() =>
   color: var(--muted);
 }
 .profiles :deep(.window-head b) {
-  font-size: 14px;
+  font-size: 13px;
 }
 .profiles :deep(.window-balance[data-period='week'] .limit-bar:not(.low) i:first-child) {
   background: var(--accent);

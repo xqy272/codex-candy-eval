@@ -433,6 +433,34 @@ impl Ledger {
     pub(super) fn add_purchase(&mut self, id: String, p: crate::lifespan::Allocation) {
         self.registered.insert(id, p);
     }
+    // Requested accounts only. Reuse the terms already loaded for this
+    // report, without returning any purchase notes or historical IDs.
+    pub(super) fn purchase_summary(&self, members: &[String]) -> BTreeMap<&str, Value> {
+        self.registered
+            .iter()
+            .filter(|(id, _)| members.binary_search(id).is_ok())
+            .filter_map(|(id, p)| {
+                let (_, last, _) = p.terms.last()?;
+                let days = (p.end - p.start) / DAY;
+                if days <= 0 {
+                    return None;
+                }
+                let gross: f64 = p
+                    .terms
+                    .iter()
+                    .map(|(a, b, rate)| ((b - a) / DAY) as f64 * rate)
+                    .sum();
+                // Early settlement is a transfer of prepaid cost into the last
+                // day, not an additional payment.
+                let net = gross + p.events.iter().map(|(_, value)| value).sum::<f64>() - p.loss;
+                Some((
+                    id.as_str(),
+                    json!({"amount":(net*100.).round().max(0.)/100.,"elapsed":days,
+                "term":(last-p.start)/DAY,"estimated":self.inferred.contains(id)}),
+                ))
+            })
+            .collect()
+    }
     pub(super) fn clip_service(&mut self, id: &str, at: i64) {
         // A downgrade stops service. Refunds and already confirmed adjustments
         // keep their own dates, even outside the service interval.
@@ -976,5 +1004,43 @@ pub(crate) mod tests {
             after.settle(&l, 5 * DAY, 8 * DAY, &BTreeMap::new());
             assert_eq!(after.count, 0);
         }
+    }
+
+    #[test]
+    fn account_summary_preserves_zero_and_does_not_add_loss_twice() {
+        let mut l = Ledger::default();
+        for (id, value) in [
+            (
+                "a",
+                json!({"price":32,"days":24,"start":1,"last":4,"offset":480,"charges":[{"kind":"refund","amount":5,"day":6}]}),
+            ),
+            ("b", json!({"price":0,"start":2,"offset":0})),
+            ("hidden", json!({"price":99,"start":2,"offset":0})),
+            (
+                "renew",
+                json!({"price":60,"start":1,"offset":0,"charges":[{"kind":"renewal","day":15,"amount":30},{"kind":"card","day":10,"amount":7}]}),
+            ),
+        ] {
+            let p: crate::lifespan::Purchase = serde_json::from_value(value).unwrap();
+            l.add_purchase(id.into(), p.allocation(37 * DAY).unwrap());
+        }
+        l.add_purchase(
+            "auto".into(),
+            crate::lifespan::estimate(DAY, 0, None, 60., 30, 37 * DAY).unwrap(),
+        );
+        l.inferred.insert("auto".into());
+        let m = l.purchase_summary(&["a".into(), "auto".into(), "b".into(), "renew".into()]);
+        assert_eq!(
+            m["a"],
+            json!({"amount":27.0,"elapsed":4,"term":24,"estimated":false})
+        );
+        assert_eq!(
+            m["auto"],
+            json!({"amount":60.0,"elapsed":37,"term":30,"estimated":true})
+        );
+        assert_eq!(m["b"]["amount"], 0.);
+        assert_eq!(m["renew"]["amount"], 97.);
+        assert_eq!(m["renew"]["term"], 60);
+        assert!(!m.contains_key("hidden"));
     }
 }

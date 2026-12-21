@@ -329,7 +329,7 @@ test('按账号、Key 与模型切换，改时段后只展示最新核算', asyn
   await page.getByRole('radio', { name: '模型', exact: true }).click()
   await expect(page.locator('table')).toContainText('astra')
   await page.getByRole('radio', { name: '分析', exact: true }).click()
-  await choose(page, '分析内容', '额度效率')
+  await choose(page, '分析内容', '模型用量与效率')
   await choose(page, '核算时段', '近 7 天')
   await expect(page.locator('table')).toContainText('混合模型')
   await expect(page.locator('table')).toContainText('-20%')
@@ -412,7 +412,7 @@ test('订阅三个视图明暗窄屏不溢出', async ({ page }) => {
   ]) {
     if (name === '额度效率') {
       await page.getByRole('radio', { name: '分析', exact: true }).click()
-      await choose(page, '分析内容', '额度效率')
+      await choose(page, '分析内容', '模型用量与效率')
     } else {
       await page.getByRole('radio', { name, exact: true }).click()
     }
@@ -482,19 +482,16 @@ test('账号周期编辑、实际消耗和窄屏', async ({ page }) => {
   await expect(page.getByText('自动观测 2 个')).toBeVisible()
   await expect(page.getByText('利用率 ≥ 77.5%')).toBeVisible()
   await expect(page.getByText('未用 ≤ 0.9 份')).toBeVisible()
-  await page.getByText(/交付明细与批量登记/).click()
-  await expect(page.locator('table')).not.toContainText('Relay')
-  await page.getByLabel('搜索周期账号').fill('West')
-  await expect(page.locator('table')).not.toContainText('North')
-  await page.getByRole('button', { name: 'West', exact: true }).click()
+  await page.getByRole('combobox', { name: '查找采购账号' }).click()
+  await expect(page.getByRole('option', { name: 'Relay' })).toHaveCount(0)
+  await page.getByRole('option', { name: 'West' }).click()
   await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).click()
-  await expect(page.getByLabel('搜索周期账号')).toHaveValue('West')
   expect(
     await page.evaluate(
       () => (window as any).calls.filter(([path]: any) => path === 'api/lifespan').length,
     ),
   ).toBe(1)
-  await page.getByRole('button', { name: 'West', exact: true }).click()
+  await choose(page, '查找采购账号', 'West')
   await expect(page.getByRole('dialog')).toContainText('1.25 份')
   await page.getByText('修改价格', { exact: true }).click()
   await expect(page.getByRole('textbox', { name: '开始使用日', exact: true })).not.toHaveValue('')
@@ -578,6 +575,7 @@ test('零条 Token 计价仍展示 CPR 金额和原因，自动估算不改历�
   await expect(page.locator('table')).toContainText('$289.14')
   await page.getByRole('button', { name: '计价详情' }).click()
   await expect(page.getByRole('dialog')).toContainText('Token 缺失或不一致')
+  await expect(page.getByRole('dialog')).toContainText('0 / 1,928 / 285')
   await page.keyboard.press('Escape')
   await page.getByRole('radio', { name: '仅历史价' }).click()
   await expect(page.locator('.money-grid')).toContainText('$289.14')
@@ -722,7 +720,7 @@ test('全池日趋势在无数据时不伪造零，确认后才清空', async ({
   await expect(page.locator('.daily-chart')).toHaveCount(0)
   await page.getByRole('radio', { name: '分析', exact: true }).click()
   await page.getByRole('radio', { name: '趋势', exact: true }).click()
-  await choose(page, '分析内容', '日趋势')
+  await page.locator('summary').filter({ hasText: '全池日趋势' }).click()
   await expect(page.locator('.daily-chart circle')).toHaveCount(2)
   await expect(page.locator('.daily-chart g path')).toHaveCount(0)
   await expect(page.locator('table:visible')).toContainText('0.075×')
@@ -789,12 +787,14 @@ test('混合区间组成与已计价金额对齐，未匹配记录仅计入全�
   expect(distribution(r, 'plus').map((m) => m.share)).toEqual([80, 20])
   expect(distribution(r)[0].coverage).toBeCloseTo((100 * 130) / 150)
   expect(distribution(r, 'pro')).toEqual([])
+  expect(efficiency(r, 85).find((m) => m.model === 'astra')?.traffic?.count).toBe(150)
+  expect(efficiency(r, 85).find((m) => m.model === null)?.traffic).toBeNull()
   r.costs = { a: 2, b: 1 }
   r.participation = { a: [2, 86400000], b: [1, 86400000] }
   r.samples[3].stats.cost = 0.42
   await mount(page, r)
   await page.getByRole('radio', { name: '分析', exact: true }).click()
-  await choose(page, '分析内容', '额度效率')
+  await choose(page, '分析内容', '模型用量与效率')
   await page.getByRole('button', { name: '混合模型' }).click()
   const details = page.locator('.distribution').first()
   await expect(details).toContainText('10 条 · 66.7%')
@@ -807,7 +807,7 @@ test('混合区间组成与已计价金额对齐，未匹配记录仅计入全�
   await page.reload()
   await page.getByRole('radio', { name: '订阅', exact: true }).click()
   await page.getByRole('radio', { name: '分析', exact: true }).click()
-  await choose(page, '分析内容', '额度效率')
+  await choose(page, '分析内容', '模型用量与效率')
   await page.getByRole('button', { name: '混合模型' }).click()
   await expect(details).toContainText('$8.00')
   await page.screenshot({ path: '../.runtime/mobile25.png', fullPage: true })
@@ -959,4 +959,14 @@ test('离池单号旧价留在历史，保存时只提交当前名单', async ({
     () => (window as any).calls.find(([path, b]: any) => path === 'api/rates' && b.config)[1],
   )
   expect(saved.config.overrides).toEqual({})
+})
+
+test('历史窄窗口区分可见净支出与确定缺失', async ({ page }) => {
+  const r = { ...report, visibleHistory: true }
+  expect(economics(r, false).complete).toBe(false)
+  expect(economics(r, false).net).toBe(7)
+  expect(economics({ ...r, retiredRevenueGap: true }, false).net).toBeNull()
+  await mount(page, r)
+  await expect(page.locator('.money-grid')).toContainText('估算净支出')
+  await expect(page.getByText('按可见记录估算')).toBeVisible()
 })

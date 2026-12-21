@@ -499,12 +499,12 @@ function observedRate(id: string) {
   if (!p?.rate || p.week === null || !p.reset || p.week <= 0 || p.a.state !== '有余量') return ''
   const hours = p.week / p.rate
   return (
-    '周窗平均每小时消耗 ' +
+    '周窗 ' +
     num(p.rate) +
-    ' 个百分点，按此速度' +
+    ' 个百分点/小时 · ' +
     (hours * hour + end.value < p.reset
       ? '预计 ' + time(end.value + hours * hour) + ' 用尽'
-      : '预计重置前仍有余量')
+      : '重置前有余量')
   )
 }
 const subscription = ref<InstanceType<typeof Subscription>>()
@@ -1372,7 +1372,12 @@ function queryMissing() {
         </p>
       </div>
       <ZEmpty v-else-if="!detail.length" title="暂无可展示的贡献账号" size="small" />
-      <template #footer v-if="detail.length">
+      <template
+        #footer
+        v-if="
+          detail.length && (tab !== '账号' || detail.length > 1 || title.startsWith('上次查询'))
+        "
+      >
         <ZButton v-if="title.startsWith('上次查询')" :disabled="editing" @click="receipt"
           >返回查询结果</ZButton
         >
@@ -1384,6 +1389,7 @@ function queryMissing() {
         v-for="a in detail.slice(0, limit)"
         :key="a.row.id"
         :a="a"
+        :pool="accounts"
         :profile="lookup.get(a.row.id)"
         :estimate="estimates.get(a.row.id)"
         :reason="reason(a)"

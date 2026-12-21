@@ -172,8 +172,11 @@ try {
         if (['模型对比','趋势','额度效率'].includes(name)) {
           await frame.getByRole('radio', { name: '分析', exact: true }).click()
           await frame.getByRole('radio', { name: name === '趋势' ? '趋势' : '用量', exact: true }).click()
-          await frame.getByRole('combobox', { name: '分析内容' }).click()
-          await frame.getByRole('option', { name, exact: true }).click()
+          if (name !== '趋势') {
+            await frame.getByRole('combobox', { name: '分析内容' }).click()
+            await frame.getByRole('option', { name: '模型用量与效率', exact: true }).click()
+            if (name === '模型对比') await frame.getByText(/长期模型对比 ·/).click()
+          }
         } else {
           await frame.getByRole('radio', { name, exact: true }).click()
         }
@@ -209,11 +212,9 @@ try {
       await frame.getByText('自动观测 2 个', { exact: true }).waitFor()
       await page.waitForTimeout(350)
       await frame.getByRole('button',{name:'读取周额度与重置'}).click()
-      await frame.getByText(/交付明细与批量登记/).click()
-      await frame.getByText('周额度', {exact:true}).first().waitFor()
-      await frame.locator('table').getByText(/0\.1 份/).first().waitFor()
+      await frame.getByText(/累计周额度/).first().waitFor()
       await shot('cycles')
-      await frame.getByRole('button', { name: /Pool G/ }).click()
+      await choose('查找采购账号', 'Pool G')
       const period = frame.getByRole('dialog')
       await period.getByText('35 天', { exact: true }).waitFor()
       await period.getByText('0.1 份', { exact: true }).waitFor()
@@ -239,10 +240,15 @@ try {
       await shot('research')
       await view('设置')
       const sale = frame.getByLabel('补贴单价', { exact: true })
-      assert.equal(await sale.inputValue(), '0.15')
-      await sale.fill('0.19')
-      await frame.getByText('保存并冻结价格').click()
-      await frame.getByText(/已保存价格版本/).waitFor()
+      if (state.insightsHost) {
+        // The earlier host already saved the second price version in this database.
+        assert.equal(await sale.inputValue(), '0.19')
+      } else {
+        assert.equal(await sale.inputValue(), '0.15')
+        await sale.fill('0.19')
+        await frame.getByText('保存并冻结价格').click()
+        await frame.getByText(/已保存价格版本/).waitFor()
+      }
       await page.reload()
       await frame.getByRole('status').filter({ hasText: '8 / 8' }).waitFor()
       await view('设置')

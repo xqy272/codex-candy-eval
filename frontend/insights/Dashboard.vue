@@ -193,7 +193,9 @@ const incomplete = computed(
                 ? '共享补贴'
                 : totals.net === null && (totals.cost ?? totals.knownCost) !== null
                   ? '已知期间成本'
-                  : '个人净支出'
+                  : result.visibleHistory
+                    ? '估算净支出'
+                    : '个人净支出'
             }}</span
           >
           <strong>{{

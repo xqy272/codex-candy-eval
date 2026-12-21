@@ -39,8 +39,8 @@ const emit = defineEmits<{
 }>()
 const section = defineModel<string>('section', { required: true })
 const groupMap = {
-  用量: ['缓存分布', '低命中请求', '模型对比', '额度效率'],
-  趋势: ['趋势', '日趋势', '已结束窗口'],
+  用量: ['缓存分布', '低命中请求', '模型用量与效率'],
+  趋势: ['趋势'],
 } as const
 const analysisGroups = Object.keys(groupMap).map((value) => ({ value, label: value }))
 const analysisGroup = ref<keyof typeof groupMap>('用量')
@@ -59,6 +59,12 @@ watch(
 )
 watch(analysisGroup, (group) => {
   if (!groupMap[group].includes(section.value as never)) section.value = groupMap[group][0]
+})
+const research = ref(false)
+const journal = ref(false)
+watch(section, () => {
+  research.value = false
+  journal.value = false
 })
 const expanded = ref<string[]>([])
 function toggle(name: string) {
@@ -297,6 +303,7 @@ const compact = useCompactTable()
       :options="analysisGroups"
     />
     <ZSelect
+      v-if="analysisDetails.length > 1"
       class="analysis-detail"
       size="small"
       aria-label="分析内容"
@@ -304,136 +311,144 @@ const compact = useCompactTable()
       :options="analysisDetails"
     />
   </div>
-  <template v-if="section === '日趋势'">
-    <Journal v-if="!clientKey && !narrowed" />
-    <div v-else class="line">
-      <span>每日汇总仅适用于全池。</span><ZButton @click="emit('reset')">切换到全部账号</ZButton>
-    </div>
+  <template v-if="section === '模型用量与效率'">
+    <details class="breakdown" @toggle="research = ($event.target as HTMLDetailsElement).open">
+      <summary>长期模型对比 · 7 / 14 / 28 天</summary>
+      <ModelResearch
+        v-if="research"
+        :key="scope"
+        :accounts="props.accounts"
+        :end="end"
+        :client-key="clientKey"
+        :loading="loading"
+        :error="error"
+        :partial="partial"
+        @reset="emit('reset')"
+      />
+    </details>
+    <Subscription
+      efficiency-only
+      :sync-number="0"
+      initial="额度效率"
+      :scope="scope"
+      :narrowed="narrowed"
+      :accounts="props.accounts"
+      :end="end"
+      :client-key="clientKey"
+      :keys="keys"
+      :loading="loading"
+      :error="error"
+      :partial="partial"
+      @show="(ids, title) => emit('show', ids, title)"
+      @reset="emit('reset')"
+      @settings="emit('settings')"
+    />
   </template>
-  <Subscription
-    v-else-if="section === '额度效率'"
-    efficiency-only
-    :sync-number="0"
-    initial="额度效率"
-    :scope="scope"
-    :narrowed="narrowed"
-    :accounts="props.accounts"
-    :end="end"
-    :client-key="clientKey"
-    :keys="keys"
-    :loading="loading"
-    :error="error"
-    :partial="partial"
-    @show="(ids, title) => emit('show', ids, title)"
-    @reset="emit('reset')"
-    @settings="emit('settings')"
-  />
-  <ModelResearch
-    v-else-if="section === '模型对比'"
-    :key="scope"
-    :accounts="props.accounts"
-    :end="end"
-    :client-key="clientKey"
-    :loading="loading"
-    :error="error"
-    :partial="partial"
-    @reset="emit('reset')"
-  />
-  <Trends
-    :key="scope"
-    v-else-if="section === '趋势'"
-    :accounts="props.accounts"
-    :client-key="clientKey"
-    :loading="loading"
-    :end="end"
-    :error="error"
-    @reset="emit('reset')"
-  />
-  <ZCard
-    v-else-if="section === '已结束窗口'"
-    title="已结束窗口"
-    description="近 7 天 · 按套餐与额度窗口统计"
-  >
-    <div class="stack">
-      <p>按有效周期等权平均。最后观测后仍可能消耗，离重置越远，已用下界越保守。</p>
-      <small v-if="historyStats.merged || historyStats.omitted || historyStats.incomplete">
-        合并重置偏移 {{ historyStats.merged }} 次 · 省略较早周期 {{ historyStats.omitted }} 个 ·
-        读取不完整 {{ historyStats.incomplete }} 个窗口
-      </small>
-      <ZEmpty v-if="!cycles.length" title="暂无周期证据" size="small" />
-      <div class="cycle stack" v-for="c in cycles" :key="c.name">
-        <div class="line">
-          <h3>{{ c.name }}</h3>
-          <div class="controls">
-            <span
-              >有效周期 <b>{{ c.eligible }} / {{ c.items.length }}</b></span
-            >
-            <span v-if="c.eligible * 2 >= c.items.length"
-              >样本利用率 <b>≥ {{ c.util }}</b></span
-            >
-            <ZTag v-else type="warning">有效不足一半</ZTag>
-            <ZTag :type="c.items.length > c.eligible ? 'warning' : 'default'"
-              >异常 {{ c.items.length - c.eligible }}</ZTag
-            >
-            <ZButton
-              size="small"
-              :aria-expanded="expanded.includes(c.name)"
-              @click="toggle(c.name)"
-              >{{ expanded.includes(c.name) ? '收起' : '查看周期' }}</ZButton
-            >
-          </div>
+  <template v-else-if="section === '趋势'">
+    <details class="breakdown" @toggle="journal = ($event.target as HTMLDetailsElement).open">
+      <summary>全池日趋势</summary>
+      <template v-if="journal">
+        <Journal v-if="!clientKey && !narrowed" />
+        <div v-else class="line">
+          <span>每日汇总仅适用于全池。</span
+          ><ZButton @click="emit('reset')">切换到全部账号</ZButton>
         </div>
-        <div v-if="expanded.includes(c.name)" class="stack">
-          <div class="cycle-breakdown">
-            <span v-if="c.eligible && c.eligible * 2 < c.items.length"
-              >仅 {{ c.eligible }} 个有效周期平均已用 ≥ {{ c.util }}，不代表整组</span
-            >
-            <span v-for="[reason, n] in c.breakdown" :key="reason">{{ reason }} · {{ n }}</span>
-            <small v-if="c.incomplete">其中 {{ c.incomplete }} 个周期仅读取到部分历史</small>
-          </div>
-          <Paged :items="c.items" :label="c.name" v-slot="{ rows }">
-            <ZTable
-              :data="rows"
-              :row-key="(row, index) => JSON.stringify([row.id, row.reset, index])"
-              :columns="
-                compact
-                  ? [{ key: 'name', kind: 'custom', minWidth: 200, label: '账号与观测结果' }]
-                  : [
-                      { key: 'name', label: '账号', minWidth: 175 },
-                      { key: 'reset', label: '重置时间', minWidth: 150 },
-                      { key: 'distance', label: '提前观测', minWidth: 130 },
-                      { key: 'used', label: '观测结果', minWidth: 255 },
-                    ]
-              "
-            >
-              <template #name="{ row }"
-                ><ZButton
-                  variant="link"
-                  type="primary"
-                  class="account-link ended"
-                  @click="emit('show', [row.id], c.name)"
-                  ><span class="ellipsis">{{
-                    accounts.get(row.id)?.row.name || row.id
-                  }}</span></ZButton
+      </template>
+    </details>
+    <Trends
+      :key="scope"
+      :accounts="props.accounts"
+      :client-key="clientKey"
+      :loading="loading"
+      :end="end"
+      :error="error"
+      @reset="emit('reset')"
+    />
+    <details class="breakdown">
+      <summary>已结束窗口 · 近 7 天</summary>
+      <ZCard>
+        <div class="stack">
+          <p>按有效周期等权平均。最后观测后仍可能消耗，离重置越远，已用下界越保守。</p>
+          <small v-if="historyStats.merged || historyStats.omitted || historyStats.incomplete">
+            合并重置偏移 {{ historyStats.merged }} 次 · 省略较早周期 {{ historyStats.omitted }} 个 ·
+            读取不完整 {{ historyStats.incomplete }} 个窗口
+          </small>
+          <ZEmpty v-if="!cycles.length" title="暂无周期证据" size="small" />
+          <div class="cycle stack" v-for="c in cycles" :key="c.name">
+            <div class="line">
+              <h3>{{ c.name }}</h3>
+              <div class="controls">
+                <span
+                  >有效周期 <b>{{ c.eligible }} / {{ c.items.length }}</b></span
                 >
-                <div v-if="compact">
-                  <small
-                    >{{ time(row.reset) }} 重置 · 提前 {{ num(row.distance / 60000) }} 分钟观测
-                    {{ row.incomplete ? ' · 部分历史' : '' }}</small
-                  >{{ bounds(row.reason, row.upper) }}
-                </div></template
-              >
-              <template #reset="{ row }"
-                >{{ time(row.reset) }}<small v-if="row.incomplete">部分历史</small></template
-              >
-              <template #distance="{ row }">{{ num(row.distance / 60000) }} 分钟</template>
-              <template #used="{ row }">{{ bounds(row.reason, row.upper) }}</template>
-            </ZTable>
-          </Paged>
+                <span v-if="c.eligible * 2 >= c.items.length"
+                  >样本利用率 <b>≥ {{ c.util }}</b></span
+                >
+                <ZTag v-else type="warning">有效不足一半</ZTag>
+                <ZTag :type="c.items.length > c.eligible ? 'warning' : 'default'"
+                  >异常 {{ c.items.length - c.eligible }}</ZTag
+                >
+                <ZButton
+                  size="small"
+                  :aria-expanded="expanded.includes(c.name)"
+                  @click="toggle(c.name)"
+                  >{{ expanded.includes(c.name) ? '收起' : '查看周期' }}</ZButton
+                >
+              </div>
+            </div>
+            <div v-if="expanded.includes(c.name)" class="stack">
+              <div class="cycle-breakdown">
+                <span v-if="c.eligible && c.eligible * 2 < c.items.length"
+                  >仅 {{ c.eligible }} 个有效周期平均已用 ≥ {{ c.util }}，不代表整组</span
+                >
+                <span v-for="[reason, n] in c.breakdown" :key="reason">{{ reason }} · {{ n }}</span>
+                <small v-if="c.incomplete">其中 {{ c.incomplete }} 个周期仅读取到部分历史</small>
+              </div>
+              <Paged :items="c.items" :label="c.name" v-slot="{ rows }">
+                <ZTable
+                  :data="rows"
+                  :row-key="(row, index) => JSON.stringify([row.id, row.reset, index])"
+                  :columns="
+                    compact
+                      ? [{ key: 'name', kind: 'custom', minWidth: 200, label: '账号与观测结果' }]
+                      : [
+                          { key: 'name', label: '账号', minWidth: 175 },
+                          { key: 'reset', label: '重置时间', minWidth: 150 },
+                          { key: 'distance', label: '提前观测', minWidth: 130 },
+                          { key: 'used', label: '观测结果', minWidth: 255 },
+                        ]
+                  "
+                >
+                  <template #name="{ row }"
+                    ><ZButton
+                      variant="link"
+                      type="primary"
+                      class="account-link ended"
+                      @click="emit('show', [row.id], c.name)"
+                      ><span class="ellipsis">{{
+                        accounts.get(row.id)?.row.name || row.id
+                      }}</span></ZButton
+                    >
+                    <div v-if="compact">
+                      <small
+                        >{{ time(row.reset) }} 重置 · 提前 {{ num(row.distance / 60000) }} 分钟观测
+                        {{ row.incomplete ? ' · 部分历史' : '' }}</small
+                      >{{ bounds(row.reason, row.upper) }}
+                    </div></template
+                  >
+                  <template #reset="{ row }"
+                    >{{ time(row.reset) }}<small v-if="row.incomplete">部分历史</small></template
+                  >
+                  <template #distance="{ row }">{{ num(row.distance / 60000) }} 分钟</template>
+                  <template #used="{ row }">{{ bounds(row.reason, row.upper) }}</template>
+                </ZTable>
+              </Paged>
+            </div>
+          </div>
         </div>
-      </div>
-    </div>
-  </ZCard>
+      </ZCard>
+    </details></template
+  >
   <ZButton v-else-if="error" @click="emit('retry')">{{ error }} · 重试</ZButton>
   <p v-else-if="!usage">正在读取用量…</p>
   <ZCard
@@ -644,3 +659,13 @@ const compact = useCompactTable()
     </div>
   </ZCard>
 </template>
+
+<style scoped>
+.breakdown > summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--accent);
+  padding: 6px 0;
+  font-weight: 550;
+}
+</style>

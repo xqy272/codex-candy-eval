@@ -424,8 +424,8 @@ const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
             个百分点，按消耗百分点取加权中位数。曲线按区间结束时间归入小时，按套餐汇总等价值 ÷
             消耗百分点 × 100。未匹配 {{ result.coverage.unmatched }} 条，缺价区间涉及
             {{ result.coverage.unpriced }} 条。估算受价格、缓存和使用方式影响。按历史版本计价，最近
-            7 天内可按首版补算，未设置价格时预览当前目录。比较同一基准价与 Token
-            容量请切换到「模型对比」。
+            7 天内可按首版补算，未设置价格时预览当前目录。比较同一基准价与 Token 容量见「用量 →
+            模型用量与效率 → 长期模型对比」。
           </p>
           <p v-else>
             按请求开始时间分组。输出速度为成功请求的输出 Token

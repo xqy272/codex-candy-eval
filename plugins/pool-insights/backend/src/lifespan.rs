@@ -159,6 +159,8 @@ impl Purchase {
 struct Service {
     first_record: Option<i64>,
     last_usage: Option<i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    hours: BTreeMap<i64, usize>,
     first: Option<i64>,
     last: Option<i64>,
     active: BTreeSet<i64>,
@@ -200,6 +202,11 @@ impl Service {
         }
         if usage {
             self.usage += 1;
+            *self
+                .hours
+                .entry(d.started_at_ms.div_euclid(history::HOUR))
+                .or_default() += 1;
+            self.trim_hours();
             self.last_usage = Some(
                 self.last_usage
                     .map_or(d.started_at_ms, |t| t.max(d.started_at_ms)),
@@ -409,6 +416,12 @@ struct Daily {
     days: BTreeMap<i64, Service>,
 }
 impl Service {
+    fn trim_hours(&mut self) {
+        // Eight days cover all rolling financial windows including both edge hours.
+        while self.hours.len() > 192 {
+            self.hours.pop_first();
+        }
+    }
     fn combine(days: &BTreeMap<i64, Service>) -> Self {
         let mut sum = Service::default();
         for d in days.values() {
@@ -424,6 +437,10 @@ impl Service {
             sum.usd += d.usd;
             sum.known += d.known;
             sum.usage += d.usage;
+            for (&hour, &n) in &d.hours {
+                *sum.hours.entry(hour).or_default() += n;
+            }
+            sum.trim_hours();
             if d.usage > 0 {
                 sum.last_usage = d.last_usage;
             }
@@ -668,6 +685,7 @@ pub(super) async fn read(
         } else {
             crate::archive::project(&mut row, now);
         }
+        row["usageHours"] = json!(service.hours);
         if !partial
             && (purchase.is_some() || service.first.is_some())
             && last - first < 366
@@ -675,6 +693,7 @@ pub(super) async fn read(
         {
             row["archiveError"] = json!(true);
         }
+        row.as_object_mut().unwrap().remove("usageHours");
         rows.push(row);
     }
     Ok(rows)
@@ -735,6 +754,7 @@ async fn recover(host: &HostClient, id: &str, offset: i64) -> Result<Value, Plug
     if row["cycles"].as_array().is_some_and(|v| !v.is_empty()) && row["start"] == start {
         recovered["cycles"] = row["cycles"].clone();
     }
+    recovered["usageHours"] = json!(s.hours);
     crate::archive::snapshot(host, id, &recovered).await?;
     let mut saved = crate::archive::entry(host, id, offset, now).await?;
     saved["recovery"] = json!(if saved["recovered"] == true && saved["partial"] == false {

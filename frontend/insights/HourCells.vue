@@ -15,10 +15,10 @@ function move(e: KeyboardEvent, i: number) {
 }
 </script>
 <template>
-  <div class="cells">
+  <div class="cells" :style="{ gridTemplateColumns: 'repeat(' + cells.length + ',minmax(0,1fr))' }">
     <button
       v-for="(c, i) in cells"
-      :tabindex="i === current ? 0 : -1"
+      :tabindex="i === Math.min(current, cells.length - 1) ? 0 : -1"
       @keydown.left.prevent="move($event, i - 1)"
       @keydown.right.prevent="move($event, i + 1)"
       @keydown.home.prevent="move($event, 0)"

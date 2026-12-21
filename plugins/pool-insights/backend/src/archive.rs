@@ -417,6 +417,9 @@ pub(super) fn paid_until(label: &Value, row: &Value, now: i64) -> Option<i64> {
         .map(|at| at.min(stop))
 }
 fn decorate(row: &mut Value, id: &str, labels: &Directory, ledger: &pricing::Ledger) {
+    if let Some(map) = row.as_object_mut() {
+        map.remove("usageHours");
+    }
     row["identity"] = json!(labels.get(id));
     if let Some(rate) = ledger.former_price(id) {
         row["defaults"] = json!([rate["price"], rate["days"]]);

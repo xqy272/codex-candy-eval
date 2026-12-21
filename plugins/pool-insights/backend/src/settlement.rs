@@ -125,7 +125,7 @@ pub async fn load(
                 history.rows.insert(
                     id,
                     json!({"start":row["start"],"end":row["end"],"firstRecord":row["firstRecord"],"lastUsage":row["lastUsage"],"partial":row["partial"],
-                    "truncated":row["truncated"],"usage":row["usage"]}),
+                    "truncated":row["truncated"],"usage":row["usage"],"usageHours":row["usageHours"]}),
                 );
             }
         }
@@ -186,10 +186,9 @@ impl Historical {
             self.inferred += usize::from(ledger.inferred.contains(id));
             self.cost += amount;
             let missing = ledger.unknown.contains_key(id) && (overlap || seen > 0);
-            let verified = covered(row, a, b, seen);
-            self.visible_only |=
-                overlap && verified && seen > 0 && row["usage"].as_u64().is_some_and(|n| n > seen);
-            let usage = overlap && !verified;
+            let coverage = coverage(row, a, b, seen);
+            self.visible_only |= overlap && coverage == Coverage::Visible;
+            let usage = overlap && coverage == Coverage::Missing;
             let shared = usage && ledger.shared(a, b);
             self.cost_gap |= missing;
             self.usage_gap |= usage;
@@ -202,32 +201,67 @@ impl Historical {
     }
 }
 
-// A lifetime count is comparable only if all archived usage belongs
-// to this interval. For a narrower query report visible CPR usage only.
-fn covered(row: &Value, a: i64, b: i64, seen: u64) -> bool {
-    let Some(count) = row["usage"].as_u64() else {
-        return false;
+#[derive(Debug, PartialEq)]
+enum Coverage {
+    Verified,
+    Visible,
+    Missing,
+}
+
+fn coverage(row: &Value, a: i64, b: i64, seen: u64) -> Coverage {
+    use Coverage::*;
+    let (Some(count), Some(start), Some(end)) = (
+        row["usage"].as_u64(),
+        row["start"].as_i64(),
+        row["end"].as_i64(),
+    ) else {
+        return Missing;
     };
-    let Some(start) = row["start"].as_i64() else {
-        return false;
-    };
-    let Some(end) = row["end"].as_i64() else {
-        return false;
-    };
-    if row["partial"] != false || row["truncated"] == true || start > a || end < b {
-        return false;
+    if row["partial"] != false
+        || row["truncated"] == true
+        || start > a
+        || end < b
+        || a >= b
+        || seen > count
+    {
+        return Missing;
     }
     let first = row["firstRecord"].as_i64().unwrap_or(start);
     let last = row["lastUsage"].as_i64().unwrap_or(end - 1);
     if first >= a && last < b {
-        return count == seen;
+        return if count == seen { Verified } else { Missing };
     }
     if first >= b || last < a || count == 0 {
-        return seen == 0;
+        return if seen == 0 { Verified } else { Missing };
     }
-    // CPR does not expose a retention guarantee. Keep the visible subtotal
-    // distinct from independently reconciled coverage in the response.
-    seen > 0 && seen <= count
+
+    // Only fully contained buckets set a lower bound. Edge hours and records
+    // from pre-upgrade days can be on either side of the reporting cutoff.
+    let mut lower = 0u64;
+    let mut upper = count;
+    if let Some(hours) = row["usageHours"].as_object() {
+        for (key, n) in hours {
+            let (Ok(h), Some(n)) = (key.parse::<i64>(), n.as_u64()) else {
+                return Missing;
+            };
+            let at = h.saturating_mul(crate::history::HOUR);
+            let until = at.saturating_add(crate::history::HOUR);
+            if at >= b || until <= a {
+                upper = upper.saturating_sub(n)
+            } else if at.max(first) >= a && until.min(last.saturating_add(1)) <= b {
+                lower = lower.saturating_add(n)
+            }
+        }
+    }
+    if seen < lower || seen > upper {
+        Missing
+    } else if lower == upper {
+        Verified
+    } else if seen == 0 {
+        Missing
+    } else {
+        Visible
+    }
 }
 
 #[cfg(test)]
@@ -274,10 +308,23 @@ mod tests {
     #[test]
     fn narrow_usage_does_not_need_to_equal_lifetime_count() {
         let row = json!({"start":DAY,"end":5*DAY,"partial":false,"usage":1414,"firstRecord":DAY+1,"lastUsage":5*DAY-1});
-        assert!(covered(&row, 4 * DAY, 5 * DAY, 300));
-        assert!(!covered(&row, DAY, 5 * DAY, 300));
-        assert!(!covered(&row, 4 * DAY, 5 * DAY, 0));
-        assert!(!covered(&row, 4 * DAY, 6 * DAY, 300));
-        assert!(covered(&row, DAY, 5 * DAY, 1414));
+        use Coverage::*;
+        assert_eq!(coverage(&row, 4 * DAY, 5 * DAY, 300), Visible);
+        assert_eq!(coverage(&row, DAY, 5 * DAY, 300), Missing);
+        assert_eq!(coverage(&row, 4 * DAY, 5 * DAY, 0), Missing);
+        assert_eq!(coverage(&row, 4 * DAY, 6 * DAY, 300), Missing);
+        assert_eq!(coverage(&row, DAY, 5 * DAY, 1414), Verified);
+    }
+
+    #[test]
+    fn compare_only_hours_inside_the_paid_window() {
+        use Coverage::*;
+        let row = json!({"start":DAY,"end":5*DAY,"partial":false,"usage":1414,
+            "usageHours":{"24":1114,"96":300}});
+        assert_eq!(coverage(&row, 4 * DAY, 5 * DAY, 300), Verified);
+        assert_eq!(coverage(&row, 4 * DAY, 5 * DAY, 299), Missing);
+        assert_eq!(coverage(&row, 4 * DAY, 5 * DAY, 301), Missing);
+        assert_eq!(coverage(&row, 4 * DAY + 1, 5 * DAY, 230), Visible);
+        assert_eq!(coverage(&row, 2 * DAY, 4 * DAY, 0), Verified);
     }
 }

@@ -110,6 +110,7 @@ export type Report = {
   plans: Record<string, string>
   groups: { id: string; model: string; key: string; stats: Amounts }[]
   participation?: Record<string, [number, number]>
+  purchases?: Record<string, { amount: number; elapsed: number; term: number; estimated: boolean }>
   costs: Record<string, number | null>
   samples: Sample[]
   coverage: {
@@ -200,7 +201,12 @@ export function economics(r: Report, scoped: boolean) {
   const revenueGap = r.retiredRevenueGap ?? r.retiredGap
   const usageGap = r.retiredUsageGap ?? r.retiredGap
   const complete =
-    !usageGap && !r.retiredGap && !r.partial && !r.missingProfiles && all.count === all.priced
+    !r.visibleHistory &&
+    !usageGap &&
+    !r.retiredGap &&
+    !r.partial &&
+    !r.missingProfiles &&
+    all.count === all.priced
   const retired = scoped || r.partial ? 0 : (r.retiredCost ?? 0) + (r.commonCost ?? 0)
   const byAccount = byGroup(r.groups, (g) => g.id)
   const accounts = Object.keys(r.plans).map((id) => {
@@ -320,6 +326,7 @@ export function distribution(r: Report, mixedPlan?: string) {
 }
 
 export function efficiency(r: Report, utilization: number) {
+  const usage = byGroup(r.groups, (g) => JSON.stringify([r.plans[g.id], g.model]))
   const groups = byGroup(r.samples, (s) => JSON.stringify([s.plan, s.model]))
   return [...groups.values()]
     .map((samples) => {
@@ -366,7 +373,9 @@ export function efficiency(r: Report, utilization: number) {
         const s = sum(samples.filter((v) => v.day === day))
         return { ...s, ref: equivalent(s, 'reference'), normalized: equivalent(s, 'base'), day }
       })
-      return { plan, model, ids, stats, ref, base, change, unit, consumed, daily }
+      const records = usage.get(JSON.stringify([plan, model]))
+      const traffic = model !== null && records?.length ? total(records.map((g) => g.stats)) : null
+      return { plan, model, ids, traffic, stats, ref, base, change, unit, consumed, daily }
     })
     .sort((a, b) => b.stats.points - a.stats.points)
 }

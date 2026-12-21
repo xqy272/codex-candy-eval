@@ -6,11 +6,12 @@ import type { Limit } from './limits'
 import { amount } from './economics'
 import type { Profile } from './portfolio'
 import type { Result } from './refresh'
-import { readDelivery } from './reports'
+import { readDelivery, historyRows } from './reports'
 import Lifespan from './Lifespan.vue'
-import type { LifeReport } from './lifespan'
+import { replacementOptions, historicalName, type LifeReport } from './lifespan'
 const props = defineProps<{
   a: Account
+  pool: Account[]
   profile?: Profile
   estimate?: Limit
   reason: string
@@ -41,13 +42,31 @@ const sections = computed(() =>
   })),
 )
 const entry = ref<LifeReport>()
+const origins = ref<ReturnType<typeof replacementOptions>>()
+const originError = ref(false)
+async function loadOrigins() {
+  originError.value = false
+  try {
+    const rows = await historyRows([], offset)
+    const names = new Map(props.pool.map((a) => [a.row.id, a.row.name]))
+    const historyNames = new Map(rows.map((r) => [r.id, historicalName(r)]))
+    origins.value = replacementOptions(
+      rows.map((r) => (names.has(r.id) ? { ...r, archived: false } : r)),
+      props.a.row.id,
+      (id) => names.get(id) ?? historyNames.get(id) ?? id.slice(-6),
+    )
+  } catch {
+    originError.value = true
+  }
+}
 const offset = -new Date().getTimezoneOffset()
 async function delivery() {
   const id = props.a.row.id
   failed.value = false
   loading.value = true
   try {
-    entry.value = (await readDelivery([id], offset))[0]
+    entry.value = (await readDelivery([id], offset, false))[0]
+    if (!entry.value.purchase?.replaces) void loadOrigins()
   } catch {
     failed.value = true
   } finally {
@@ -64,14 +83,14 @@ function lock(v: boolean) {
 </script>
 <template>
   <article class="account-detail stack">
-    <div class="line">
+    <div class="person">
+      <h3>{{ profile?.name || a.row.id }}</h3>
       <div class="controls">
-        <ZTag>{{ a.classified ? planName(a.plan) : a.planReason }}</ZTag>
-        <b :class="{ warn: a.state !== '有余量' }">{{ reason }}</b>
+        <ZTag size="small">{{ a.classified ? planName(a.plan) : a.planReason }}</ZTag>
+        <span :class="{ warn: a.state !== '有余量' }">{{ reason }}</span>
+        <ZButton v-if="multi" variant="link" size="small" @click="emit('open')">查看详情</ZButton>
       </div>
-      <ZButton v-if="multi" variant="link" size="small" @click="emit('open')">查看详情</ZButton>
     </div>
-    <h3>{{ profile?.name || a.row.id }}</h3>
     <p v-if="a.row.retained" class="warn">读取失败 · 旧值</p>
     <div v-if="receipt" class="receipt">
       <b>{{ stamp(receipt.at) }} · {{ receipt.outcome }}</b>
@@ -79,80 +98,87 @@ function lock(v: boolean) {
       <small>当时快照 {{ stamp(receipt.before) }} → {{ stamp(receipt.observed) }}</small>
     </div>
     <ZSegmented v-if="!multi" v-model="tab" aria-label="账号详情" :options="sections" />
-    <div v-show="tab === '概况'" class="stack">
-      <div class="quota-card stack">
-        <div class="line" v-if="estimate">
-          <b>预计可用 {{ amount(estimate.available) }}</b
-          ><small>{{ estimate.reason }}</small>
+    <div v-show="tab === '概况'" class="overview">
+      <section class="quota-card">
+        <div class="line">
+          <b v-if="estimate"
+            >预计可用 {{ amount(estimate.available) }} <small>{{ estimate.reason }}</small></b
+          >
+          <small>观测 {{ time(a.row.quota?.observed) }}</small>
         </div>
-        <div v-for="k in windows" :key="k">
-          <div class="line">
-            <b>{{ label[k] }}</b
-            ><strong>{{
+        <div class="quota-row" v-for="k in ['short', 'week'] as const" :key="k">
+          <b>{{ k === 'short' ? '5H' : '周' }}</b>
+          <div>
+            <strong>{{
               a[k].previous !== null
-                ? '上次剩余 ' + num(a[k].previous!) + '%'
+                ? '旧 ' + num(a[k].previous!) + '%'
                 : a[k].reason || (a[k].reference ? '约 ' : '') + num(a[k].left!) + '% 剩余'
             }}</strong>
+            <span class="track"><i :style="{ width: (a[k].left ?? 0) + '%' }"></i></span>
           </div>
-          <span class="track"><i :style="{ width: (a[k].left ?? 0) + '%' }" /></span>
-          <div class="line">
-            <small>{{ '观测 ' + time(a.row.quota?.observed) }}</small
-            ><small>{{ a[k].reset ? time(a[k].reset) + ' 重置' : '重置时间未知' }}</small>
-          </div>
-          <small v-if="estimate && a[k].applies !== false">
-            {{ estimate[k].missing ? '部分计价' : '已计价' }} {{ amount(estimate[k].used) }} ·
-            满窗估值 {{ amount(estimate[k].full) }} · {{ estimate[k].source }}
-          </small>
-          <small v-if="a[k].reference">
-            {{ a[k].basis
-            }}{{ a[k].basis === '近期观测' ? ' · 近 30 分钟内，部分用量尚未扣减' : '' }} ·
-            上次实测剩余 {{ num(a[k].observedLeft!) }}%
-            {{ a[k].basis === '预计重置' ? ' · 新窗按 100% 起算' : '' }}
-            <template v-if="a[k].deduction">
-              · 按{{ a[k].deduction!.source }}扣减 {{ num(a[k].deduction!.points) }} 个百分点
-              <template v-if="a[k].deduction!.error != null">
-                · 本账号近 7 天组合平均绝对误差 {{ num(a[k].deduction!.error!) }} 个百分点
-              </template>
-            </template>
-            <template v-else> · 未见新请求</template>
-          </small>
-          <small v-else-if="a[k].previous !== null" class="warn"
-            >{{ a[k].reason }}，旧读数仅供回看。</small
+          <span v-if="estimate && a[k].applies !== false" :title="estimate[k].source"
+            >{{ estimate[k].missing ? '*' : '' }}{{ amount(estimate[k].used)
+            }}<small>/ ≈{{ amount(estimate[k].full) }}</small></span
           >
+          <span v-else>—</span>
+          <span>{{ time(a[k].reset) }}<small>重置</small></span>
         </div>
-      </div>
-      <p v-if="a.recovery" class="warn">预计 {{ time(a.recovery) }} 恢复供给</p>
+        <div class="line" v-if="a.recovery">
+          <small>预计恢复</small><b>{{ time(a.recovery) }}</b>
+        </div>
+      </section>
       <template v-if="!multi">
-        <div v-if="profile && source" class="profile-usage">
+        <div v-if="profile && source" class="facts-grid">
           <div>
-            近 24h 请求<b>{{ profile.requests ?? '未知' }}</b>
+            请求 · 24h<b>{{ profile.requests ?? '—' }}</b>
+          </div>
+          <div>
+            成功率<b>{{ profile.success == null ? '—' : num(profile.success) + '%' }}</b>
+          </div>
+          <div>
+            缓存命中<b>{{ profile.hit == null ? '—' : num(profile.hit) + '%' }}</b>
           </div>
           <div>
             最近请求<b>{{ time(profile.last) }}</b>
           </div>
           <div>
-            近 7 天周增量<b>{{ profile.seven == null ? '—' : num(profile.seven) + ' 个百分点' }}</b>
+            周增量 · 7 天<b>{{ profile.seven == null ? '—' : num(profile.seven) + ' pp' }}</b>
           </div>
-          <div>
-            周利用率 · {{ profile.cycles }} 个周期<b>{{
+          <div v-if="profile.cycles">
+            周利用率<b>{{
               profile.utilization != null ? '≥ ' + num(profile.utilization) + '%' : '—'
             }}</b>
           </div>
         </div>
-        <div v-if="profile && source" class="profile-usage">
-          <div>
-            请求成功率<b>{{ profile.success == null ? '—' : num(profile.success) + '%' }}</b>
-          </div>
-          <div>
-            缓存命中率<b>{{ profile.hit == null ? '—' : num(profile.hit) + '%' }}</b>
-          </div>
-        </div>
-        <p v-if="source">请求来源 · {{ source }}</p>
-        <p v-if="rate">{{ rate }}，仅按观测区间外推。</p>
-        <ZButton v-if="a.row.enabled" :disabled="disabled" @click="emit('query')"
-          >查询此号额度</ZButton
-        >
+        <small v-if="rate" class="rate">{{ rate }}</small>
       </template>
+      <details v-if="!multi" class="basis-panel">
+        <summary>来源与估算依据</summary>
+        <p v-if="source">请求来源 · {{ source }}</p>
+        <p v-for="k in windows" :key="k">
+          <b>{{ label[k] }}</b>
+          <span v-if="estimate && a[k].applies !== false">
+            · {{ estimate[k].missing ? '部分计价' : '已计价' }} · {{ estimate[k].source }}</span
+          >
+          <template v-if="a[k].reference">
+            · {{ a[k].basis }} · 上次实测剩余 {{ num(a[k].observedLeft!) }}%
+            <template v-if="a[k].deduction">
+              · 按{{ a[k].deduction!.source }}扣减 {{ num(a[k].deduction!.points) }} 个百分点
+              <template v-if="a[k].deduction!.error != null">
+                · 平均误差 {{ num(a[k].deduction!.error!) }} 个百分点</template
+              >
+            </template>
+          </template>
+          <template v-else-if="a[k].previous !== null"> · {{ a[k].reason }}，旧值仅供回看</template>
+        </p>
+      </details>
+      <ZButton
+        v-if="!multi && a.row.enabled"
+        size="small"
+        :disabled="disabled"
+        @click="emit('query')"
+        >查询此号额度</ZButton
+      >
     </div>
     <div v-if="tab === '技术信息'" class="stack">
       <dl class="metadata">
@@ -216,7 +242,15 @@ function lock(v: boolean) {
     <div v-show="tab === '采购与交付'">
       <p v-if="loading">正在读取交付记录…</p>
       <ZButton v-else-if="failed" @click="delivery">读取失败，重试</ZButton>
-      <Lifespan v-else-if="entry" :initial="entry" @updated="entry = $event" @busy="lock" />
+      <Lifespan
+        v-else-if="entry"
+        :initial="entry"
+        :origins="origins"
+        @origin-updated="loadOrigins"
+        @updated="entry = $event"
+        @busy="lock"
+      />
+      <ZButton v-if="originError" variant="link" @click="loadOrigins">重新读取补号候选</ZButton>
     </div>
   </article>
 </template>
@@ -240,34 +274,103 @@ function lock(v: boolean) {
   user-select: all;
 }
 
-.account-detail {
-  gap: 14px;
+.account-detail,
+.overview {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.person {
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  font-size: 12px;
 }
 .account-detail h3 {
-  font-size: 18px;
-  line-height: 1.35;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
+.person .controls {
+  gap: 6px;
 }
 .quota-card,
 .receipt {
   background: var(--tint);
-  padding: 16px;
-  border-radius: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  display: grid;
+  gap: 9px;
+}
+.quota-card .line {
+  font-size: 14px;
+}
+.quota-card small {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.quota-card b small {
+  display: inline;
+  margin-left: 6px;
+}
+.quota-row {
+  display: grid;
+  grid-template-columns: 26px 1fr 0.84fr 1fr;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+  line-height: 1.35;
+}
+.quota-row > span {
+  text-align: right;
 }
 .quota-card .track {
-  margin: 8px 0;
-  height: 7px;
+  margin-top: 5px;
+  height: 4px;
 }
 .track i {
   background: var(--teal);
   height: 100%;
 }
-.profile-usage {
+.facts-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 8px;
+  padding: 4px 0;
+  font-size: 12px;
   color: var(--muted);
-  font-size: 13px;
 }
-.profile-usage b {
+.facts-grid b {
+  display: block;
+  font-weight: 600;
   color: var(--fg);
-  font-size: 16px;
-  margin-top: 4px;
+  font-size: 14px;
+  margin-top: 2px;
+}
+.rate,
+.basis-panel {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.basis-panel summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+.basis-panel p {
+  margin: 5px 0;
+}
+@media (max-width: 430px) {
+  .facts-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .quota-row {
+    font-size: 12px;
+    gap: 4px;
+  }
 }
 </style>

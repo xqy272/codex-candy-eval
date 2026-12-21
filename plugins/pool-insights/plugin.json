@@ -3,11 +3,11 @@
   "name": "codex-pool-insights",
   "publisher": "cloudops",
   "displayName": "账号池分析",
-  "version": "1.4.37",
+  "version": "1.4.38",
   "description": "账号池余量、趋势、订阅利用率与个人成本",
   "license": "MIT",
   "engines": {
-    "codex-proxy-rs": "=3.65.0"
+    "codex-proxy-rs": ">=3.65.0, <=3.67.0"
   },
   "main": "bin/plugin",
   "runtime": "trustedProcess",

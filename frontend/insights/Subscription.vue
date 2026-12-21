@@ -5,7 +5,7 @@ import { ZCard, ZButton, ZSelect, ZSegmented, ZTable, ZEmpty, ZTag } from '@code
 import { ScopeError } from './data'
 import { costs, recomputation, purchaseRevision } from './reports'
 import { reasonLabels, amount, economics, factor, pct, type Report } from './economics'
-import { num, time, planName, type Account } from './metrics'
+import { num, time, type Account } from './metrics'
 import { useCompactTable } from './layout'
 import Paged from './Paged.vue'
 import Efficiency from './Efficiency.vue'
@@ -111,12 +111,10 @@ watch(
 const data = computed(() =>
   report.value ? economics(report.value, !!props.clientKey || props.partial) : undefined,
 )
-const accountMap = computed(() => new Map(props.accounts.map((a) => [a.row.id, a.row.name])))
 const lines = computed(() => {
   const d = data.value
   if (!d) return []
-  const rows =
-    dimension.value === '账号' ? d.accounts : dimension.value === '业务 Key' ? d.keys : d.models
+  const rows = dimension.value === '业务 Key' ? d.keys : d.models
   return [...rows]
     .sort((a, b) => b.stats.reference - a.stats.reference || b.stats.hosted - a.stats.hosted)
     .map((row) => ({
@@ -129,13 +127,9 @@ const lines = computed(() => {
           ? row.stats.revenue
           : null,
       name:
-        dimension.value === '账号'
-          ? accountMap.value.get(row.id) || row.id
-          : dimension.value === '业务 Key'
-            ? (props.keys.find((k) => k.id === row.id)?.name || '历史 Key') +
-              ' · ' +
-              row.id.slice(-6)
-            : row.id || '缺少模型',
+        dimension.value === '业务 Key'
+          ? (props.keys.find((k) => k.id === row.id)?.name || '历史 Key') + ' · ' + row.id.slice(-6)
+          : row.id || '缺少模型',
     }))
 })
 const currency = (n: number | null) => amount(n, '¥')
@@ -170,6 +164,8 @@ function summary() {
     estimatedBefore: r.estimatedBefore ?? null,
     cprUSD: d.all.known ? d.all.hosted : null,
     cprRecords: d.all.known,
+    visibleHistory: !!r.visibleHistory,
+    unresolvedRecords: unpriced.value - d.all.resolved,
     substitutedRecords: d.all.fallback,
     reasons: r.reasons,
     apiUSD: d.all.priced ? d.all.reference : null,
@@ -344,6 +340,25 @@ const views = [
                 共享 Key 无法按 Token 计价时，用 CPR 已知美元金额乘补贴单价估算补贴。该金额不加入
                 API 等价值和额度效率。
               </p>
+              <div v-if="unpriced" class="stack">
+                <b>未按 Token 计价 · {{ num(unpriced) }} 条</b>
+                <div class="line">
+                  <span>在册 / 历史</span
+                  ><b
+                    >{{
+                      num(unpriced - ((report.past?.count ?? 0) - (report.past?.priced ?? 0)))
+                    }}
+                    / {{ num((report.past?.count ?? 0) - (report.past?.priced ?? 0)) }}</b
+                  >
+                </div>
+                <div class="line">
+                  <span>无需补贴 / CPR 补算 / 待核对</span
+                  ><b
+                    >{{ num(data.all.resolved - data.all.fallback) }} /
+                    {{ num(data.all.fallback) }} / {{ num(unpriced - data.all.resolved) }}</b
+                  >
+                </div>
+              </div>
               <p v-if="data.all.fallback">
                 替代计价 {{ data.all.fallback }} 条，合计 {{ amount(data.all.substitute) }}。
               </p>
@@ -437,7 +452,8 @@ const views = [
                 </details>
                 <div class="money-grid finance-grid">
                   <div v-if="!clientKey">
-                    <span>个人净支出</span><strong>{{ currency(data.net) }}</strong
+                    <span>{{ report.visibleHistory ? '估算净支出' : '个人净支出' }}</span
+                    ><strong>{{ currency(data.net) }}</strong
                     ><small>自用倍率 {{ factor(data.rate) }}</small>
                   </div>
                   <div v-if="!clientKey">
@@ -484,9 +500,8 @@ const views = [
                   </div>
                 </div>
                 <small v-if="!clientKey && data.cost !== null && mode === '自动估算'"
-                  >所选时段常规摊销及开销 {{ currency(data.cost - (report.adjustments ?? 0)) }} ·
-                  卡费、提前结清及退款净调整
-                  {{ currency(report.adjustments ?? 0) }}。逐日采购明细见账号交付。</small
+                  >摊销与开销 {{ currency(data.cost - (report.adjustments ?? 0)) }} ·
+                  卡费、结清与退款 {{ currency(report.adjustments ?? 0) }}</small
                 >
                 <details v-if="!partial && report.calendar?.length">
                   <summary>本地自然日收支 · 含截止日</summary>
@@ -574,7 +589,7 @@ const views = [
                   aria-label="收支维度"
                   v-model="dimension"
                   size="small"
-                  :options="['业务 Key', '模型', '账号'].map((value) => ({ value, label: value }))"
+                  :options="['业务 Key', '模型'].map((value) => ({ value, label: value }))"
               /></template>
               <div class="stack">
                 <small v-if="dimension === '业务 Key'"
@@ -611,7 +626,7 @@ const views = [
                               ? [
                                   {
                                     key: 'cost',
-                                    label: dimension === '账号' ? '期间成本' : '分摊成本',
+                                    label: '分摊成本',
                                     kind: 'numeric' as const,
                                   },
                                   { key: 'net', label: '净支出', kind: 'numeric' as const },
@@ -622,16 +637,7 @@ const views = [
                   >
                     <template #name="{ row }">
                       <ZButton
-                        v-if="dimension === '账号'"
-                        class="account-link"
-                        variant="link"
-                        type="primary"
-                        :title="row.name"
-                        @click="emit('show', [row.id], '订阅账号详情')"
-                        ><span class="ellipsis">{{ row.name }}</span></ZButton
-                      >
-                      <ZButton
-                        v-else-if="
+                        v-if="
                           dimension === '业务 Key' &&
                           !clientKey &&
                           keys.some((k) => k.id === row.id)
@@ -642,9 +648,6 @@ const views = [
                         >{{ row.name }}</ZButton
                       >
                       <span v-else :title="row.name">{{ row.name }}</span>
-                      <small v-if="compact && dimension === '账号'"
-                        >{{ planName(report.plans[row.id]) }} · #{{ row.id.slice(-6) }}</small
-                      >
                       <small v-if="dimension === '模型'"
                         >输入 {{ num(row.stats.input) }} · 缓存 {{ num(row.stats.cached) }} · 输出
                         {{ num(row.stats.output) }}</small

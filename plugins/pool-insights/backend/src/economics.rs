@@ -310,6 +310,14 @@ impl Scan {
         let Some(id) = d.account_ref.as_ref().filter(|id| plans.contains_key(*id)) else {
             return;
         };
+        // A closed account can still be listed by CPR. Apply the same
+        // exclusive cutoff as the archive before grouping sales or tokens.
+        if ledger
+            .service(id)
+            .is_some_and(|(_, until)| d.started_at_ms >= until)
+        {
+            return;
+        }
         if !ledger.has_member(&d, id) && (r.usage_counted || d.outcome == UsageOutcome::Succeeded) {
             self.outside.insert(id.clone());
         }
@@ -702,6 +710,11 @@ pub async fn report(
             (id, valid.then_some(amount))
         })
         .collect();
+    let purchases = if automatic && window == "summary" && days == 1 && hours.is_none() {
+        ledger.purchase_summary(&members)
+    } else {
+        BTreeMap::new()
+    };
     let mut calendar = Vec::new();
     if let Some(offset) = scan.calendar
         && version.is_some()
@@ -781,7 +794,7 @@ pub async fn report(
         .collect();
     Ok(
         json!({"version":version,"start":start,"end":end,"days":days,"hours":(end-start)/history::HOUR,"window":window,"plans":plans,
-        "adjustments":ledger.adjustments(start,end),"calendar":calendar,"retiredCost":retired.cost,"retiredCount":retired.count,"retiredGap":retired.cost_gap,
+        "purchases":purchases,"adjustments":ledger.adjustments(start,end),"calendar":calendar,"retiredCost":retired.cost,"retiredCount":retired.count,"retiredGap":retired.cost_gap,
         "retiredRevenueGap":retired.revenue_gap,"retiredUsageGap":retired.usage_gap,"visibleHistory":retired.visible_only,"gaps":retired.gaps,"past":past,
         "commonCost":common,"inferred":members.iter().filter(|id|ledger.inferred.contains(*id)).count(),
         "historicalInferred":retired.inferred,"freeCount":profiles.values().filter(|p|pricing::free(p)).count(),"missingProfiles":ids.len()-profiles.len(),"costs":costs,"participation":participation,"registered":members.iter().filter(|id|ledger.registered(id)&& !ledger.inferred.contains(*id)).count(),"groups":groups,"samples":samples,
@@ -792,6 +805,44 @@ pub async fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn listed_account_stops_at_confirmed_end_and_free_is_excluded() {
+        let mut scan = Scan {
+            span_ms: 7 * DAY,
+            ..Scan::default()
+        };
+        let mut ledger = Ledger::default();
+        ledger.add_purchase(
+            "a".into(),
+            crate::lifespan::estimate(DAY, 0, Some(4), 32., 24, 7 * DAY).unwrap(),
+        );
+        let plans = BTreeMap::from([("a".to_string(), "plus".to_string())]);
+        for (id, at) in [("a", 5 * DAY - 1), ("a", 5 * DAY), ("free", 3 * DAY)] {
+            let mut data = pricing::tests::request(at);
+            data.account_ref = Some(id.into());
+            scan.add(
+                UsageRecordFact {
+                    id: at.to_string(),
+                    usage_counted: true,
+                    request_counted: true,
+                    recovered: false,
+                    user_agent: None,
+                    reasoning_effort: None,
+                    subagent_kind: None,
+                    request_kind: None,
+                    routing_scope: None,
+                    routing_group_refs: vec![],
+                    data,
+                },
+                &plans,
+                &ledger,
+                7 * DAY,
+                false,
+            );
+        }
+        assert!(scan.outside.is_empty());
+        assert_eq!(scan.groups.values().map(|a| a.count).sum::<u64>(), 1);
+    }
     #[test]
     fn incomplete_history_cannot_supply_window_estimates() {
         let mut h = history::History::default();

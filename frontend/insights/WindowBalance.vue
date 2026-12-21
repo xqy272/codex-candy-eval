@@ -9,11 +9,23 @@ const props = defineProps<{
   limit?: Limit
   end: number
   mobile?: boolean
+  moneyOnly?: boolean
 }>()
 const w = computed(() => props.account[props.period])
 const info = computed(() => (w.value.applies === false ? undefined : props.limit?.[props.period]))
 const usd = (value: number | null) =>
   value == null ? '—' : amount(value, '$', Number.isInteger(value) ? 0 : 2)
+const windowName = computed(() => (props.period === 'short' ? '5 小时' : '7 天'))
+const percent = computed(() => {
+  const left = w.value.left ?? w.value.previous
+  if (left === null) return '—'
+  const n = Number(left.toFixed(1))
+  return (
+    (w.value.left === null ? '旧 ' : w.value.reference ? '≈' : '') +
+    (n === 0 && left > 0 ? '<0.1' : n === 100 && left < 100 ? '>99.9' : n) +
+    '%'
+  )
+})
 const usable = computed(() =>
   props.period === 'short' && props.limit?.effective != null
     ? Math.min(w.value.left ?? 0, props.limit.effective * 100)
@@ -32,27 +44,23 @@ const countdown = computed(() => {
 </script>
 <template>
   <div
+    v-if="!moneyOnly"
     class="window-balance"
     :data-period="period"
     :class="{
-      'window-faded': w.left === null,
-      'window-urgent': w.limited || (w.left !== null && w.left <= 10),
+      'window-urgent': w.limited || (w.left != null && w.left <= 10),
+      'window-faded': w.left == null,
     }"
+    :aria-label="windowName + '剩余 ' + percent"
+    :title="
+      windowName +
+      ' · ' +
+      (w.reason || w.basis || '剩余') +
+      ' ' +
+      (w.left == null ? '' : num(w.left) + '%')
+    "
   >
-    <span class="period" v-if="!mobile">{{ period === 'short' ? '5H' : '7D' }}</span>
-    <div class="window-head">
-      <span :title="w.reason || w.basis"
-        ><template v-if="mobile">{{ period === 'short' ? '5H 剩余 ' : '周剩余 ' }}</template>
-        <b v-if="w.left !== null" :title="w.basis"
-          >{{ w.reference ? '约 ' : '' }}{{ num(w.left) }}%</b
-        >
-        <b v-else-if="w.previous !== null">{{ mobile ? '上次 ' : '旧 ' }}{{ num(w.previous) }}%</b>
-        <small v-else>{{ w.reason }}</small>
-      </span>
-      <small :title="w.left !== null ? '预计重置 ' + time(w.reset) : w.reason">
-        {{ w.left === null ? w.age : countdown ? countdown + '后' : '重置未知' }}
-      </small>
-    </div>
+    <b :title="w.basis">{{ percent }}</b>
     <div v-if="w.left !== null" class="limit-bar" :class="{ low: (usable ?? 0) <= 10 }">
       <i :style="{ width: usable + '%' }"></i>
       <i
@@ -62,91 +70,91 @@ const countdown = computed(() => {
       ></i>
     </div>
     <div v-else class="limit-bar unknown" aria-hidden="true"></div>
-    <span
-      class="window-money"
-      :title="
-        info
-          ? info.source + ' · ' + (info.missing ? '仅部分计价' : '本窗已用') + ' / 预计满额'
-          : w.applies === false
-            ? '无此窗口'
-            : '暂无窗口估值'
-      "
-    >
-      <template v-if="info">
-        <b>{{ info.missing ? '部分 ' : '' }}{{ usd(info.used) }}</b
-        ><span class="divider">/</span
-        ><span>{{ info.full === null ? '—' : '≈' + usd(info.full) }}</span>
-      </template>
-      <template v-else>—</template>
-    </span>
+    <small :title="w.reset ? '预计重置 ' + time(w.reset) : w.reason">{{
+      w.left === null ? w.age : countdown || '—'
+    }}</small>
   </div>
+  <span
+    v-if="moneyOnly || mobile"
+    class="window-money"
+    :data-period="period"
+    :aria-label="windowName + '已用 / 预计满额'"
+    :title="
+      windowName +
+      ' · ' +
+      (info
+        ? info.source +
+          ' · ' +
+          (info.missing ? '部分计价' : '已计价') +
+          ' ' +
+          amount(info.used) +
+          ' / 预计满额 ' +
+          amount(info.full)
+        : w.applies === false
+          ? '无此窗口'
+          : '暂无窗口估值')
+    "
+  >
+    <template v-if="info">
+      <b><sup v-if="info.missing" aria-label="部分计价">*</sup>{{ usd(info.used) }}</b
+      ><span class="divider">/</span
+      ><span>{{ info.full === null ? '—' : '≈' + usd(info.full) }}</span>
+    </template>
+    <template v-else>—</template>
+  </span>
 </template>
-
 <style scoped>
-.period {
-  font-weight: 600;
-  color: var(--muted);
-  font-size: 11px;
-}
-.window-balance:has(.period) {
-  grid-template-columns: 21px 54px minmax(36px, 1fr) 75px minmax(123px, auto);
-  grid-template-rows: auto;
+.window-balance[data-period] {
+  grid-template-columns: 54px minmax(26px, 88px) minmax(59px, auto);
+  grid-template-rows: 18px;
   gap: 5px;
   align-items: center;
-}
-.window-balance:has(.period) .window-head {
-  display: contents;
-}
-.window-balance:has(.period) .window-head > small {
-  grid-column: 4;
-  grid-row: 1;
-  text-align: right;
   white-space: nowrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
-.window-balance:has(.period) .limit-bar {
-  grid-column: 3;
-  grid-row: 1;
-}
-.window-balance:has(.period) .window-head > span {
-  min-width: 0;
+.window-balance b {
   text-align: right;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-weight: 580;
 }
-@media (max-width: 1100px) {
-  .window-balance:has(.period) {
-    grid-template-columns: 18px 51px minmax(22px, 1fr) 64px minmax(112px, auto);
-    gap: 3px;
-  }
+.window-balance small {
+  text-align: right;
+}
+.window-urgent b {
+  color: var(--signal);
+}
+.window-faded b {
+  color: var(--muted);
 }
 .window-money {
   display: flex;
-  align-items: center;
-  justify-content: flex-end;
   gap: 4px;
-  font-size: 12px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
+  align-items: center;
   white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .window-money b {
+  font-weight: 550;
   color: var(--fg);
-  font-weight: 600;
 }
-.window-money .divider {
-  opacity: 0.55;
+.window-money sup {
+  color: var(--signal);
+  font-weight: 700;
+  font-size: 11px;
+  top: -0.2em;
 }
-.window-balance:has(.period) .window-money {
-  grid-row: 1;
-  grid-column: 5;
+.divider {
+  opacity: 0.6;
 }
-.window-balance:not(:has(.period)) .window-money {
-  justify-content: start;
-}
-@media (max-width: 1100px) {
+@media (max-width: 1150px) {
   .window-money {
-    gap: 3px;
+    font-size: 11px;
+    gap: 2px;
+  }
+  .window-balance[data-period] {
+    grid-template-columns: 48px minmax(22px, 76px) 60px;
     font-size: 11px;
   }
 }

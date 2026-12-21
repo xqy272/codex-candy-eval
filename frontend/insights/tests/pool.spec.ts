@@ -157,7 +157,8 @@ async function mount(page: Page, n = 9, large = false, realistic = false, suppli
           a.id = String(i)
           a.name = 'sample-workspace-' + String(i + 1).padStart(2, '0') + '@example.invalid'
           a.groups = []
-          a.quota!.windows[0].used_percent = 26 + i * 3
+          a.profile = { plan: 'plus', auth: 'oauth', state: 'active' }
+          a.quota!.windows[0].used_percent = 26 + i * 3 + (n === 14 && i > 3 ? 0.72 : 0)
           a.quota!.windows[0].reset_at_ms = t + (i < 2 ? 5 : 36 + i) * 3600000
           a.quota!.windows[1].used_percent = i < 2 ? 100 : 10 + i * 4
           a.quota!.windows[1].reset_at_ms = t + (i < 2 ? 2 : 3 + i / 5) * 3600000
@@ -236,6 +237,12 @@ async function mount(page: Page, n = 9, large = false, realistic = false, suppli
               samples: [],
               version: 2,
               plans,
+              purchases: Object.fromEntries(
+                rows.map((row, i) => [
+                  row.id,
+                  { amount: i === 2 ? 0 : 32, elapsed: 26 - i, term: 24, estimated: i !== 2 },
+                ]),
+              ),
               costs: Object.fromEntries(rows.map((row) => [row.id, 2])),
               traffic: {
                 requests: body.hours === 5 ? 500 : body.days === 7 ? 7000 : 2176,
@@ -253,6 +260,24 @@ async function mount(page: Page, n = 9, large = false, realistic = false, suppli
               missingProfiles: 0,
               partial: false,
               groups: [
+                ...rows
+                  .filter((row) => row.id !== '1')
+                  .map((row, i) => ({
+                    id: row.id,
+                    model: 'Astra',
+                    key: 'own',
+                    stats: {
+                      count: 510 - 24 * i,
+                      resolved: i % 3 === 0 ? 5 : 0,
+                      priced: 510 - 24 * i - (i % 3 === 0 ? 5 : 0),
+                      input: 72740000 - i * 4100000,
+                      output: 1810100 - i * 96000,
+                      base: 60 - i * 4,
+                      reference: 61.35 - i * 4.22,
+                      revenue: 0,
+                      billed: 0,
+                    },
+                  })),
                 {
                   id: '1',
                   model: 'Astra',
@@ -281,7 +306,7 @@ async function mount(page: Page, n = 9, large = false, realistic = false, suppli
                 return {
                   reset: w?.reset_at_ms,
                   used: ((w?.used_percent ?? 0) * value) / 100,
-                  missing: 0,
+                  missing: realistic && Number(row.id) > 3 ? 2 : 0,
                   points: 100,
                   value,
                   workPoints: 100,
@@ -572,7 +597,7 @@ test('窗口和低命中明细独立翻页，筛选重置页码', async ({ page 
   await mount(page, 10, true)
   await page.getByRole('radio', { name: '分析', exact: true }).click()
   await page.getByRole('radio', { name: '趋势', exact: true }).click()
-  await choose(page, '分析内容', '已结束窗口')
+  await page.getByText(/已结束窗口 · 近 7 天/).click()
   await page.getByRole('button', { name: '查看周期' }).click()
   await expect(page.locator('.cycle > .line')).toContainText('≥ 80%')
   await expect(page.locator('.cycle > .line')).toContainText('9 / 10')
@@ -738,7 +763,7 @@ test('跨页对比和热力图在不同宽度可用', async ({ page }) => {
     .getByRole('group', { name: '账号对比分页' })
     .getByRole('button', { name: '上一页' })
     .click()
-  await page.locator('.profiles tr .cells button').nth(23).click()
+  await page.locator('.profiles tr .cells button').nth(4).click()
   await expect(page.getByRole('dialog')).toContainText('4 次')
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '排序与图表' }).click()
@@ -976,7 +1001,7 @@ test('连续两次查询同一旧快照，刷新只读不催第三次，新快�
   await page.getByRole('button', { name: /查询额度/ }).click()
   await page.getByText(/无新观测 1/).click()
   await expect(page.getByRole('dialog')).toContainText('快照时间没有前进')
-  await expect(page.getByRole('dialog')).toContainText('上次剩余 6%')
+  await expect(page.getByRole('dialog')).toContainText('旧 6%')
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await page.getByRole('button', { name: '更新与更多' }).click()
@@ -1036,7 +1061,7 @@ test('未见新请求的老快照在总览、详情与账号表格可见，无�
   await expect(page.getByRole('dialog')).toContainText('上次实测剩余 6%')
   await page.keyboard.press('Escape')
   await page.getByRole('radio', { name: '账号', exact: true }).click()
-  await expect(page.locator('.profiles')).toContainText('约 6%')
+  await expect(page.locator('.profiles')).toContainText('≈6%')
   await expect(page.locator('.profiles b[title=闲置推算]')).toBeVisible()
 })
 
@@ -1082,19 +1107,21 @@ test('CPR 弹窗打开时暂停定时读取，关闭后恢复', async ({ page })
 test('点击列头排序，窄屏保留指标，键盘逐小时查看', async ({ page }) => {
   await mount(page, 10, false, true)
   await page.getByRole('radio', { name: '账号', exact: true }).click()
-  const limit = page.locator('.profiles th').filter({ hasText: '窗口余量' })
+  const limit = page.locator('.profiles th').filter({ hasText: '窗口' })
   await limit.getByRole('button').click()
   await expect(limit).toHaveAttribute('aria-sort', 'ascending')
 
   await expect(page.locator('.account-name').first()).toContainText('workspace-10')
   await page.setViewportSize({ width: 320, height: 860 })
-  await expect(page.locator('.mobile-usage').first()).toContainText('周剩余 47%')
+  await expect(
+    page.locator('.mobile-usage .window-balance[data-period=week]').first(),
+  ).toContainText('47%')
   const cells = page.locator('.cells').first().getByRole('button')
   await cells.first().focus()
   await page.keyboard.press('ArrowRight')
   await expect(cells.nth(1)).toBeFocused()
   await page.keyboard.press('End')
-  await expect(cells.nth(23)).toBeFocused()
+  await expect(cells.nth(4)).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(page.getByRole('dialog')).toContainText('workspace-10')
 })
@@ -1119,7 +1146,7 @@ test('窄屏不用横向滚动就能查看排期、缓存、低命中请求和�
   await choose(page, '分析内容', '低命中请求')
   await check('sample-model-0')
   await page.getByRole('radio', { name: '趋势', exact: true }).click()
-  await choose(page, '分析内容', '已结束窗口')
+  await page.getByText(/已结束窗口 · 近 7 天/).click()
   await page.getByRole('button', { name: '查看周期' }).click()
   await check('未用 ≤')
 })
@@ -1128,7 +1155,7 @@ test('同一账号不同结束周期各自保留读数', async ({ page }) => {
   await mount(page, 1, true)
   await page.getByRole('radio', { name: '分析', exact: true }).click()
   await page.getByRole('radio', { name: '趋势', exact: true }).click()
-  await choose(page, '分析内容', '已结束窗口')
+  await page.getByText(/已结束窗口 · 近 7 天/).click()
   await page.getByRole('button', { name: '查看周期' }).click()
   const rows = page.locator('.cycle tbody tr')
   await expect(rows).toHaveCount(2)
@@ -1171,8 +1198,8 @@ test('周窗余 3% 时满 5H 仅可用 9 美元，账面值和有效份数分开
   await page.getByRole('radio', { name: '账号', exact: true }).click()
   const row = page.locator('.profiles tbody tr').filter({ hasText: 'workspace-03' })
   await expect(row.locator('.limit-amount')).toHaveCount(0)
-  await expect(row.locator('[data-period=week] .window-money')).toContainText('$291/≈$300')
-  await expect(row.locator('[data-period=short] .window-money')).toContainText('$0/≈$50')
+  await expect(row.locator('.window-money[data-period=week]')).toContainText('$291/≈$300')
+  await expect(row.locator('.window-money[data-period=short]')).toContainText('$0/≈$50')
   await expect(row.locator('.restricted')).toHaveCount(1)
   await expect(row.locator('.usable')).toContainText('可用 $9')
   await expect(page.getByRole('button', { name: '窗口金额' })).toHaveCount(0)
@@ -1197,8 +1224,8 @@ test('周窗余 3% 时满 5H 仅可用 9 美元，账面值和有效份数分开
   await page.reload()
   await page.getByRole('radio', { name: '账号', exact: true }).click()
   await expect(row.locator('.limit-amount')).toHaveCount(0)
-  await expect(row.locator('[data-period=week] .window-money')).toContainText('$291/≈$300')
-  await expect(row.locator('[data-period=short] .window-money')).toContainText('$0/≈$50')
+  await expect(row.locator('.window-money[data-period=week]')).toContainText('$291/≈$300')
+  await expect(row.locator('.window-money[data-period=short]')).toContainText('$0/≈$50')
   await page.screenshot({ path: '../.runtime/dark24.png', fullPage: true })
 })
 
@@ -1518,9 +1545,9 @@ test('账号直接进入列表，状态、搜索、重置排期与就地筛选�
   await expect(rows.nth(2).locator('.identity-info .usable')).toContainText('可用 $41')
   await expect(rows.nth(2).locator('.quota-lines')).not.toContainText('$41.00')
   await expect(rows.first().locator('.quota-lines .limit-bar')).toHaveCount(2)
-  await expect(rows.first().locator('.quality')).toContainText('成功')
-  await expect(rows.first().locator('.quality')).toContainText('缓存')
-  await expect(rows.first().locator('.activity')).toContainText('12.9%')
+  await expect(rows.first().locator('.quality [aria-label^="成功率"]')).toBeVisible()
+  await expect(rows.first().locator('.quality [aria-label^="缓存命中率"]')).toBeVisible()
+  await expect(rows.first().locator('.activity')).toContainText('10.3%')
   await expect(rows.first()).toContainText('¥2.00')
   await expect(page.getByRole('combobox', { name: '账号范围' })).toHaveCount(0)
   await expect(page.getByRole('combobox', { name: '排序依据' })).toHaveCount(0)
@@ -1529,7 +1556,28 @@ test('账号直接进入列表，状态、搜索、重置排期与就地筛选�
 
   const quick = page.getByRole('group', { name: '快速查看' })
   await expect(quick.getByRole('button', { name: /受限/ })).toContainText('2')
-  await page.screenshot({ path: '../.runtime/accounts29.png', animations: 'disabled' })
+  await expect(rows.first().locator('.cells button')).toHaveCount(5)
+  await expect(rows.first().locator('.cycle-meter')).toContainText('+2 天')
+  await expect(rows.nth(2).locator('.stacked-metric').filter({ hasText: '/日' })).toContainText(
+    '¥0',
+  )
+  expect(
+    await page
+      .locator('.profiles .window-balance b, .profiles .window-money')
+      .evaluateAll((els) => els.every((el) => el.clientWidth + 1 >= el.scrollWidth)),
+  ).toBe(true)
+  await page.screenshot({ path: '../.runtime/accounts38.png', animations: 'disabled' })
+  await rows.nth(2).locator('.account-link').click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.getByRole('radio', { name: '采购与交付' })).toBeVisible()
+  expect(await page.locator('.account-detail').evaluate((el) => el.clientHeight)).toBeLessThan(490)
+  await page.screenshot({ path: '../.runtime/detail38.png', animations: 'disabled' })
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: '排序与图表' }).click()
+  await page.getByRole('radio', { name: '近 24 小时', exact: true }).click()
+  await expect(rows.first().locator('.cells button')).toHaveCount(24)
+  await page.getByRole('radio', { name: '近 5 小时', exact: true }).click()
+  await page.getByRole('button', { name: '排序与图表' }).click()
   await quick.getByRole('button', { name: /受限/ }).click()
   await expect(rows).toHaveCount(2)
   await rows.first().getByRole('checkbox').press('Space')
