@@ -64,6 +64,8 @@ struct Request {
     id: String,
     #[serde(default)]
     archived: bool,
+    #[serde(default)]
+    summary: bool,
     offset: i64,
     version: Option<u64>,
     purchase: Option<Purchase>,
@@ -124,8 +126,9 @@ impl Purchase {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize, Clone)]
 struct Service {
+    first_record: Option<i64>,
     first: Option<i64>,
     last: Option<i64>,
     active: BTreeSet<i64>,
@@ -149,6 +152,12 @@ impl Service {
         offset: i64,
         ledger: &pricing::Ledger,
     ) {
+        if request || usage {
+            self.first_record = Some(
+                self.first_record
+                    .map_or(d.started_at_ms, |t| t.min(d.started_at_ms)),
+            );
+        }
         if request {
             self.requests += 1;
             if d.outcome == UsageOutcome::Succeeded {
@@ -188,6 +197,8 @@ impl Service {
 #[serde(deny_unknown_fields)]
 struct Batch {
     ids: Vec<String>,
+    #[serde(default)]
+    summary: bool,
     offset: i64,
 }
 struct Period {
@@ -196,7 +207,9 @@ struct Period {
     offset: i64,
     start: i64,
     end: i64,
-    service: Service,
+    days: BTreeMap<i64, Service>,
+    resume: i64,
+    cache_version: Option<u64>,
 }
 pub(super) async fn registration(
     host: &HostClient,
@@ -312,45 +325,199 @@ async fn period(host: &HostClient, id: &str, offset: i64, now: i64) -> Result<Pe
         offset,
         start,
         end,
-        service: Service::default(),
+        days: BTreeMap::new(),
+        resume: start,
+        cache_version: None,
     })
 }
-async fn read(host: &HostClient, ids: Vec<String>, offset: i64) -> Result<Vec<Value>, PluginFault> {
+// Cache per local day, not per request. Re-read today and yesterday so late
+// completions replace a bucket instead of being counted twice.
+#[derive(Serialize, Deserialize)]
+struct Daily {
+    offset: i64,
+    start: i64,
+    end: i64,
+    pricing: Option<u64>,
+    days: BTreeMap<i64, Service>,
+}
+impl Service {
+    fn combine(days: &BTreeMap<i64, Service>) -> Self {
+        let mut sum = Service::default();
+        for d in days.values() {
+            sum.first_record = sum.first_record.or(d.first_record);
+            sum.first = sum.first.or(d.first);
+            sum.last = d.last.or(sum.last);
+            sum.active.extend(&d.active);
+            sum.success += d.success;
+            sum.requests += d.requests;
+            sum.input += d.input;
+            sum.output += d.output;
+            sum.tokens += d.tokens;
+            sum.usd += d.usd;
+            sum.known += d.known;
+            sum.usage += d.usage;
+            sum.priced += d.priced;
+            sum.reference += d.reference;
+        }
+        sum
+    }
+}
+impl Period {
+    fn resume_from(&mut self, old: Daily, pricing: Option<u64>, now: i64) {
+        if old.offset != self.offset || old.end > now {
+            return;
+        }
+        if self.purchase.is_none() && old.start < self.start {
+            self.start = old
+                .start
+                .max(midnight(day(now, self.offset) - 365, self.offset));
+        }
+        self.resume = self.start;
+        if old.pricing != pricing || old.start > self.start || old.end <= self.start {
+            return;
+        }
+        let complete =
+            old.end >= self.end && self.end <= midnight(day(now, self.offset) - 1, self.offset);
+        if complete {
+            self.resume = self.end;
+        } else {
+            self.resume = midnight(day(old.end, self.offset) - 1, self.offset)
+                .max(self.start)
+                .min(self.end);
+        }
+        self.days = old
+            .days
+            .into_iter()
+            .filter(|(d, _)| {
+                let t = midnight(*d, self.offset);
+                t >= self.start && t < self.resume
+            })
+            .collect();
+    }
+    async fn restore(
+        &mut self,
+        host: &HostClient,
+        id: &str,
+        price: Option<u64>,
+        now: i64,
+    ) -> Result<(), PluginFault> {
+        let reply = host
+            .call(
+                host::STATE_GET,
+                json!(StateGetRequest {
+                    namespace: "delivery".into(),
+                    key: id.into()
+                }),
+                vec![],
+            )
+            .await
+            .map_err(SessionError::into_plugin_fault)?;
+        let result: StateGetResult = serde_json::from_value(reply.result).map_err(|_| invalid())?;
+        if let Some(r) = result.record {
+            self.cache_version = Some(r.version);
+            if let Ok(old) = serde_json::from_value(r.value) {
+                self.resume_from(old, price, now);
+            }
+        }
+        Ok(())
+    }
+    async fn store(
+        &self,
+        host: &HostClient,
+        id: &str,
+        price: Option<u64>,
+    ) -> Result<(), PluginFault> {
+        if self.resume >= self.end {
+            return Ok(());
+        }
+        let value = json!({"start":self.start,"end":self.end,"offset":self.offset,"pricing":price,"days":self.days});
+        host.call(
+            host::STATE_PUT,
+            json!(StatePutRequest {
+                namespace: "delivery".into(),
+                key: id.into(),
+                expected_version: self.cache_version,
+                value
+            }),
+            vec![],
+        )
+        .await
+        .map_err(SessionError::into_plugin_fault)?;
+        Ok(())
+    }
+}
+async fn read(
+    host: &HostClient,
+    ids: Vec<String>,
+    offset: i64,
+    summary: bool,
+) -> Result<Vec<Value>, PluginFault> {
     let now = accounts::now_ms();
+    let (price_version, mut ledger) = pricing::read(host).await?;
     let mut periods = BTreeMap::new();
-    for id in ids {
-        let p = period(host, &id, offset, now).await?;
-        periods.insert(id, p);
+    let mut cache_errors = BTreeSet::new();
+    for chunk in ids.chunks(8) {
+        let mut jobs = tokio::task::JoinSet::new();
+        for id in chunk {
+            let host = host.clone();
+            let id = id.clone();
+            jobs.spawn(async move {
+                let mut p = period(&host, &id, offset, now).await?;
+                let failed = p.restore(&host, &id, price_version, now).await.is_err();
+                Ok::<_, PluginFault>((id, p, failed))
+            });
+        }
+        while let Some(result) = jobs.join_next().await {
+            let (id, p, failed) = result.map_err(|_| invalid())??;
+            if failed {
+                cache_errors.insert(id.clone());
+            }
+            periods.insert(id, p);
+        }
     }
     let start = periods
         .values()
         .map(|p| p.start)
         .min()
         .ok_or_else(invalid)?;
-    let end = periods.values().map(|p| p.end).max().ok_or_else(invalid)?;
-    let (version, mut ledger) = pricing::read(host).await?;
-    if version.is_some() {
+    if price_version.is_some() {
         ledger.current_preview(start)?;
     } else {
         ledger.preview(host).await;
     }
-    // A single-account read keeps the host filter. Batched reads share the scan,
-    // but each account retains its own purchase dates, offset and quota history.
-    let filter = if periods.len() == 1 {
-        periods.keys().next().cloned()
-    } else {
-        None
-    };
-    let partial = trends::scan(host, start, end, None, filter, |r| {
-        let d = &r.data;
-        if let Some(p) = d.account_ref.as_ref().and_then(|id| periods.get_mut(id))
-            && (p.start..p.end).contains(&d.started_at_ms)
-        {
-            p.service
-                .add(d, r.request_counted, r.usage_counted, p.offset, &ledger);
+    let active: Vec<_> = periods
+        .iter()
+        .filter(|(_, p)| p.resume < p.end)
+        .map(|(id, p)| (id.clone(), p.resume, p.end))
+        .collect();
+    let mut partial = false;
+    // Separate cold accounts from warm ones. Never scan a year for the entire
+    // pool just because one newly registered account needs a longer backfill.
+    for cold in [true, false] {
+        let subset: Vec<_> = active
+            .iter()
+            .filter(|(_, from, _)| (now - *from > 3 * DAY) == cold)
+            .collect();
+        if subset.is_empty() {
+            continue;
         }
-    })
-    .await?;
+        let from = subset.iter().map(|(_, t, _)| *t).min().unwrap();
+        let end = subset.iter().map(|(_, _, t)| *t).max().unwrap();
+        let filter = (subset.len() == 1).then(|| subset[0].0.clone());
+        partial |= trends::scan(host, from, end, None, filter, |r| {
+            let d = &r.data;
+            if let Some(p) = d.account_ref.as_ref().and_then(|id| periods.get_mut(id))
+                && (now - p.resume > 3 * DAY) == cold
+                && (p.resume..p.end).contains(&d.started_at_ms)
+            {
+                p.days
+                    .entry(day(d.started_at_ms, p.offset))
+                    .or_default()
+                    .add(d, r.request_counted, r.usage_counted, p.offset, &ledger);
+            }
+        })
+        .await?;
+    }
     if partial && periods.len() > 1 {
         return Err(invalid());
     }
@@ -363,8 +530,13 @@ async fn read(host: &HostClient, ids: Vec<String>, offset: i64) -> Result<Vec<Va
         {
             let host = host.clone();
             tasks.spawn(async move {
-                let h = history::range(&host, &id, history::WEEK, p.start, p.end, true).await;
-                (id, p, h)
+                let failed = !partial && p.store(&host, &id, price_version).await.is_err();
+                let h = if summary {
+                    history::History::default()
+                } else {
+                    history::range(&host, &id, history::WEEK, p.start, p.end, true).await
+                };
+                (id, p, h, failed)
             });
         }
         let Some(result) = tasks.join_next().await else {
@@ -378,10 +550,14 @@ async fn read(host: &HostClient, ids: Vec<String>, offset: i64) -> Result<Vec<Va
                 offset,
                 start,
                 end,
-                service,
+                days,
+                resume,
+                ..
             },
             h,
+            failed,
         ) = result.map_err(|_| invalid())?;
+        let service = Service::combine(&days);
         let today = day(now, offset);
         let last = purchase.as_ref().and_then(|p| p.last).unwrap_or(today);
         let first = purchase.as_ref().map_or(today - 44, |p| p.start);
@@ -400,9 +576,15 @@ async fn read(host: &HostClient, ids: Vec<String>, offset: i64) -> Result<Vec<Va
         "success":service.success,"input":service.input,"output":service.output,"tokens":service.tokens,
         "priced":service.priced,"reference":service.reference,"usd":service.usd,"known":service.known,"usage":service.usage,"cycles":cycles,"finished":h.finished,
         "gaps":h.gaps,"early":h.early,"rollbacks":h.rollbacks,"resets":h.resets.iter().rev().take(64).collect::<Vec<_>>()});
-        if purchase.is_some()
-            && !partial
-            && !h.read_incomplete
+        row["firstRecord"] = json!(service.first_record);
+        row["quotaDeferred"] = json!(summary);
+        row["scanStart"] = json!(resume);
+        row["cacheError"] = json!(failed || cache_errors.contains(&id));
+        if let Some(p) = &purchase {
+            crate::archive::costs(&mut row, p, now)?;
+        }
+        if !partial
+            && (purchase.is_some() || service.first.is_some())
             && last - first < 366
             && crate::archive::snapshot(host, &id, &row).await.is_err()
         {
@@ -424,7 +606,7 @@ pub async fn handle(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFa
         if profiles.len() != batch.ids.len() || !profiles.values().all(pricing::paid) {
             return Err(invalid());
         }
-        return Ok(json!({"rows":read(host, batch.ids, batch.offset).await?}));
+        return Ok(json!({"rows":read(host, batch.ids, batch.offset,batch.summary).await?}));
     }
     let req: Request = serde_json::from_slice(payload).map_err(|_| invalid())?;
     let id = req.id;
@@ -471,7 +653,7 @@ pub async fn handle(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFa
     if req.archived {
         return crate::archive::entry(host, &id, req.offset, accounts::now_ms()).await;
     }
-    read(host, vec![id], req.offset)
+    read(host, vec![id], req.offset, req.summary)
         .await?
         .pop()
         .ok_or_else(invalid)
@@ -479,6 +661,77 @@ pub async fn handle(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFa
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn daily_cache_replaces_recent_days_and_does_not_replay_closed_periods() {
+        let mk = |end| Period {
+            start: DAY,
+            end,
+            offset: 0,
+            purchase: None,
+            version: None,
+            days: BTreeMap::new(),
+            resume: DAY,
+            cache_version: None,
+        };
+        let history = || Daily {
+            offset: 0,
+            start: DAY,
+            end: 10 * DAY + 1,
+            pricing: Some(4),
+            days: (1..=10)
+                .map(|d| {
+                    (
+                        d,
+                        Service {
+                            input: 10,
+                            usage: 1,
+                            success: 1,
+                            first: Some(d * DAY),
+                            last: Some(d * DAY),
+                            active: BTreeSet::from([d]),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect(),
+        };
+        let mut active = mk(10 * DAY + 100);
+        active.resume_from(history(), Some(4), 10 * DAY + 100);
+        assert_eq!(active.resume, 9 * DAY);
+        assert_eq!(Service::combine(&active.days).input, 80);
+        let mut closed = mk(6 * DAY);
+        closed.resume_from(history(), Some(4), 10 * DAY + 100);
+        assert_eq!(closed.resume, closed.end);
+        let sum = Service::combine(&closed.days);
+        assert_eq!(
+            (sum.active.len(), sum.first, sum.last),
+            (5, Some(DAY), Some(5 * DAY))
+        );
+        let mut changed = mk(11 * DAY);
+        changed.resume_from(history(), Some(5), 11 * DAY);
+        assert!(changed.days.is_empty());
+        assert_eq!(changed.resume, DAY);
+    }
+    #[test]
+    fn cache_serialization_keeps_day_keys_and_token_totals() {
+        let d = Daily {
+            offset: 480,
+            start: DAY,
+            end: 3 * DAY,
+            pricing: None,
+            days: BTreeMap::from([(
+                2,
+                Service {
+                    input: 9_000_000_000,
+                    output: 100,
+                    usage: 5,
+                    ..Default::default()
+                },
+            )]),
+        };
+        let restored: Daily = serde_json::from_value(json!(d)).unwrap();
+        assert_eq!(restored.days[&2].input, 9_000_000_000);
+    }
     #[test]
     fn local_dates_and_early_closure() {
         let now = 100 * DAY + 18 * 3_600_000;

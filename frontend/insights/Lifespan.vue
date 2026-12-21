@@ -28,6 +28,7 @@ const emit = defineEmits<{ updated: [value: LifeReport]; busy: [value: boolean] 
 const report = ref(props.initial)
 const stats = computed(() => lifeStats(report.value))
 const draft = ref<Purchase>()
+const linking = ref(false)
 const priceDays = ref(0)
 const from = ref(''),
   to = ref<string | null>(null),
@@ -68,6 +69,7 @@ async function reload() {
       id,
       offset,
       archived: report.value.archived,
+      summary: report.value.quotaDeferred,
     })
     if (value.id !== id || !Array.isArray(value.cycles)) throw Error()
     if (props.initial.id !== id) return
@@ -84,6 +86,7 @@ async function reload() {
 }
 function edit() {
   const r = report.value
+  linking.value = !!r.purchase?.replaces
   expected.value = r.version
   draft.value = newPurchase(r)
   from.value = dateText(draft.value.start)
@@ -102,6 +105,17 @@ function append(kind: Charge['kind']) {
     amount: 0,
   })
 }
+function closeAccount(reason: 'expired' | 'banned') {
+  edit()
+  if (!draft.value) return
+  closed.value = true
+  draft.value.reason = reason
+  to.value = dateText(report.value.today)
+}
+function replaceAccount() {
+  edit()
+  linking.value = true
+}
 function toggleEnd(v: boolean) {
   closed.value = v
   to.value = v ? to.value || dateText(report.value.today) : null
@@ -115,6 +129,7 @@ function validMoney(n: number) {
 const problem = computed(() => {
   const p = draft.value
   if (!p) return ''
+  if (linking.value && !p.replaces && !report.value.purchase?.replaces) return '请选择接替的原号。'
   const start = ordinal(from.value)
   const end = closed.value && to.value ? ordinal(to.value) : report.value.today
   if (!Number.isInteger(start) || start < 1 || start > report.value.today)
@@ -153,7 +168,8 @@ function origin(id: string) {
   const p = draft.value
   if (!p) return
   p.replaces = id || undefined
-  if (!report.value.purchase) p.price = id ? 0 : (report.value.defaults?.[0] ?? 0)
+  if (id) p.price = 0
+  else p.price = report.value.purchase?.price ?? report.value.defaults?.[0] ?? 0
 }
 async function save() {
   if (!draft.value || problem.value || saving.value || loading.value || uncertain.value) return
@@ -219,22 +235,24 @@ async function save() {
           {{
             report.purchase
               ? '至 ' + (report.purchase.last != null ? dateText(report.purchase.last) : '今天')
-              : '· 近 45 天内'
+              : '· 按可见成功请求估算'
           }}</small
         >
       </div>
       <div class="controls" v-if="!draft && !error">
-        <ZButton
-          v-if="report.purchase && !report.purchase.last"
-          :disabled="loading"
-          @click="append('renewal')"
+        <template v-if="!report.purchase?.last">
+          <ZButton :disabled="loading" @click="closeAccount('expired')">确认到期</ZButton>
+          <ZButton :disabled="loading" @click="closeAccount('banned')">确认封禁</ZButton>
+        </template>
+        <ZButton v-if="origins?.length" :disabled="loading" @click="replaceAccount"
+          >关联补号</ZButton
+        >
+        <ZButton v-if="!report.purchase?.last" :disabled="loading" @click="append('renewal')"
           >追加续费</ZButton
         >
-        <ZButton v-if="report.purchase" :disabled="loading" @click="append('refund')"
-          >登记退款</ZButton
-        >
+        <ZButton :disabled="loading" @click="append('refund')">登记退款</ZButton>
         <ZButton type="primary" :disabled="loading" @click="edit">{{
-          report.purchase ? '编辑周期' : '登记周期'
+          report.purchase ? '编辑周期' : report.archived ? '补录采购' : '修改价格'
         }}</ZButton>
       </div>
     </div>
@@ -245,7 +263,7 @@ async function save() {
       <ZButton v-if="error || uncertain" :disabled="loading" @click="reload">重新读取</ZButton>
     </div>
     <section v-if="draft" class="purchase stack" :inert="saving || loading">
-      <div v-if="origins && (origins.length || draft.replaces)">
+      <div v-if="origins && linking">
         <small>补号关联 · 选择已结束的原号</small>
         <ZSelect
           aria-label="补号关联"
@@ -428,9 +446,9 @@ async function save() {
               ? report.purchase.last != null
                 ? '结算日均净投入'
                 : '截至今日日均支出'
-              : '观测日均估算'
+              : '预计日均成本'
           }}</small
-          ><strong>{{ cost(stats.calendarCost) }}</strong
+          ><strong>{{ cost(report.purchase ? stats.calendarCost : stats.dailyRate) }}</strong
           ><small>含空闲日</small>
         </div>
       </div>
@@ -450,9 +468,15 @@ async function save() {
           · 补号，原号尾号 {{ report.purchase.replaces.slice(-6) }}</template
         >
       </small>
+      <small v-if="!report.purchase && stats.work !== null"
+        >采用设置中的采购价和
+        {{ report.defaults?.[1] ?? 30 }} 天期限，未写入实付。无变动无需保存。</small
+      >
       <small v-if="stats.agreed !== null">
-        约定至 {{ dateText(stats.agreed) }} · {{ report.purchase?.last ? '确认' : '登记' }}超期
-        {{ Math.max(0, stats.days ?? 0) }} 天
+        预计至 {{ dateText(stats.agreed) }}
+        <template v-if="report.purchase?.last">
+          · 确认超期 {{ Math.max(0, stats.days ?? 0) }} 天</template
+        >
         <template v-if="stats.extraActive">
           · 末次成功在到期后第 {{ stats.extraActive }} 天</template
         >
@@ -491,14 +515,14 @@ async function save() {
         ><b>{{ report.tokens ? num(report.input + report.output) : '—' }}</b>
         <small>完整 {{ report.tokens }} / {{ report.usage }} 条</small>
       </div>
-      <div>
+      <div v-if="!report.quotaDeferred">
         <small>累计周额度</small
         ><b>{{ stats.shares === null ? '—' : num(stats.shares) + ' 份' }}</b>
       </div>
       <div>
         <small>每活跃日</small><b>{{ cost(stats.activeCost) }}</b>
       </div>
-      <div>
+      <div v-if="!report.quotaDeferred">
         <small>每份周额度</small><b>{{ cost(stats.shareCost) }}</b>
       </div>
       <div>
@@ -518,14 +542,20 @@ async function save() {
           {{ report.tokens ? num(report.output) : '—' }} Token · 完整 {{ report.tokens }} /
           {{ report.usage }} 条</small
         >
-        <small
+        <small v-if="report.quotaDeferred">在账号交付页点「读取周额度与重置」查看完整额度。</small>
+        <small v-else
           >提前变更 {{ report.early }} 次 · 读数回退 {{ report.rollbacks }} 次
           <template v-if="stats.utilization !== null">
             · 已结束 {{ report.finished?.length }} 周，利用率至少
             {{ num(stats.utilization) }}%</template
           ></small
         >
-        <Paged :items="[...report.cycles].reverse()" label="周额度明细" v-slot="{ rows }">
+        <Paged
+          v-if="!report.quotaDeferred"
+          :items="[...report.cycles].reverse()"
+          label="周额度明细"
+          v-slot="{ rows }"
+        >
           <div class="line" v-for="c in rows" :key="c.reset + '-' + c.plan">
             <span>{{ stamp(c.reset) }} · {{ planName(c.plan) }}</span
             ><b>{{ num(c.points) }} 个百分点</b>

@@ -45,6 +45,9 @@ export type LifeReport = {
   gaps: number
   archived?: boolean
   archiveError?: boolean
+  estimated?: boolean
+  quotaDeferred?: boolean
+  cacheError?: boolean
   periods?: number[]
   daily?: [number, number][]
   asOf?: number
@@ -70,7 +73,7 @@ export function newPurchase(r: LifeReport): Purchase {
     start: r.first == null ? r.today : localDay(r.first, r.offset),
     offset: r.offset,
     price: r.defaults?.[0] ?? 0,
-    days: 30,
+    days: r.defaults?.[1] || 30,
     last: null,
     grace: 0,
     cards: 0,
@@ -109,24 +112,31 @@ export function lifeStats(r: LifeReport) {
   const elapsed = p ? (p.last ?? r.today) - p.start + 1 : observed
   const work = p
     ? invested(p)
-    : r.defaults &&
-        r.defaults[0] > 0 &&
-        elapsed &&
-        r.defaults[1] &&
-        elapsed <= r.defaults[1] &&
-        !r.partial
+    : r.defaults && r.defaults[0] > 0 && elapsed && r.defaults[1] && !r.truncated && !r.partial
       ? r.defaults[0]
       : null
-  const agreed = p ? termEnd(p) : null
-  const days = p && agreed !== null ? (p.last ?? r.today) - agreed : null
-  const deadline = p && agreed !== null ? agreed + p.grace : null
+  const agreed = p
+    ? termEnd(p)
+    : work !== null && start !== null
+      ? start + (r.defaults?.[1] || 30) - 1
+      : null
+  const days = agreed !== null ? (p?.last ?? r.today) - agreed : null
+  const deadline = agreed !== null ? agreed + (p?.grace || 0) : null
   const extraActive =
     agreed !== null && r.last != null ? Math.max(0, localDay(r.last, r.offset) - agreed) : null
   const plans = new Set(r.cycles.map((c) => c.plan))
   const same = plans.size === 1 && !plans.has('') && !plans.has('unknown')
   const shares = same ? r.cycles.reduce((s, c) => s + c.points, 0) / 100 : null
   const reliable = !r.partial && !r.truncated
+  const budgetDays = p?.days ?? (p ? 30 : r.defaults?.[1] || 30)
+  const estimatedDays =
+    p?.last != null
+      ? elapsed
+      : p
+        ? Math.max(elapsed ?? 0, termEnd(p) - p.start + 1)
+        : Math.max(observed ?? 0, budgetDays)
   return {
+    dailyRate: work !== null && estimatedDays ? work / estimatedDays : null,
     start,
     observed,
     utilization:

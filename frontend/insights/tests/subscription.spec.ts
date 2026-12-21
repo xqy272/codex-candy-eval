@@ -176,6 +176,8 @@ async function mount(page: Page, fixture = report) {
                 })
               }
               return respond({ version, versions, catalog: book, books: [book] })
+            case 'api/purchases':
+              return respond({ rows: [] })
             case 'api/lifespan': {
               if (body.purchase) {
                 period = body.purchase
@@ -326,7 +328,7 @@ test('按账号、Key 与模型切换，改时段后只展示最新核算', asyn
   await expect(page.locator('table')).toContainText('¥11.20')
   await page.getByRole('radio', { name: '模型', exact: true }).click()
   await expect(page.locator('table')).toContainText('astra')
-  await page.getByRole('button', { name: '额度效率' }).click()
+  await page.getByRole('radio', { name: '额度效率' }).click()
   await expect(page.locator('table')).toContainText('混合模型')
   await expect(page.locator('table')).toContainText('-20%')
   await expect(page.locator('.eff-day')).toHaveCount(7)
@@ -407,7 +409,7 @@ test('订阅三个视图明暗窄屏不溢出', async ({ page }) => {
     ['设置', '保存并冻结价格'],
   ]) {
     if (name === '额度效率') {
-      await page.getByRole('button', { name: '额度效率', exact: true }).click()
+      await page.getByRole('radio', { name: '额度效率', exact: true }).click()
     } else {
       await page.getByRole('radio', { name, exact: true }).click()
     }
@@ -490,7 +492,7 @@ test('账号周期编辑、实际消耗和窄屏', async ({ page }) => {
   ).toBe(1)
   await page.getByRole('button', { name: 'West', exact: true }).click()
   await expect(page.getByRole('dialog')).toContainText('1.25 份')
-  await page.getByText('登记周期', { exact: true }).click()
+  await page.getByText('修改价格', { exact: true }).click()
   await expect(page.getByRole('textbox', { name: '开始使用日', exact: true })).not.toHaveValue('')
   await page.getByRole('textbox', { name: '开始使用日', exact: true }).click()
   await page
@@ -589,8 +591,12 @@ test('自动观测按本地日期计跨度，跨约定周期不推断续费', ()
     active: 2,
     defaults: [60, 30],
   } as unknown as LifeReport
-  expect(lifeStats(r)).toMatchObject({ elapsed: 2, work: 60, calendarCost: 30 })
-  expect(lifeStats({ ...r, last: 31 * 86400000 })).toMatchObject({ elapsed: 32, work: null })
+  expect(lifeStats(r)).toMatchObject({ elapsed: 2, work: 60, calendarCost: 30, dailyRate: 2 })
+  expect(lifeStats({ ...r, last: 31 * 86400000 })).toMatchObject({
+    elapsed: 32,
+    work: 60,
+    dailyRate: 60 / 32,
+  })
   expect(lifeStats({ ...r, first: null, last: null })).toMatchObject({ elapsed: null, work: null })
 })
 
@@ -778,7 +784,7 @@ test('混合区间组成与已计价金额对齐，未匹配记录仅计入全�
   r.participation = { a: [2, 86400000], b: [1, 86400000] }
   r.samples[3].stats.cost = 0.42
   await mount(page, r)
-  await page.getByRole('button', { name: '额度效率' }).click()
+  await page.getByRole('radio', { name: '额度效率' }).click()
   await page.getByRole('button', { name: '混合模型' }).click()
   const details = page.locator('.distribution').first()
   await expect(details).toContainText('10 条 · 66.7%')
@@ -790,7 +796,7 @@ test('混合区间组成与已计价金额对齐，未匹配记录仅计入全�
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.reload()
   await page.getByRole('radio', { name: '订阅', exact: true }).click()
-  await page.getByRole('button', { name: '额度效率' }).click()
+  await page.getByRole('radio', { name: '额度效率' }).click()
   await page.getByRole('button', { name: '混合模型' }).click()
   await expect(details).toContainText('$8.00')
   await page.screenshot({ path: '../.runtime/mobile25.png', fullPage: true })

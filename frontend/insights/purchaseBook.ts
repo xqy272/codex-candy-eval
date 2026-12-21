@@ -1,4 +1,4 @@
-import { gross, refunds, lifeStats, type LifeReport } from './lifespan'
+import { dayMs, newPurchase, gross, refunds, lifeStats, type LifeReport } from './lifespan'
 import { byGroup } from './economics'
 
 export function purchaseGroups(rows: LifeReport[]) {
@@ -166,4 +166,26 @@ export function dailyCosts(rows: LifeReport[]) {
     }
     return { end, base, adjustment, covered, total: base + adjustment }
   })
+}
+
+// This projection never enters the write API. A later explicit receipt replaces it.
+export function projectedPurchase(r: LifeReport, asOf: number): LifeReport {
+  if (r.purchase || lifeStats(r).work === null || r.first == null) return r
+  const purchase = newPurchase(r)
+  const start = purchase.start * dayMs - r.offset * 60000
+  const days = purchase.days || 30
+  const stop = start + days * dayMs
+  const amount = (a: number, b: number) =>
+    (Math.max(0, Math.min(stop, b) - Math.max(start, a)) * purchase.price) / (days * dayMs)
+  return {
+    ...r,
+    estimated: true,
+    purchase,
+    asOf,
+    periods: [1, 7, 30].map((n) => amount(asOf - n * dayMs, asOf)),
+    daily: Array.from({ length: 30 }, (_, i) => [
+      amount(asOf - (30 - i) * dayMs, asOf - (29 - i) * dayMs),
+      0,
+    ]),
+  }
 }

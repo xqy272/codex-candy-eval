@@ -1,6 +1,13 @@
 import { test, expect, type Page } from '@playwright/test'
 import { dayMs, lifeStats, newPurchase, invested, type LifeReport } from '../lifespan'
-import { purchaseGroups, purchaseTotals, resetGroups, survival, dailyCosts } from '../purchaseBook'
+import {
+  projectedPurchase,
+  purchaseGroups,
+  purchaseTotals,
+  resetGroups,
+  survival,
+  dailyCosts,
+} from '../purchaseBook'
 const base: LifeReport = {
   id: 'sample',
   today: 100,
@@ -118,6 +125,8 @@ async function openDelivery(page: Page, batch = false) {
               return send({ items: [], version: null })
             case 'api/journal':
               return send({ data: { days: {}, enabled: false } })
+            case 'api/purchases':
+              return send({ rows: [] })
             case 'api/lifespan': {
               if (batch) {
                 const item = (id: string) => ({
@@ -212,7 +221,7 @@ test('停用账号只填价格即可保存，追加两笔费用后读回，冲�
   await openDelivery(page)
   await page.getByRole('button', { name: 'Example', exact: true }).click()
   const dialog = page.getByRole('dialog')
-  await dialog.getByText('登记周期', { exact: true }).click()
+  await dialog.getByText('修改价格', { exact: true }).click()
   await dialog.getByLabel('实付采购价', { exact: true }).fill('70')
   await dialog.getByText('保存账号周期').click()
   await expect(dialog).toContainText('持续统计中')
@@ -246,7 +255,7 @@ test('窄屏账号侧栏可直接登记，切换技术信息再返回保留输�
   await expect(dialog).toContainText('Example')
   await expect(dialog).not.toContainText('账号 ID')
   await dialog.getByRole('radio', { name: '采购与交付' }).click()
-  await dialog.getByText('登记周期', { exact: true }).click()
+  await dialog.getByText('修改价格', { exact: true }).click()
   await dialog.getByLabel('实付采购价', { exact: true }).fill('88')
   await dialog.getByRole('radio', { name: '技术信息' }).click()
   await expect(dialog).toContainText('账号 ID')
@@ -350,7 +359,9 @@ test('采购账本在窄屏展示历史登记、逐日摊销、退款和补录�
         : request(arg)
   }, base)
   await page.setViewportSize({ width: 320, height: 800 })
-  await page.getByRole('radio', { name: '采购账本' }).click()
+  await page.getByRole('radio', { name: '成本与额度' }).click()
+  await page.getByRole('button', { name: '重新计算', exact: true }).click()
+  await page.getByRole('radio', { name: '账号交付' }).click()
   const book = page.locator('.book')
   await expect(book).toContainText('实付 ¥60.00 · 退款 ¥10.00')
   await expect(book).toContainText('交付 180 Token')
@@ -359,7 +370,7 @@ test('采购账本在窄屏展示历史登记、逐日摊销、退款和补录�
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await book.getByText('补录已移除账号').click()
   const dialog = page.getByRole('dialog')
-  await dialog.getByText('登记周期', { exact: true }).click()
+  await dialog.getByText('补录采购', { exact: true }).click()
   await dialog.getByText('登记退款').click()
   await dialog.getByLabel('追加金额 1', { exact: true }).fill('10')
   await dialog.getByLabel('追加金额 1', { exact: true }).blur()
@@ -368,6 +379,8 @@ test('采购账本在窄屏展示历史登记、逐日摊销、退款和补录�
   await dialog.getByLabel('实付采购价', { exact: true }).blur()
   await expect(dialog).toContainText('累计投入 ¥50.00')
   await dialog.getByLabel('移除费用 1').click()
+  await dialog.getByText('取消', { exact: true }).click()
+  await dialog.getByText('关联补号', { exact: true }).click()
   await dialog.getByRole('combobox', { name: '补号关联' }).click()
   await page.getByRole('option', { name: /历史账号/ }).click()
   await expect(dialog).toContainText('免费补号填 0')
@@ -378,4 +391,73 @@ test('采购账本在窄屏展示历史登记、逐日摊销、退款和补录�
     price: 0,
     days: 30,
   })
+})
+
+test('设置价格和首次成功自动估算，超期保留原价，实付覆盖且不修改原记录', () => {
+  const t = 100 * dayMs
+  const r = { ...base, first: 65 * dayMs, last: 99 * dayMs, defaults: [35, 30] as [number, number] }
+  const est = projectedPurchase(r, t)
+  expect(est.purchase).toMatchObject({ price: 35, start: 65, days: 30 })
+  expect(est.periods?.[0]).toBe(0)
+  expect(est.periods?.[2]).toBeCloseTo((35 * 25) / 30)
+  expect(lifeStats(r).dailyRate).toBe(1)
+  expect(r.purchase).toBeNull()
+  expect(projectedPurchase({ ...r, partial: true }, t).purchase).toBeNull()
+  expect(projectedPurchase({ ...r, defaults: null }, t).purchase).toBeNull()
+  const paid = { ...r, purchase: { ...newPurchase(r), price: 48 } }
+  expect(projectedPurchase(paid, t)).toBe(paid)
+})
+test('14 号批量失败保留重试入口，不自动串行重放；按需模式不预读重报表', async ({ page }) => {
+  await page.clock.install()
+  await page.addInitScript(() => {
+    const w = window as any
+    const t = Date.now()
+    const rows = Array.from({ length: 14 }, (_, i) => ({
+      id: 'test' + i,
+      name: 'test' + i,
+      enabled: true,
+      groups: [],
+      profile: { auth: 'oauth', plan: 'plus', state: 'active' },
+      quota: null,
+    }))
+    w.paths = []
+    w.codexProxyPlugin = {
+      request: async (q: any) => {
+        const b = JSON.parse(new TextDecoder().decode(q.body))
+        w.paths.push(q.path)
+        const send = (data: any, status = 200) => ({
+          status,
+          body: new TextEncoder().encode(JSON.stringify(data)).buffer,
+        })
+        switch (q.path) {
+          case 'api/snapshot':
+            return send({ rows, end: t, instance: 'fixture', next: null, keys: [] })
+          case 'api/history':
+            return send({
+              rows: b.ids.map((id: string) => ({
+                id,
+                week: { increases: [], ends: [] },
+                short: { increases: [], ends: [] },
+              })),
+            })
+          case 'api/views':
+            return send({ items: [], version: null })
+          case 'api/journal':
+            return send({ data: { days: {}, enabled: false } })
+          case 'api/purchases':
+            return send({ rows: [] })
+          default:
+            return send({}, 502)
+        }
+      },
+    }
+  })
+  await page.goto('/')
+  await page.getByRole('radio', { name: '订阅', exact: true }).click()
+  await page.getByRole('radio', { name: '账号交付' }).click()
+  await expect(page.getByText('重试 14 个失败账号')).toBeVisible()
+  await page.clock.fastForward(8000)
+  const paths: string[] = await page.evaluate(() => (window as any).paths)
+  expect(paths.filter((p) => p === 'api/lifespan')).toHaveLength(1)
+  expect(paths.filter((p) => p === 'api/research' || p === 'api/trends')).toHaveLength(0)
 })

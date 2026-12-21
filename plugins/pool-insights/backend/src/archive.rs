@@ -110,7 +110,13 @@ fn valid_links(links: &Links) -> bool {
 }
 pub async fn check_link(host: &HostClient, id: &str, p: &Purchase) -> Result<(), PluginFault> {
     let known = index(host).await?.1;
-    if p.replaces.is_none() && !known.contains(id) {
+    if p.replaces.is_none()
+        && (!known.contains(id)
+            || lifespan::registration(host, id)
+                .await?
+                .1
+                .is_none_or(|old| old.last == p.last && old.replaces.is_none()))
+    {
         return Ok(());
     }
     let mut links = Links::new();
@@ -134,7 +140,42 @@ pub async fn snapshot(host: &HostClient, id: &str, row: &Value) -> Result<(), Pl
     let mut v = row.clone();
     let map = v.as_object_mut().ok_or_else(invalid)?;
     map.remove("purchase");
-    map.remove("defaults");
+    for transient in [
+        "periods",
+        "daily",
+        "loss",
+        "asOf",
+        "scanStart",
+        "cacheError",
+    ] {
+        map.remove(transient);
+    }
+    // A fast usage read must never erase separately measured quota evidence.
+    let same = old["start"] == v["start"] && old["end"].as_i64() <= v["end"].as_i64();
+    if same && (v["quotaDeferred"] == true || v["quotaPartial"] == true) && old["cycles"].is_array()
+    {
+        for k in [
+            "cycles",
+            "finished",
+            "gaps",
+            "early",
+            "rollbacks",
+            "resets",
+            "quotaAsOf",
+        ] {
+            v[k] = old[k].clone();
+        }
+        v["quotaPartial"] = json!(true);
+    } else if v["quotaDeferred"] != true && v["quotaPartial"] != true {
+        v["quotaAsOf"] = v["end"].clone();
+    }
+    if v["quotaDeferred"] == true {
+        v["quotaPartial"] = json!(true);
+        if same && old["end"] == v["end"] && old["quotaPartial"] == false {
+            v["quotaPartial"] = json!(false);
+            v["quotaDeferred"] = json!(false);
+        }
+    }
     if old["start"] == v["start"]
         && old["end"].as_i64() <= v["end"].as_i64()
         && (["success", "usage", "active"]
@@ -162,6 +203,28 @@ fn points(r: &Value) -> f64 {
         .filter_map(|c| c["points"].as_f64())
         .sum()
 }
+pub(super) fn costs(row: &mut Value, p: &Purchase, now: i64) -> Result<(), PluginFault> {
+    let a = p.allocation(now)?;
+    row["loss"] = json!(a.loss);
+    // Rolling 24-hour buckets, with the very same cutoff as the totals.
+    row["daily"] = json!(
+        (1..=30)
+            .rev()
+            .map(|i| {
+                let start = now - i * DAY;
+                let regular = a.amount(start, start + DAY, false);
+                [regular, a.amount(start, start + DAY, true) - regular]
+            })
+            .collect::<Vec<_>>()
+    );
+    row["asOf"] = json!(now);
+    row["periods"] = json!([
+        a.amount(now - DAY, now, true),
+        a.amount(now - 7 * DAY, now, true),
+        a.amount(now - 30 * DAY, now, true)
+    ]);
+    Ok(())
+}
 pub async fn entry(
     host: &HostClient,
     id: &str,
@@ -172,35 +235,23 @@ pub async fn entry(
 
     let offset = p.as_ref().map_or(offset, |p| p.offset);
     let today = lifespan::day(now, offset);
-    let mut row = if p.is_some() {
-        get(host, format!("d-{id}")).await?.1
-    } else {
-        Value::Null
-    };
+    let mut row = get(host, format!("d-{id}")).await?.1;
     if row.is_null() {
         row = json!({"cycles":[],"active":0,"success":0,"first":null,"last":null,"usage":0,"requests":0,"known":0,"tokens":0,"early":0,"rollbacks":0,"partial":true,"quotaPartial":true});
     }
     if let Some(p) = &p {
+        costs(&mut row, p, now)?;
         let a = p.allocation(now)?;
-        row["loss"] = json!(a.loss);
-        // Rolling 24-hour buckets, with the very same cutoff as the totals.
-        row["daily"] = json!(
-            (1..=30)
-                .rev()
-                .map(|i| {
-                    let start = now - i * DAY;
-                    let regular = a.amount(start, start + DAY, false);
-                    [regular, a.amount(start, start + DAY, true) - regular]
-                })
-                .collect::<Vec<_>>()
-        );
-        row["asOf"] = json!(now);
-        row["periods"] = json!([
-            a.amount(now - DAY, now, true),
-            a.amount(now - 7 * DAY, now, true),
-            a.amount(now - 30 * DAY, now, true)
-        ]);
-        if row["start"] != a.start
+        // Narrowing an auto-observed interval to the first successful day
+        // need not discard a snapshot entirely contained in the new period.
+        let aligned = row["start"] == a.start
+            || (row["first"].as_i64().is_some_and(|t| t >= a.start)
+                && row["start"].as_i64().is_some_and(|t| t < a.start)
+                && row["firstRecord"].as_i64().is_some_and(|t| t >= a.start));
+        if row["start"] != a.start {
+            row["quotaPartial"] = json!(true);
+        }
+        if !aligned
             || row["end"]
                 .as_i64()
                 .is_some_and(|end| end > a.end || end < now.min(a.end) - DAY)
@@ -209,11 +260,18 @@ pub async fn entry(
             row["quotaPartial"] = json!(true);
         }
     }
+    if p.is_none()
+        && let Some(saved_offset) = row["offset"].as_i64()
+    {
+        row["today"] = json!(lifespan::day(now, saved_offset));
+    } else {
+        row["offset"] = json!(offset);
+        row["today"] = json!(today);
+    }
     row["id"] = json!(id);
     row["archived"] = json!(true);
     row["version"] = json!(version);
-    row["today"] = json!(today);
-    row["offset"] = json!(offset);
+
     row["purchase"] = json!(p);
     Ok(row)
 }
@@ -221,6 +279,8 @@ pub async fn entry(
 #[serde(deny_unknown_fields)]
 struct Request {
     offset: i64,
+    #[serde(default)]
+    exclude: BTreeSet<String>,
 }
 pub async fn list(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFault> {
     let req: Request = serde_json::from_slice(payload).map_err(|_| invalid())?;
@@ -235,6 +295,22 @@ pub async fn list(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFaul
     for account in accounts::account_facts(host, Some("openai".into())).await? {
         candidates.insert(account.account_id);
     }
+    // Old registrations may predate the first rate book. Only trust live
+    // host profiles for newly indexed IDs, never the request alone.
+    let unseen = candidates
+        .intersection(&req.exclude)
+        .filter(|id| !known.contains(*id))
+        .cloned()
+        .collect::<Vec<_>>();
+    for chunk in unseen.chunks(8) {
+        let profiles = crate::economics::profiles(host, chunk).await?;
+        for (id, profile) in profiles {
+            if pricing::paid(&profile) && lifespan::registration(host, &id).await?.1.is_some() {
+                known.insert(id);
+            }
+        }
+    }
+    candidates.retain(|id| !req.exclude.contains(id));
     let mut rows = Vec::new();
     for chunk in candidates.into_iter().collect::<Vec<_>>().chunks(8) {
         let mut jobs = tokio::task::JoinSet::new();

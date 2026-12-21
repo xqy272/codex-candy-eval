@@ -1,4 +1,4 @@
-"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.31."""
+"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.32."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 import hashlib
@@ -14,7 +14,7 @@ state = json.loads(state_path.read_text())
 plugin = "cloudops.codex-pool-insights"
 prefix = "/api/admin/plugins/"
 target = "x86_64-unknown-linux-gnu"
-old = ROOT / f"dist/{plugin}-1.4.31-{target}.tar.gz"
+old = ROOT / f"dist/{plugin}-1.4.32-{target}.tar.gz"
 version = json.loads((ROOT / "plugins/pool-insights/plugin.json").read_text())["version"]
 archive = ROOT / f"dist/{plugin}-{version}-{target}.tar.gz"
 payload = archive.read_bytes()
@@ -53,7 +53,7 @@ filters = {"items": [{"name": "Fixture", "key": scope["clientKeyId"], "plan": "*
                        "group": snapshot["bindings"][0], "ids": [snapshot["rows"][0]["id"]]}], "version": None}
 code, result = client.route("api/views", filters)
 assert code == 200 and result["items"] == filters["items"]
-# Create the original v1.4.31 price record before the same-instance switch.
+# Create the original v1.4.32 price record before the same-instance switch.
 ids = [r["id"] for r in snapshot["rows"]]
 code, usage = client.route("api/usage", scope)
 assert code == 200
@@ -67,7 +67,7 @@ code, saved = client.route("api/rates", price_request)
 assert code == 200 and saved["version"] and saved["versions"][0]["config"] == config, (code, list(saved))
 assert client.route("api/rates", price_request)[0] == 409
 assert client.route("api/rates", {})[1] == saved
-# Register the real 1.4.31 record on G, then compare the same state after switching.
+# Register the real 1.4.32 record on G, then compare the same state after switching.
 legacy_req = dict(id=state["poolAccounts"]["G"],offset=480)
 code, legacy = client.route("api/lifespan",legacy_req)
 assert code==200
@@ -245,6 +245,16 @@ assert same["priced"] and same["reference"] > 0
 assert client.route("api/lifespan",dict(batch, ids=[account, outside]))[0] == 409
 assert client.route("api/lifespan",dict(batch, purchase=entry))[0] == 409
 print("PASS shared delivery scan, single-account parity and read-only scope")
+code, quick = client.route("api/lifespan",dict(batch,summary=True))
+assert code == 200 and len(quick["rows"])==3
+for fast in quick["rows"]:
+    original_row=next(r for r in rows if r["id"]==fast["id"])
+    assert fast["quotaDeferred"] and not fast["cycles"] and not fast["cacheError"]
+    assert fast["scanStart"]>=fast["end"]-2*86400000
+    for k in ("success","requests","usage","input","output","active","first","last","priced"):
+        assert fast[k]==original_row[k],k
+assert client.route("api/purchases",dict(offset=480,exclude=batch["ids"]))[1]["rows"]==[]
+print("PASS daily cache replayed less than two days, identical usage, deferred quota and filtered archive")
 assert ledger() == (before[0], before[1]+2)
 print('PASS previous version price retained, weighted trends, speed, 35-day service entry, reset fee and conflict')
 

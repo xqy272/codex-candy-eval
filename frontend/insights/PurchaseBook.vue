@@ -1,23 +1,33 @@
 <script setup lang="ts">
-import { computed, ref, watch, onUnmounted } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ZCard, ZButton, ZInput, ZDialog, ZSelect, ZTag } from '@codex-proxy/ui'
 import { trackDialogViewport } from '../src/dialogViewport'
 import { type Account, num, planName } from './metrics'
-import { post } from './data'
-import { readDelivery } from './reports'
+
+import { patchHistory } from './reports'
 import { dateText, lifeStats, localDay, reasons, type LifeReport } from './lifespan'
-import { dailyCosts, purchaseGroups, purchaseTotals, resetGroups, survival } from './purchaseBook'
+import {
+  projectedPurchase,
+  dailyCosts,
+  purchaseGroups,
+  purchaseTotals,
+  resetGroups,
+  survival,
+} from './purchaseBook'
 import { amount } from './economics'
 import Lifespan from './Lifespan.vue'
 import Paged from './Paged.vue'
-const props = defineProps<{ accounts: Account[]; scope: string }>()
+const props = defineProps<{
+  accounts: Account[]
+  current: LifeReport[]
+  history: LifeReport[]
+  pending: boolean
+  end: number
+}>()
+const emit = defineEmits<{ updated: [r: LifeReport]; open: [id: string] }>()
 const offset = -new Date().getTimezoneOffset()
-const saved = ref<LifeReport[]>([])
-const observed = ref<LifeReport[]>([])
-const missed = ref(0)
-const busy = ref(false),
-  failed = ref(false),
-  saving = ref(false),
+const saved = computed(() => [...props.current, ...props.history])
+const saving = ref(false),
   selection = ref<LifeReport>()
 const query = ref(''),
   category = ref('*')
@@ -43,76 +53,12 @@ const stamp = (t: number) =>
     hour: '2-digit',
     minute: '2-digit',
   })
-let revision = 0
-onUnmounted(() => {
-  revision++
-})
-async function load(refresh = false) {
-  const ticket = ++revision
-  busy.value = true
-  failed.value = false
-  try {
-    if (refresh) {
-      const ids = [...live.value.keys()]
-      const updated: LifeReport[] = []
-      let failures = 0
-      for (let i = 0; i < ids.length && ticket === revision; i += 16) {
-        const batch = ids.slice(i, i + 16)
-        try {
-          updated.push(...(await readDelivery(batch, offset)))
-        } catch {
-          for (const id of batch) {
-            if (ticket !== revision) return
-            try {
-              updated.push(...(await readDelivery([id], offset)))
-            } catch {
-              failures++
-            }
-          }
-        }
-      }
-      if (ticket !== revision) return
-      missed.value = failures
-      observed.value = updated
-      missed.value += updated.filter(
-        (r) => r.archiveError || r.partial || r.quotaPartial || r.truncated,
-      ).length
-    }
-    const result = await post<{ rows: LifeReport[] }>('purchases', { offset })
-    if (!Array.isArray(result.rows)) throw Error()
-    if (ticket === revision) {
-      saved.value = result.rows
-      if (!categories.value.includes(category.value)) category.value = '*'
-    }
-  } catch {
-    if (ticket === revision) failed.value = true
-  } finally {
-    if (ticket === revision) busy.value = false
-  }
-}
-watch(
-  () => props.scope,
-  () => {
-    selection.value = undefined
-    saved.value = []
-    observed.value = []
-    void load(true)
-  },
-  { immediate: true },
-)
 watch(
   () => !!selection.value,
   (v, _, cleanup) => {
     if (v) cleanup(trackDialogViewport())
   },
 )
-const entries = computed(() => {
-  const rows = new Map(saved.value.map((r) => [r.id, r]))
-  for (const id of live.value.keys()) {
-    if (!rows.has(id)) rows.set(id, blank(id))
-  }
-  return [...rows.values()]
-})
 function blank(id: string): LifeReport {
   return {
     id,
@@ -150,27 +96,15 @@ function manual() {
   ).join('')
   selection.value = blank('manual-' + id)
 }
-async function open(r: LifeReport) {
-  if (!live.value.has(r.id)) {
-    selection.value = r
-    return
-  }
-  busy.value = true
-  const ticket = ++revision
-  try {
-    const [row] = await readDelivery([r.id], offset)
-    if (ticket === revision) selection.value = row
-  } catch {
-    if (ticket === revision) failed.value = true
-  } finally {
-    if (ticket === revision) busy.value = false
-  }
+function open(r: LifeReport) {
+  if (live.value.has(r.id)) emit('open', r.id)
+  else selection.value = props.history.find((item) => item.id === r.id)
 }
-function updated(row: LifeReport) {
-  selection.value = row
-  if (!row.archived) observed.value = [...observed.value.filter((r) => r.id !== row.id), row]
+function updated(r: LifeReport) {
+  selection.value = r
+  patchHistory(r)
+  emit('updated', r)
   category.value = '*'
-  void load()
 }
 const parents = computed(() => {
   const taken = new Set(
@@ -188,7 +122,9 @@ const parents = computed(() => {
       : [],
   )
 })
-const groups = computed(() => purchaseGroups(saved.value))
+const groups = computed(() =>
+  purchaseGroups(saved.value.map((r) => projectedPurchase(r, props.end))),
+)
 const categories = computed(() => [
   ...new Set(
     groups.value.map((g) =>
@@ -206,7 +142,14 @@ const filtered = computed(() =>
 )
 const registered = computed(() => filtered.value.flatMap((g) => g.items))
 const totals = computed(() => purchaseTotals(registered.value))
-const pending = computed(() => entries.value.filter((r) => !r.purchase))
+const unresolved = computed(() =>
+  props.history.filter((r) => !r.purchase && lifeStats(r).work === null),
+)
+const automatic = computed(() => registered.value.filter((r) => r.estimated))
+const estimated = computed(() => automatic.value.reduce((n, r) => n + (r.purchase?.price ?? 0), 0))
+const exceptions = computed(() =>
+  displayed.value.filter((g) => g.items.length > 1 || g.items.some((r) => r.archived)),
+)
 const search = (r: LifeReport) =>
   [name(r.id), r.purchase?.batch, r.purchase?.source, r.id]
     .join(' ')
@@ -221,7 +164,7 @@ const resets = computed(() =>
   resetGroups([
     ...registered.value,
     ...(category.value === '*'
-      ? observed.value.filter((r) => !r.purchase && !registered.value.some((a) => a.id === r.id))
+      ? props.current.filter((r) => !r.purchase && !registered.value.some((a) => a.id === r.id))
       : []),
   ]),
 )
@@ -231,21 +174,16 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
 </script>
 <template>
   <div class="stack book">
-    <ZCard title="采购账本">
-      <template #actions
-        ><div class="controls">
-          <ZButton :disabled="busy" @click="load(true)">刷新账本</ZButton
-          ><ZButton type="primary" :disabled="busy || failed" @click="manual"
-            >补录已移除账号</ZButton
-          >
-        </div></template
-      >
+    <ZCard title="采购成本 · 含历史账号">
+      <template #actions>
+        <ZButton :disabled="pending" @click="manual">补录已移除账号</ZButton>
+      </template>
       <div class="stack">
-        <p v-if="failed" class="warn">账本读取失败，请刷新后核对。</p>
-        <span v-if="busy">正在读取…</span>
-        <template v-if="!failed && (!busy || saved.length)">
+        <small v-if="pending" class="warn">部分交付尚未读完，仅显示已读小计。</small>
+        <template v-if="saved.length">
           <div class="line">
             <ZSelect
+              v-if="categories.length > 1 || category !== '*'"
               class="filter"
               aria-label="来源与批次"
               v-model="category"
@@ -261,8 +199,11 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
           </div>
           <div v-if="registered.length" class="money-grid finance-grid">
             <div>
-              <span>累计净投入</span><strong>{{ money(totals.net) }}</strong
-              ><small>实付 {{ money(totals.paid) }} · 退款 {{ money(totals.returned) }}</small>
+              <span>采购净投入</span><strong>{{ money(totals.net) }}</strong
+              ><small
+                >实付 {{ money(totals.paid - estimated) }} · 退款 {{ money(totals.returned)
+                }}<template v-if="automatic.length"> · 估算 {{ money(estimated) }}</template></small
+              >
             </div>
             <div>
               <span>近 24 小时</span><strong>{{ money(totals.periods[0]) }}</strong
@@ -271,7 +212,7 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
             <div>
               <span>近 30 天采购成本</span><strong>{{ money(totals.periods[2]) }}</strong
               ><small
-                >30 天日均 {{ money(totals.periods[2] / 30) }} · 有登记
+                >30 天日均 {{ money(totals.periods[2] / 30) }} · 已覆盖
                 {{ daily.filter((d) => d.covered).length }} 天</small
               >
             </div>
@@ -294,27 +235,27 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
             </div>
           </div>
           <small
-            >仅含已登记采购，包含历史账号和免费补号，不含固定开销与共享补贴。未填期限按 30
-            天摊销。日均按整个所选时段计算。输入含缓存，另加输出，已读用量中 Token 完整
-            {{ totals.tokenRecords }} / {{ totals.usage }} 条。交付使用最近保存的快照，用量缺测
-            {{ totals.missingUsage }} 个，周额度缺测
-            {{ totals.missing }} 个。跨套餐不合并周份数。</small
+            >自动估算 {{ automatic.length }} 个 ·
+            {{
+              saved.length - registered.length >= 0 && category === '*'
+                ? '未计价 ' + (saved.length - registered.length) + ' 个 · '
+                : ''
+            }}实付优先，按首次成功日估算一次采购，超期不推断续费。不含固定费用与共享补贴。</small
           >
-          <p v-if="!busy && !registered.length">
-            本范围暂无登记，先在下方「待登记」选择账号，或补录已移除账号。
-          </p>
-          <p v-if="missed" class="warn">{{ missed }} 个在册账号未能刷新交付，暂用已有快照。</p>
+          <small v-if="totals.missingUsage"
+            >用量缺测 {{ totals.missingUsage }} 个，缺失部分不按零计算。</small
+          >
           <details v-if="daily.length">
             <summary>近 30 天逐日花销 · 近 7 天合计 {{ money(totals.periods[1]) }}</summary>
             <small
               >从截止时刻往回每 24
-              小时一行。调整包含卡费、提前结清及退款，只计一次。无在册登记时仅显示已知调整。</small
+              小时一行。调整包含卡费、提前结清及退款，只计一次。没有采购覆盖时仅显示已知调整。</small
             >
             <Paged label="每日成本" :items="daily" :size="10" v-slot="{ rows }">
               <div class="day entry" v-for="d in rows" :key="d.end">
                 <div class="line">
                   <b>{{ stamp(d.end) }} 止 · {{ d.covered }} 个账号</b
-                  ><b>{{ d.covered || d.adjustment ? money(d.total) : '无登记' }}</b>
+                  ><b>{{ d.covered || d.adjustment ? money(d.total) : '无覆盖' }}</b>
                 </div>
                 <div class="meter">
                   <i
@@ -326,7 +267,7 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
               </div>
             </Paged>
           </details>
-          <div class="controls">
+          <div class="controls" v-if="rates.some((r) => r.eligible)">
             <ZTag v-for="r in rates" :key="r.days"
               >第 {{ r.days }} 天存活 {{ r.eligible ? r.reached + ' / ' + r.eligible : '—' }}</ZTag
             ><small>仅计已到观察日且有存活或结束依据的原号</small>
@@ -334,29 +275,30 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
         </template>
       </div>
     </ZCard>
-    <ZCard v-if="!failed" title="采购与补号">
+    <ZCard v-if="props.history.length || totals.replacements" title="历史账号与补号">
       <div class="stack">
-        <ZInput aria-label="查找采购" placeholder="搜索账号、来源或批次" v-model="query" />
+        <ZInput
+          v-if="props.history.length > 8"
+          aria-label="查找采购"
+          placeholder="搜索历史账号、来源或批次"
+          v-model="query"
+        />
         <small
-          >先确认原号最后有效日，再打开接替账号登记补号。原号与补号合计一次采购，跨批次按原号归组。</small
+          >在原号确认结束后，点接替账号的「关联补号」。免费补号填 0，补差价只填新增费用。</small
         >
-        <details v-if="pending.length">
-          <summary>待登记 · {{ pending.length }} 个，含历史名单</summary>
-          <Paged label="待登记" :items="pending.filter(search)" v-slot="{ rows }"
-            ><div class="controls">
-              <ZButton v-for="r in rows" :key="r.id" :disabled="busy" @click="open(r)">{{
-                name(r.id)
-              }}</ZButton>
-            </div></Paged
-          >
-        </details>
-        <Paged label="采购记录" :items="displayed" v-slot="{ rows }">
+        <div class="controls" v-if="unresolved.length">
+          <span>历史资料不足</span
+          ><ZButton v-for="r in unresolved.filter(search)" :key="r.id" @click="open(r)">{{
+            name(r.id)
+          }}</ZButton>
+        </div>
+        <Paged label="历史采购记录" :items="exceptions" v-slot="{ rows }">
           <div v-for="g in rows" :key="g.id" class="entry">
             <div class="line">
-              <strong
-                >{{ g.root.purchase?.source || '未填来源' }} ·
-                {{ g.root.purchase?.batch || '未分批' }}</strong
-              >
+              <strong>{{
+                [g.root.purchase?.source, g.root.purchase?.batch].filter(Boolean).join(' · ') ||
+                (g.items.length > 1 ? '关联采购' : '历史采购')
+              }}</strong>
               <span
                 >净投入 {{ money(g.stats.net) }} · 每百万 Token {{ money(g.stats.million) }} ·
                 每份周额度 {{ money(g.stats.unit) }}</span
@@ -364,7 +306,7 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
             </div>
             <div class="line" v-for="r in g.items" :key="r.id">
               <div>
-                <ZButton variant="link" :disabled="busy" @click="open(r)">{{ name(r.id) }}</ZButton>
+                <ZButton variant="link" @click="open(r)">{{ name(r.id) }}</ZButton>
                 <small v-if="!r.partial"
                   >交付 {{ r.tokens ? num(r.input + r.output) : '—' }} Token · 活跃
                   {{ r.active }} 天</small
@@ -375,7 +317,8 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
                   {{ money(lifeStats(r).calendarCost) }}</small
                 >
                 <small v-if="r.purchase"
-                  >{{ r.purchase.replaces ? '补号' : '首购' }} · {{ dateText(r.purchase.start) }} 至
+                  >{{ r.estimated ? '估算' : r.purchase.replaces ? '补号' : '首购' }} ·
+                  {{ dateText(r.purchase.start) }} 至
                   {{ r.purchase.last ? dateText(r.purchase.last) : '未结' }} ·
                   {{
                     r.purchase.reason
@@ -397,7 +340,7 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
         </Paged>
       </div>
     </ZCard>
-    <ZCard v-if="!failed" title="周额度提前变化">
+    <ZCard v-if="resets.length" title="周额度提前变化">
       <div class="stack">
         <small
           >全部批次包含当前未登记账号。同套餐、观测区间重叠且 30

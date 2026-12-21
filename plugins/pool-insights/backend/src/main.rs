@@ -117,7 +117,12 @@ async fn dispatch(
         || call.payload.len()
             > if matches!(
                 path,
-                "api/views" | "api/rates" | "api/economics" | "api/trends" | "api/research"
+                "api/views"
+                    | "api/rates"
+                    | "api/purchases"
+                    | "api/economics"
+                    | "api/trends"
+                    | "api/research"
             ) {
                 131072
             } else if path == "api/usage" {

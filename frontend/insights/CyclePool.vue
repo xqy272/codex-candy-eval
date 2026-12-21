@@ -13,16 +13,24 @@ import {
   ZInputNumber,
 } from '@codex-proxy/ui'
 import { trackDialogViewport } from '../src/dialogViewport'
-import { readDelivery, previousDelivery, recomputation, updateDelivery } from './reports'
+import {
+  historyRows,
+  readDelivery,
+  previousDelivery,
+  recomputation,
+  updateDelivery,
+} from './reports'
 import { post } from './data'
 import { type Account, num, planName, time } from './metrics'
 import { lifeStats, localDay, newPurchase, dateText, type LifeReport } from './lifespan'
 import { amount } from './economics'
 import { useCompactTable } from './layout'
 import Lifespan from './Lifespan.vue'
+import PurchaseBook from './PurchaseBook.vue'
 import Paged from './Paged.vue'
 import InfoDialog from './InfoDialog.vue'
 const props = defineProps<{
+  full: boolean
   syncNumber: number
   accounts: Account[]
   end: number
@@ -47,6 +55,50 @@ const retry = ref(0),
 const offset = -new Date().getTimezoneOffset()
 const pending = ref(0)
 const updated = ref(0)
+const history = ref<LifeReport[]>([])
+const archiveError = ref(false)
+const historyLoading = ref(false)
+const details = ref(false)
+const liveReports = computed(() => lines.value.map((a) => a.r))
+const origins = computed(() => {
+  const all = [...history.value, ...liveReports.value]
+  const taken = new Set(all.filter((r) => r.id !== selected.value).map((r) => r.purchase?.replaces))
+  return all.flatMap((r) =>
+    r.purchase?.last && !taken.has(r.id) && r.id !== selected.value
+      ? [
+          {
+            value: r.id,
+            label:
+              (members.value.find((a) => a.row.id === r.id)?.row.name ||
+                '历史账号 · ' + r.id.slice(-6)) +
+              ' · ' +
+              dateText(r.purchase.last),
+            last: r.purchase.last,
+          },
+        ]
+      : [],
+  )
+})
+watch(
+  [scope, () => props.full, () => props.loading, () => props.error, recomputation],
+  async (_, prev, cleanup) => {
+    let cancelled = false
+    cleanup(() => (cancelled = true))
+    if (!props.full || props.error || prev?.[0] !== scope.value) history.value = []
+    if (!props.full || props.loading || props.error) return
+    archiveError.value = false
+    historyLoading.value = true
+    try {
+      const rows = await historyRows(members.value.map((a) => a.row.id).sort(), offset)
+      if (!cancelled) history.value = rows
+    } catch {
+      if (!cancelled) archiveError.value = true
+    } finally {
+      if (!cancelled) historyLoading.value = false
+    }
+  },
+  { immediate: true },
+)
 watch(
   [
     scope,
@@ -56,6 +108,7 @@ watch(
     retry,
     recomputation,
     () => props.syncNumber,
+    details,
   ],
   (_, previous, cleanup) => {
     let stopped = false
@@ -80,6 +133,7 @@ watch(
       }
       if (
         !entry ||
+        (details.value && entry.report.quotaDeferred) ||
         (retryOnly
           ? failed.has(id)
           : now - entry.at >= 600000 ||
@@ -94,7 +148,6 @@ watch(
       if (stopped) return
       if (r) reports.set(id, r)
       else {
-        reports.delete(id)
         failed.add(id)
       }
       if (--pending.value === 0) {
@@ -104,29 +157,31 @@ watch(
         )
       }
     }
-    let index = 0
-    async function readOne() {
-      while (!stopped && index < ids.length) {
-        const id = ids[index++]
-        try {
-          const [r] = await readDelivery([id], offset)
-          finish(id, r)
-        } catch {
-          finish(id)
-        }
-      }
-    }
     async function read() {
-      if (ids.length > 1 && ids.length <= 16 && ids.length === members.value.length && !retryOnly) {
+      for (let i = 0; i < ids.length && !stopped; i += 16) {
+        const group = ids.slice(i, i + 16)
         try {
-          const rows = await readDelivery(ids, offset)
+          const rows = await readDelivery(group, offset, !details.value, !!retryOnly)
           for (const r of rows) finish(r.id, r)
-          return
         } catch {
-          // A capped or unavailable batch can still be read through account filters.
+          // One failed batch must not trigger a storm of per-account scans.
+          if (group.length <= 2 || retryOnly) {
+            let index = 0
+            async function next() {
+              while (!stopped && index < group.length) {
+                const id = group[index++]
+                try {
+                  finish(id, (await readDelivery([id], offset, !details.value, true))[0])
+                } catch {
+                  finish(id)
+                }
+              }
+            }
+            if (group.length > 1) await Promise.all([next(), next()])
+            else finish(group[0])
+          } else for (const id of group) finish(id)
         }
       }
-      for (let i = 0; i < Math.min(3, ids.length); i++) void readOne()
     }
     if (ids.length) void read()
   },
@@ -151,11 +206,9 @@ const rows = computed(() => {
   const q = term.value.toLowerCase().trim()
   const metric = (a: (typeof lines.value)[number]) =>
     sort.value === '累计投入'
-      ? a.r.purchase
-        ? (a.stats.work ?? -1)
-        : -1
+      ? (a.stats.work ?? -1)
       : sort.value === '日均支出'
-        ? -(a.r.purchase ? (a.stats.calendarCost ?? Infinity) : Infinity)
+        ? -(a.stats.dailyRate ?? Infinity)
         : sort.value === '交付价值'
           ? a.r.priced
             ? (a.r.reference ?? -1)
@@ -251,7 +304,6 @@ async function register() {
       if (!batch.value) break
       if (!confirmed) {
         uncertain.value.push(a.name)
-        reports.delete(id)
         failed.add(id)
         continue
       }
@@ -262,7 +314,6 @@ async function register() {
         if (batch.value) reports.set(id, fresh)
       } catch {
         unread.value.push(a.name)
-        reports.delete(id)
         failed.add(id)
       }
     }
@@ -337,9 +388,9 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
 <template>
   <p v-if="error" class="warn">{{ error }}</p>
   <p v-else-if="loading && !reports.size">正在读取账号池…</p>
-  <ZEmpty v-else-if="!members.length" title="当前范围没有付费订阅账号" />
+  <ZEmpty v-else-if="!members.length && !full" title="当前范围没有付费订阅账号" />
   <template v-else>
-    <ZCard title="累计交付">
+    <ZCard v-if="members.length" title="在册账号交付">
       <template #actions
         ><InfoDialog title="周期如何计算">
           <p>
@@ -358,7 +409,7 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
             利用率按已结束周窗的最后可信已用百分比等权平均。未用份数是上限，未结束、发生回退或提前重置的周期不参与。
           </p>
           <p>
-            已登记的账号按首笔采购价、历史卡费、追加续费与重置卡合计，扣除退款。包含历史账号的合并采购请看采购账本。日均支出从登记开始日至最后有效日或今天，包含首尾日和闲置日。自动观测跨度在约定天数内且已设采购价时，按购入一次估算。其余费用未知。周期采购合计与期间收支分开计算。API
+            已登记的账号按首笔采购价、历史卡费、追加续费与重置卡合计，扣除退款。包含历史账号的合并采购请看采购账本。日均支出从登记开始日至最后有效日或今天，包含首尾日和闲置日。自动观测按已设购买价格估算一次，超期不自动续费。其余费用未知。周期采购合计与期间收支分开计算。API
             等价值按最新保存的价格重算，未设置时使用目录价。排名仅比较有对应成本的账号。
           </p>
         </InfoDialog></template
@@ -381,7 +432,7 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
               >重试 {{ failed.size }} 个失败账号</ZButton
             >
           </div>
-          <span>自动观测近 45 天，以 CPR 留存为限</span>
+          <span>有价格和成功请求即自动估算，默认 30 天。仅需确认变动。</span>
         </div>
         <div class="money-grid finance-grid" v-if="lines.length">
           <div>
@@ -400,19 +451,25 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
             <small>已计价 {{ num(pool.priced) }} / {{ num(pool.usage) }} 条</small>
           </div>
           <div>
-            <span>净投入 · 已登记 {{ pool.manual }} 个</span>
-            <strong>{{ pool.manual ? amount(pool.paid, '¥') : '—' }}</strong>
+            <span>采购投入 · 已计 {{ pool.costed }} 个</span>
+            <strong>{{ pool.costed ? amount(pool.work, '¥') : '—' }}</strong>
             <small v-if="pool.costed > pool.manual"
-              >另有 {{ pool.costed - pool.manual }} 个估算
+              >含 {{ pool.costed - pool.manual }} 个估算
               {{ amount(pool.work - pool.paid, '¥') }}</small
             >
           </div>
         </div>
         <div class="controls" v-if="lines.length">
-          累计周额度
-          <ZTag v-for="[plan, n] in pool.plans" :key="plan"
-            >{{ planName(plan) }} · {{ shares(n) }}</ZTag
-          ><span v-if="!pool.plans.length">暂无可比较的观测</span>
+          <ZButton v-if="!details" :disabled="!!pending" @click="details = true"
+            >读取周额度与重置</ZButton
+          >
+          <span v-if="lines.some((a) => a.r.cacheError)" class="warn">部分日汇总未缓存</span>
+          <template v-if="pool.plans.length || details"
+            >累计周额度
+            <ZTag v-for="[plan, n] in pool.plans" :key="plan"
+              >{{ planName(plan) }} · {{ shares(n) }}</ZTag
+            ><span v-if="!pool.plans.length">暂无可比较的观测</span></template
+          >
         </div>
         <div class="line" v-for="[plan, u] in pool.finished" :key="plan">
           <b>{{ planName(plan) }} · 已结束 {{ u.n }} 周</b>
@@ -425,7 +482,7 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
       <template #actions
         ><div class="controls">
           <ZButton
-            type="primary"
+            variant="link"
             :disabled="!!pending || loading || partial || !eligible.length || registering"
             @click="openBatch"
             >批量登记</ZButton
@@ -449,9 +506,8 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
                 '累计投入',
                 '日均支出',
                 '交付价值',
-                '周额度',
+                ...(details ? ['周额度', '每份周额度成本'] : []),
                 '成功请求',
-                '每份周额度成本',
                 '每活跃日成本',
               ].map((value) => ({
                 label: value + (value.endsWith('成本') || value === '日均支出' ? ' ↑' : ' ↓'),
@@ -470,9 +526,11 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
                   { key: 'name', label: '账号', kind: 'custom', minWidth: 180 },
                   { key: 'observed', label: '统计天数', kind: 'numeric' },
                   { key: 'active', label: '活跃天数', kind: 'numeric' },
-                  { key: 'success', label: '成功请求', kind: 'numeric' },
-                  { key: 'shares', label: '周额度', kind: 'numeric' },
-                  { key: 'utilization', label: '利用率下界', kind: 'numeric' },
+                  { key: 'tokens', label: '交付 Token', kind: 'numeric' },
+                  { key: 'daily', label: '日均成本', kind: 'numeric' },
+                  ...(details
+                    ? [{ key: 'shares', label: '周额度', kind: 'numeric' as const }]
+                    : []),
                   { key: 'usd', label: '交付价值', kind: 'numeric' },
                   { key: 'work', label: '累计投入', kind: 'numeric' },
                 ]
@@ -485,7 +543,7 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
                 type="primary"
                 variant="link"
                 :title="row.name"
-                :disabled="!!pending || loading"
+                :disabled="loading"
                 @click="selected = row.id"
                 ><span class="ellipsis">{{ row.name }}</span></ZButton
               >
@@ -494,49 +552,78 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
               {{
                 row.r.purchase ? (row.r.purchase.last != null ? '已结束' : '持续统计') : '自动观测'
               }}
+              <template v-if="failed.has(row.id)"> · 上次数据</template>
+              <template v-if="row.r.purchase?.replaces"> · 补号</template>
+              <template v-if="row.stats.extraActive">
+                · 超期 {{ row.stats.extraActive }} 天</template
+              >
               <template v-if="!row.enabled"> · 已停用</template>
               <template v-if="row.limited"> · 部分数据</template>
             </small>
-            <small v-if="compact || sort.endsWith('成本')"
+            <small v-if="details && (compact || sort.endsWith('成本'))"
               >每活跃日 {{ amount(row.stats.activeCost, '¥') }} · 每份周额度
               {{ amount(row.stats.shareCost, '¥') }}</small
             >
             <template v-if="compact"
               ><span
                 >统计 {{ days(row.stats.elapsed) }} · 活跃 {{ days(row.r.active) }} ·
-                {{ num(row.r.success) }} 次成功</span
+                {{ row.r.tokens ? num(row.r.input + row.r.output) : '—' }} Token · 日均
+                {{ amount(row.stats.dailyRate, '¥') }}</span
               >
               <small
-                >周额度 {{ shares(row.stats.shares) }}
+                ><template v-if="details">周额度 {{ shares(row.stats.shares) }} · </template>
                 <template v-if="row.stats.utilization !== null"
                   >· 利用率 ≥ {{ num(row.stats.utilization) }}% </template
-                >· 交付 {{ row.r.priced ? amount(row.r.reference ?? null) : '—' }} ·
+                >交付 {{ row.r.priced ? amount(row.r.reference ?? null) : '—' }} ·
                 {{ row.r.purchase ? '投入' : '估算' }} {{ amount(row.stats.work, '¥')
-                }}<template v-if="row.r.purchase">
-                  · 日均 {{ amount(row.stats.calendarCost, '¥') }}</template
-                ></small
+                }}<template v-if="row.r.purchase?.last"> · 已结算</template></small
               ></template
             >
           </template>
           <template #observed="{ row }">{{ days(row.stats.elapsed) }}</template
           ><template #active="{ row }">{{ days(row.r.active) }}</template
-          ><template #success="{ row }">{{ num(row.r.success) }}</template>
-          <template #shares="{ row }">{{ shares(row.stats.shares) }}</template
-          ><template #utilization="{ row }">{{
-            row.stats.utilization === null ? '—' : num(row.stats.utilization) + '%'
-          }}</template
+          ><template #tokens="{ row }"
+            >{{ row.r.tokens ? num(row.r.input + row.r.output) : '—'
+            }}<small>{{ row.r.tokens }} / {{ row.r.usage }} 条</small></template
+          >
+          <template #daily="{ row }"
+            >{{ amount(row.stats.dailyRate, '¥')
+            }}<small>{{
+              row.r.purchase?.last ? '结算' : row.stats.extraActive ? '超期平均' : '预计'
+            }}</small></template
+          >
+          <template #shares="{ row }"
+            >{{ shares(row.stats.shares)
+            }}<small v-if="row.stats.utilization !== null"
+              >利用率 ≥ {{ num(row.stats.utilization) }}%</small
+            ></template
           ><template #usd="{ row }"
             >{{ row.r.priced ? amount(row.r.reference ?? null) : '—'
             }}<small>现价 API · {{ row.r.priced ?? 0 }} / {{ row.r.usage }} 条</small></template
           >
           <template #work="{ row }"
             >{{ amount(row.stats.work, '¥') }}
-            <small v-if="row.r.purchase">日均 {{ amount(row.stats.calendarCost, '¥') }}</small>
+            <small v-if="row.r.purchase">实付扣退款</small>
             <small v-else>{{ row.stats.work !== null ? '单次估算' : '未登记' }}</small>
           </template>
         </ZTable></Paged
       ></ZCard
     >
+    <p v-if="archiveError" class="warn">历史账号暂不可用，当前显示在册账号。</p>
+    <PurchaseBook
+      v-if="full && !archiveError"
+      :accounts="members"
+      :current="liveReports"
+      :history="history"
+      :pending="!!pending || !!failed.size || historyLoading"
+      :end="end"
+      @updated="
+        (r) => {
+          history = [r, ...history.filter((a) => a.id !== r.id)]
+        }
+      "
+      @open="(id) => (selected = id)"
+    />
     <ZDialog
       title="批量登记首购"
       width="39rem"
@@ -627,6 +714,7 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
         v-if="current"
         :key="current.id"
         :initial="current.r"
+        :origins="full ? origins : undefined"
         @updated="(r) => reports.set(r.id, r)"
         @busy="saving = $event"
       />

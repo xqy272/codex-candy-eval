@@ -8,7 +8,6 @@ import { num, time, planName, type Account } from './metrics'
 import { useCompactTable } from './layout'
 import Paged from './Paged.vue'
 import Efficiency from './Efficiency.vue'
-import PurchaseBook from './PurchaseBook.vue'
 import CyclePool from './CyclePool.vue'
 import InfoDialog from './InfoDialog.vue'
 
@@ -51,7 +50,7 @@ const query = computed(() =>
     window: page.value === '额度效率' ? windowType.value : 'summary',
   }),
 )
-const reporting = computed(() => !['账号交付', '采购账本'].includes(page.value))
+const reporting = computed(() => page.value !== '账号交付')
 watch(
   [
     query,
@@ -184,16 +183,13 @@ defineExpose({ summary })
 const views = [
   { value: '成本与收支', label: '成本与额度' },
   { value: '账号交付', label: '账号交付' },
-  { value: '采购账本', label: '采购账本' },
+  { value: '额度效率', label: '额度效率' },
 ]
 </script>
 <template>
   <div class="stack subscription">
     <div class="line">
       <div class="controls">
-        <ZButton v-if="page === '额度效率'" variant="link" @click="page = '成本与收支'"
-          >返回成本与额度</ZButton
-        >
         <ZSegmented size="small" v-model="page" aria-label="订阅视图" :options="views" />
       </div>
       <div class="controls" v-if="reporting">
@@ -232,22 +228,13 @@ const views = [
         />
       </div>
     </div>
-    <template v-if="page === '采购账本'">
-      <div v-if="clientKey || narrowed" class="line">
-        <small>采购账本包含已移除账号，请切换到全池查看。</small
-        ><ZButton @click="emit('reset')">切换到全部账号</ZButton>
-      </div>
-      <p v-else-if="props.error || partial || loading">
-        {{ props.error || '正在核对完整账号名单…' }}
-      </p>
-      <PurchaseBook v-else :accounts="accounts" :scope="scope" />
-    </template>
     <template v-if="page === '账号交付'">
       <div v-if="clientKey" class="line">
         <small>账号周期以整个账号为单位，需使用全部 Key。</small
         ><ZButton @click="emit('reset')">切换到全部账号</ZButton>
       </div>
       <CyclePool
+        :full="!narrowed && !partial"
         :sync-number="syncNumber"
         :partial="partial"
         v-else
@@ -365,7 +352,7 @@ const views = [
           另有 {{ report.retiredCount }} 个历史账号，已纳入已知费用
           {{ currency(report.retiredCost ?? 0) }}。{{
             report.retiredGap ? '期间交付或费用无法完整核实，全池净额暂不展示。' : ''
-          }}请在采购账本核对。
+          }}请在账号交付核对。
         </p>
         <ZEmpty
           v-if="!accountsCount"
@@ -385,7 +372,6 @@ const views = [
               </p>
               <template #actions>
                 <div class="controls">
-                  <ZButton variant="link" @click="page = '额度效率'">额度效率</ZButton>
                   <ZButton variant="link" @click="emit('settings')">成本设置</ZButton>
                 </div>
               </template>
@@ -459,7 +445,7 @@ const views = [
                 <small v-if="!clientKey && data.cost !== null && mode === '自动估算'"
                   >所选时段常规摊销及开销 {{ currency(data.cost - (report.adjustments ?? 0)) }} ·
                   卡费、提前结清及退款净调整
-                  {{ currency(report.adjustments ?? 0) }}。逐日采购明细见采购账本。</small
+                  {{ currency(report.adjustments ?? 0) }}。逐日采购明细见账号交付。</small
                 >
                 <div v-if="data.net !== null" class="line cost-note">
                   <span v-if="period === 7">近 7 天日均净支出 {{ currency(data.net / 7) }}</span>

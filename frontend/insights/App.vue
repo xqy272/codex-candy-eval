@@ -590,11 +590,11 @@ const { cadence, preparing, preparationError, preparedAt, prepare } = useBackgro
 )
 function onPricingSaved() {
   clearReports()
-  void nextTick(() => prepare())
+  if (cadence.value !== 'off') void nextTick(() => prepare())
 }
 function runReports() {
   recompute()
-  void nextTick(() => prepare(true))
+  if (cadence.value !== 'off') void nextTick(() => prepare(true))
 }
 let afterTools: (() => void) | undefined
 function fromMenu(action: () => void) {

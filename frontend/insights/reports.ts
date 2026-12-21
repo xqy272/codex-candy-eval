@@ -14,6 +14,7 @@ export function recompute() {
   recomputation.value++
 }
 export function clearReports() {
+  archive = undefined
   deliveries.clear()
   deliveryReads.clear()
   deliveryGeneration++
@@ -123,13 +124,44 @@ export function updateDelivery(id: string, offset: number, report?: LifeReport) 
     if (deliveries.size > 1000) deliveries.delete(deliveries.keys().next().value!)
   }
 }
-export function readDelivery(ids: string[], offset: number) {
-  const key = JSON.stringify([ids, offset])
+let archive: { key: string; at: number; rows: LifeReport[] } | undefined
+export async function historyRows(exclude: string[], offset: number) {
+  const key = JSON.stringify([exclude, offset])
+  if (archive?.key === key && Date.now() - archive.at < 600000 && Date.now() >= archive.at)
+    return archive.rows
+  const gen = deliveryGeneration
+  const { rows } = await post<{ rows: LifeReport[] }>('purchases', { offset, exclude })
+  if (!Array.isArray(rows) || gen !== deliveryGeneration) throw Error()
+  const live = new Set(exclude)
+  const result = rows.filter((r) => !live.has(r.id))
+  archive = { key, at: Date.now(), rows: result }
+  return result
+}
+export function patchHistory(row: LifeReport) {
+  if (archive) archive.rows = [row, ...archive.rows.filter((r) => r.id !== row.id)]
+}
+export function readDelivery(ids: string[], offset: number, summary = true, force = false) {
+  if (!force) {
+    const cached = ids.map((id) => previousDelivery(id, offset))
+    const now = Date.now()
+    if (
+      cached.every(
+        (r) =>
+          r &&
+          (summary || !r.report.quotaDeferred) &&
+          now >= r.at &&
+          now - r.at < 600000 &&
+          Math.floor((now + r.report.offset * 60000) / 86400000) === r.report.today,
+      )
+    )
+      return Promise.resolve(cached.map((r) => r!.report))
+  }
+  const key = JSON.stringify([ids, offset, summary])
   const existing = deliveryReads.get(key)
   if (existing) return existing
   const gen = deliveryGeneration
   activeReports.value++
-  const body = ids.length === 1 ? { id: ids[0], offset } : { ids, offset }
+  const body = ids.length === 1 ? { id: ids[0], offset, summary } : { ids, offset, summary }
   const result = post<LifeReport | { rows: LifeReport[] }>('lifespan', body)
     .then((response) => {
       const rows = 'rows' in response ? response.rows : [response]
@@ -157,7 +189,7 @@ export function useBackgroundReports(
   loadUsage: () => Promise<void>,
   blocked: Ref<boolean>,
 ) {
-  const cadence = ref('auto'),
+  const cadence = ref('off'),
     preparing = ref(false),
     preparationError = ref(''),
     preparedAt = ref(0)

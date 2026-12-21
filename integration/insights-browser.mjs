@@ -172,7 +172,7 @@ try {
       await navigation.evaluate((e) => e.scrollIntoView({ block: 'center' }))
       const view = async (name) => {
         if (name === '额度效率') {
-          await frame.getByRole('button', { name: '额度效率', exact: true }).click()
+          await frame.getByRole('radio', { name: '额度效率', exact: true }).click()
         } else if (['模型对比','趋势'].includes(name)) {
           await frame.getByRole('radio', { name: '分析', exact: true }).click()
           await frame.getByRole('radio', { name: name === '趋势' ? '趋势' : '额度', exact: true }).click()
@@ -211,6 +211,9 @@ try {
       await frame.getByText('已登记 1 个', { exact: true }).waitFor()
       await frame.getByText('自动观测 2 个', { exact: true }).waitFor()
       await page.waitForTimeout(350)
+      await frame.getByRole('button',{name:'读取周额度与重置'}).click()
+      await frame.getByText('周额度', {exact:true}).first().waitFor()
+      await frame.locator('table').getByText(/0\.1 份/).first().waitFor()
       await shot('cycles')
       await frame.getByRole('button', { name: /Pool G/ }).click()
       const period = frame.getByRole('dialog')
@@ -221,8 +224,8 @@ try {
       await shot('lifespan')
       await page.keyboard.press('Escape')
       await period.waitFor({ state: 'hidden' })
-      await view('采购账本')
-      await frame.getByText('¥100.00', {exact:true}).first().waitFor()
+      await frame.getByText('采购成本 · 含历史账号',{exact:true}).waitFor()
+      await frame.getByText(/实付 ¥125.00 · 退款 ¥25.00/).first().waitFor()
       await frame.getByText(/近 30 天逐日花销/).click()
       await frame.locator('.day.entry').first().waitFor()
       await shot('purchase-book')
