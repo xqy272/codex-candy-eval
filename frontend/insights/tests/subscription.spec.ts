@@ -898,24 +898,95 @@ test('历史采购和补贴独立核对，公共开销与历史补贴各计一�
   expect(economics(history, true).knownCost).toBeNull()
 })
 
-test('历史补贴未知时总览显示已知成本，收支页能定位原号', async ({ page }) => {
+test('已关联原号仅缺历史补贴时保留成本和可见净额，不要求再次登记', async ({ page }) => {
   await mount(page, {
     ...report,
     retiredCount: 1,
-    retiredCost: 32,
+    retiredCost: 0.15,
     retiredUsageGap: true,
     retiredRevenueGap: true,
-    gaps: [{ suffix: 'ab0019', cost: 32, missing: false, shared: true, from: t - 86400000, to: t }],
+    gaps: [
+      {
+        suffix: '4c53b4',
+        cost: 0.15,
+        missing: false,
+        linked: true,
+        shared: true,
+        from: t - 86400000,
+        to: t - 22 * 3600000,
+      },
+    ],
+    calendar: [
+      {
+        day: 20100,
+        regular: 2,
+        adjustment: 0,
+        fixed: 0,
+        credit: null,
+        net: null,
+        estimatedNet: 1.5,
+      },
+      { day: 20101, regular: 2, adjustment: 0, fixed: 0, credit: 0, net: 2 },
+    ],
   })
-  await page.getByText(/1 个历史账号待核对/).click()
-  await expect(page.getByText(/尾号 ab0019/)).toBeVisible()
-  await expect(page.locator('.finance-grid')).toContainText('¥53.00')
+  const audit = page.locator('.audit')
+  await audit.locator('summary').click()
+  await expect(audit).toContainText('已关联补号')
+  await expect(audit).toContainText('期间成本 ¥0.15')
+  await expect(audit.getByRole('button')).toHaveCount(0)
+  const grid = page.locator('.finance-grid')
+  await expect(grid).toContainText('¥21.15')
+  await expect(grid).toContainText('已知共享补贴')
+  await expect(grid).toContainText('估算净支出¥7.15')
+  await page.screenshot({ path: '../.runtime/subsidy40.png', animations: 'disabled' })
+  const calendar = page.locator('details').filter({ hasText: '本地自然日收支' })
+  await calendar.locator('summary').click()
+  await expect(calendar).toContainText('估算净支出 ¥1.50')
+  await expect(calendar).toContainText('净支出 ¥2.00')
   await page.getByRole('radio', { name: '总览', exact: true }).click()
-  await expect(page.locator('.tile.highlight')).toContainText('已知期间成本')
-  await expect(page.locator('.tile.highlight')).toContainText('¥53.00')
-  await page.getByText('历史共享补贴待核对', { exact: true }).click()
-  await page.getByText(/1 个历史账号待核对/).click()
-  await expect(page.getByText(/尾号 ab0019/)).toBeVisible()
+  await expect(page.locator('.tile.highlight')).toContainText('估算净支出')
+  await expect(page.locator('.tile.highlight')).toContainText('¥7.15')
+  await page.getByText('历史补贴仅计可见记录', { exact: true }).click()
+  await audit.locator('summary').click()
+  await expect(audit).toContainText('尾号 4c53b4')
+})
+
+test('真实采购缺口仍可补录，不能当作零成本', async ({ page }) => {
+  await mount(page, {
+    ...report,
+    retiredCount: 1,
+    retiredGap: true,
+    retiredRevenueGap: true,
+    gaps: [{ suffix: '4c53b4', cost: 0, missing: true, shared: true, from: t - 86400000, to: t }],
+  })
+  const audit = page.locator('.audit')
+  await audit.locator('summary').click()
+  await expect(audit).toContainText('缺采购价或起算日')
+  await expect(audit.getByRole('button', { name: '核对采购资料' })).toBeVisible()
+  await expect(page.locator('.finance-grid')).not.toContainText('估算净支出')
+})
+
+test('历史缺口仅提供单独估算，不掩盖扫描失败、缺价、未计价共享请求', () => {
+  const h = { ...report, retiredUsageGap: true, retiredRevenueGap: true, retiredCost: 0.15 }
+  expect(economics(h, false)).toMatchObject({
+    net: null,
+    profit: null,
+    estimatedNet: expect.closeTo(7.15),
+    rate: null,
+    revenueReady: false,
+  })
+  expect(economics({ ...h, past: stats }, false).estimatedNet).toBeCloseTo(-6.85)
+  expect(economics({ ...h, groups: [] }, false).estimatedNet).toBeCloseTo(21.15)
+  expect(economics(h, true).estimatedNet).toBeNull()
+  for (const override of [
+    { partial: true },
+    { version: null },
+    { missingProfiles: 1 },
+    { retiredGap: true },
+    { past: { ...stats, priced: 0 } },
+  ]) {
+    expect(economics({ ...h, ...override }, false).estimatedNet).toBeNull()
+  }
 })
 
 test('离池单号旧价留在历史，保存时只提交当前名单', async ({ page }) => {

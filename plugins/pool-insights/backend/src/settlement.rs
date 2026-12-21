@@ -15,6 +15,8 @@ pub struct Historical {
     pub revenue_gap: bool,
     pub usage_gap: bool,
     pub visible_only: bool,
+    pub linked: BTreeSet<String>,
+    pub credit_gaps: Vec<(i64, i64)>,
 }
 
 fn resolve(ledger: &mut Ledger, id: &str, row: &Value, live: bool, offset: i64, now: i64) {
@@ -102,6 +104,9 @@ pub async fn load(
         while let Some(job) = jobs.join_next().await {
             let (id, live, purchase, row) = job.map_err(|_| invalid())??;
             if let Some(p) = purchase {
+                if full && let Some(parent) = &p.replaces {
+                    history.linked.insert(parent.clone());
+                }
                 ledger.add_purchase(id.clone(), p.allocation(now)?);
             } else if live && row.is_null() && ledger.defaults(&id).is_some() {
                 cold.push(id.clone());
@@ -161,6 +166,13 @@ impl Historical {
             .is_some_and(|last| last.is_none_or(|end| at < end))
             && ledger.member_cost(id, at, at + 1).1 > 0
     }
+    // One account's missing records cannot affect days outside its paid period.
+    pub fn credit_gap_during(&self, ledger: &Ledger, start: i64, end: i64) -> bool {
+        self.credit_gaps.iter().any(|&(a, b)| {
+            let (from, to) = (a.max(start), b.min(end));
+            from < to && ledger.shared(from, to)
+        })
+    }
     pub fn settle(
         &mut self,
         ledger: &Ledger,
@@ -189,13 +201,38 @@ impl Historical {
             let coverage = coverage(row, a, b, seen);
             self.visible_only |= overlap && coverage == Coverage::Visible;
             let usage = overlap && coverage == Coverage::Missing;
-            let shared = usage && ledger.shared(a, b);
+            let shared = if usage {
+                // A complete archive bounds missing records even if CPR no longer
+                // returns them. Never substitute last success for last billed usage.
+                let (from, to) =
+                    if covers(row, a, b) && row["usage"].as_u64().is_some_and(|n| seen < n) {
+                        (
+                            row["firstRecord"].as_i64().unwrap_or(a).max(a),
+                            row["lastUsage"]
+                                .as_i64()
+                                .map(|t| t.saturating_add(1))
+                                .unwrap_or(b)
+                                .min(b),
+                        )
+                    } else {
+                        (a, b)
+                    };
+                if from < to && ledger.shared(from, to) {
+                    self.credit_gaps.push((from, to));
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
             self.cost_gap |= missing;
             self.usage_gap |= usage;
             self.revenue_gap |= shared;
             if missing || shared {
                 self.gaps.push(json!({"suffix":id.chars().skip(id.chars().count().saturating_sub(6)).collect::<String>(),
-                    "cost":amount,"missing":missing,"shared":shared,"from":a,"to":b}));
+                    "cost":amount,"missing":missing,"shared":shared,"linked":self.linked.contains(id),
+                    "from":a,"to":b}));
             }
         }
     }
@@ -208,24 +245,24 @@ enum Coverage {
     Missing,
 }
 
+fn covers(row: &Value, a: i64, b: i64) -> bool {
+    a < b
+        && row["partial"] == false
+        && row["truncated"] != true
+        && row["start"].as_i64().is_some_and(|start| start <= a)
+        && row["end"].as_i64().is_some_and(|end| end >= b)
+}
+
 fn coverage(row: &Value, a: i64, b: i64, seen: u64) -> Coverage {
     use Coverage::*;
-    let (Some(count), Some(start), Some(end)) = (
-        row["usage"].as_u64(),
-        row["start"].as_i64(),
-        row["end"].as_i64(),
-    ) else {
+    let Some(count) = row["usage"].as_u64() else {
         return Missing;
     };
-    if row["partial"] != false
-        || row["truncated"] == true
-        || start > a
-        || end < b
-        || a >= b
-        || seen > count
-    {
+    if !covers(row, a, b) || seen > count {
         return Missing;
     }
+    let start = row["start"].as_i64().unwrap_or(a);
+    let end = row["end"].as_i64().unwrap_or(b);
     let first = row["firstRecord"].as_i64().unwrap_or(start);
     let last = row["lastUsage"].as_i64().unwrap_or(end - 1);
     if first >= a && last < b {

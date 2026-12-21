@@ -191,9 +191,11 @@ const incomplete = computed(
             ><Wallet :size="17" />{{
               clientKey
                 ? '共享补贴'
-                : totals.net === null && (totals.cost ?? totals.knownCost) !== null
+                : totals.net === null &&
+                    totals.estimatedNet === null &&
+                    (totals.cost ?? totals.knownCost) !== null
                   ? '已知期间成本'
-                  : result.visibleHistory
+                  : result.visibleHistory || totals.estimatedNet !== null
                     ? '估算净支出'
                     : '个人净支出'
             }}</span
@@ -204,15 +206,15 @@ const incomplete = computed(
                 ? totals.revenueReady
                   ? totals.all.revenue
                   : null
-                : (totals.net ?? totals.cost ?? totals.knownCost),
+                : (totals.net ?? totals.estimatedNet ?? totals.cost ?? totals.knownCost),
               '¥',
             )
           }}</strong>
-          <small v-if="!clientKey && totals.net !== null">{{
+          <small v-if="!clientKey && (totals.net ?? totals.estimatedNet) !== null">{{
             days === '5h'
               ? '近 5 小时合计'
               : days === 7
-                ? '日均 ' + amount(totals.net / 7, '¥')
+                ? '日均 ' + amount((totals.net ?? totals.estimatedNet!) / 7, '¥')
                 : '近 24 小时合计'
           }}</small>
           <ZButton
@@ -226,7 +228,7 @@ const incomplete = computed(
               !clientKey && result.retiredGap
                 ? '历史采购缺少价格或日期'
                 : !clientKey && result.retiredRevenueGap
-                  ? '历史共享补贴待核对'
+                  ? '历史补贴仅计可见记录'
                   : !clientKey && totals.net === null && totals.cost !== null
                     ? '共享补贴待核对'
                     : !clientKey && totals.cost === null && totals.knownCost !== null

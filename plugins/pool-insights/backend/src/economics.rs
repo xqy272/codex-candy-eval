@@ -729,11 +729,13 @@ pub async fn report(
             let paid = ledger.purchases(a, b);
             let fixed = ledger.fixed(a, b);
             let adjustment = ledger.adjustments(a, b);
-            let credit = (!retired.revenue_gap && totals.priced + totals.resolved == totals.count)
-                .then_some(totals.revenue);
+            let visible_credit =
+                (totals.priced + totals.resolved == totals.count).then_some(totals.revenue);
+            let credit = visible_credit.filter(|_| !retired.credit_gap_during(&ledger, a, b));
             let complete = !retired.cost_gap && costs.values().all(Option::is_some);
             calendar.push(json!({"day":day,"regular":paid-adjustment,"fixed":fixed,"adjustment":adjustment,"credit":credit,
-                "net":credit.filter(|_|complete).map(|n|paid+fixed-n)}));
+                "net":credit.filter(|_|complete).map(|n|paid+fixed-n),
+                "estimatedNet":visible_credit.filter(|_|complete && credit.is_none()).map(|n|paid+fixed-n)}));
         }
     }
     let mut series = Series::new();

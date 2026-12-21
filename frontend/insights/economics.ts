@@ -77,6 +77,7 @@ export type Report = {
     cost: number
     missing: boolean
     shared: boolean
+    linked?: boolean
     from: number
     to: number
   }[]
@@ -86,6 +87,7 @@ export type Report = {
     adjustment: number
     fixed: number
     credit: number | null
+    estimatedNet?: number | null
     net: number | null
   }[]
   commonCost?: number
@@ -252,12 +254,15 @@ export function economics(r: Report, scoped: boolean) {
     recorded.length || retired || (r.retiredCount && !r.retiredGap && !scoped && !r.partial)
       ? recorded.reduce((s, n) => s + n, retired)
       : null
-  const revenueReady =
-    !revenueGap &&
+  const visibleCreditReady =
     r.version !== null &&
     !r.partial &&
     !r.missingProfiles &&
     all.priced + all.resolved === all.count
+  const revenueReady = !revenueGap && visibleCreditReady
+  // A missing archive must not erase the credits we can verify. Keep the
+  // estimate separate from confirmed amounts, ratios and exports.
+  const estimatedNet = revenueGap && visibleCreditReady && cost !== null ? cost - all.revenue : null
   const profit = revenueReady && cost !== null ? all.revenue - cost : null
   const accountMap = new Map(accounts.map((a) => [a.id, a]))
   // Allocate only within a subscription, including self use. Idle cost stays in the pool.
@@ -285,6 +290,7 @@ export function economics(r: Report, scoped: boolean) {
     all,
     complete,
     knownCost,
+    estimatedNet,
     revenueReady,
     units,
     cost,

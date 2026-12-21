@@ -174,6 +174,7 @@ function summary() {
     knownCostCNY: d.knownCost,
     revenueCNY: d.revenueReady && !props.partial ? d.all.revenue : null,
     netCNY: d.net,
+    estimatedNetCNY: d.estimatedNet,
     ownUSD: d.own,
     personalRate: d.rate,
     pricedOnly: d.pricedOnly,
@@ -402,17 +403,28 @@ const views = [
           >
           <ZButton @click="emit('reset')">切换到全部账号</ZButton>
         </div>
-        <details v-if="!efficiencyOnly && report.gaps?.length" class="audit">
+        <details
+          v-if="!efficiencyOnly && report.gaps?.length"
+          class="audit"
+          :class="{ informational: !report.retiredGap }"
+        >
           <summary>
-            {{ report.gaps.length }} 个历史账号待核对 ·
-            {{ report.retiredGap ? '采购资料不足' : '共享补贴不完整' }}
+            {{ report.retiredGap ? '历史采购资料不足' : '历史补贴仅计可见记录' }} ·
+            {{ report.gaps.length }} 个账号
           </summary>
           <div v-for="(g, i) in report.gaps" :key="i" class="controls">
-            <b>尾号 {{ g.suffix }}</b
-            ><span>{{ currency(g.cost) }}</span> <span v-if="g.missing">缺采购价或起算日</span
-            ><span v-if="g.shared">共享补贴待核对</span>
+            <b>尾号 {{ g.suffix }}</b>
+            <span v-if="g.linked" class="linked">已关联补号</span>
+            <span v-if="g.missing">缺采购价或起算日</span>
+            <span v-else>期间成本 {{ currency(g.cost) }}</span>
+            <small v-if="g.shared">用量记录不全 · {{ time(g.from) }} – {{ time(g.to) }}</small>
           </div>
-          <ZButton variant="link" @click="page = '账号交付'">核对历史账号</ZButton>
+          <small v-if="report.retiredRevenueGap"
+            >仅扣除可核实的共享补贴，缺失记录可能使净支出估算偏高。</small
+          >
+          <ZButton v-if="report.retiredGap" variant="link" @click="page = '账号交付'"
+            >核对采购资料</ZButton
+          >
         </details>
         <ZEmpty
           v-if="!accountsCount && !report.retiredCount"
@@ -452,9 +464,14 @@ const views = [
                 </details>
                 <div class="money-grid finance-grid">
                   <div v-if="!clientKey">
-                    <span>{{ report.visibleHistory ? '估算净支出' : '个人净支出' }}</span
-                    ><strong>{{ currency(data.net) }}</strong
-                    ><small>自用倍率 {{ factor(data.rate) }}</small>
+                    <span>{{
+                      report.visibleHistory || data.estimatedNet !== null
+                        ? '估算净支出'
+                        : '个人净支出'
+                    }}</span
+                    ><strong>{{ currency(data.net ?? data.estimatedNet) }}</strong
+                    ><small v-if="data.estimatedNet !== null">仅扣已知补贴</small>
+                    <small v-else>自用倍率 {{ factor(data.rate) }}</small>
                   </div>
                   <div v-if="!clientKey">
                     <span>{{
@@ -478,11 +495,14 @@ const views = [
                   </div>
                   <div>
                     <span>{{
-                      !data.revenueReady && data.all.revenue > 0 ? '已知共享补贴' : '共享补贴'
+                      !data.revenueReady && (data.all.revenue > 0 || data.estimatedNet !== null)
+                        ? '已知共享补贴'
+                        : '共享补贴'
                     }}</span
                     ><strong>{{
                       currency(
-                        !partial && (data.revenueReady || data.all.revenue > 0)
+                        !partial &&
+                          (data.revenueReady || data.all.revenue > 0 || data.estimatedNet !== null)
                           ? data.all.revenue
                           : null,
                       )
@@ -507,7 +527,7 @@ const views = [
                   <summary>本地自然日收支 · 含截止日</summary>
                   <small
                     >截止日只计至报表时刻。滚动 7
-                    天还包含首日的部分时段。缺少依据的净额留空。</small
+                    天还包含首日的部分时段。历史补贴不全的日期只扣已知补贴，缺少成本依据时留空。</small
                   >
                   <div v-for="d in report.calendar" :key="d.day" class="line">
                     <b>{{ dateText(d.day) }}</b>
@@ -515,7 +535,8 @@ const views = [
                       >摊销 {{ currency(d.regular) }} · 调整 {{ currency(d.adjustment) }} · 固定
                       {{ currency(d.fixed) }} · 补贴 {{ currency(d.credit) }}</small
                     >
-                    <b>净支出 {{ currency(d.net) }}</b>
+                    <b v-if="d.estimatedNet != null">估算净支出 {{ currency(d.estimatedNet) }}</b>
+                    <b v-else>净支出 {{ currency(d.net) }}</b>
                   </div>
                 </details>
                 <div v-if="data.net !== null" class="line cost-note">
@@ -729,6 +750,15 @@ const views = [
   color: var(--signal);
   cursor: pointer;
   font-size: 13px;
+}
+.audit.informational {
+  background: var(--tint);
+}
+.audit.informational summary {
+  color: var(--muted);
+}
+.audit .linked {
+  color: var(--teal);
 }
 .audit .controls {
   margin-top: 8px;

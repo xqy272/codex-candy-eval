@@ -966,6 +966,49 @@ pub(crate) mod tests {
         assert_ne!(l.catalog_version(), fingerprint);
     }
     #[test]
+    fn replacement_links_are_independent_of_historical_credit_coverage() {
+        let mut ledger = Ledger::default();
+        let id = "former-4c53b4";
+        let mut own = config();
+        own.billed.clear();
+        ledger
+            .append(DAY, DAY, own, vec![id.into()], Book::new())
+            .unwrap();
+        ledger
+            .append(3 * DAY, 3 * DAY, config(), vec![id.into()], Book::new())
+            .unwrap();
+        ledger.add_purchase(
+            id.into(),
+            crate::lifespan::estimate(DAY, 0, Some(4), 32., 24, 10 * DAY).unwrap(),
+        );
+        let mut h = crate::settlement::Historical::default();
+        h.linked.insert(id.into());
+        h.rows.insert(
+            id.into(),
+            json!({"partial":false,"start":DAY,"end":5*DAY,"usage":1414,"lastUsage":3*DAY-1}),
+        );
+        h.settle(&ledger, DAY, 8 * DAY, &BTreeMap::new());
+        assert!(h.usage_gap && !h.revenue_gap && !h.cost_gap);
+        assert!(h.gaps.is_empty());
+        let mut later = crate::settlement::Historical {
+            rows: h.rows,
+            linked: h.linked,
+            ..Default::default()
+        };
+        later.rows.get_mut(id).unwrap()["lastUsage"] = json!(4 * DAY);
+        later.settle(&ledger, DAY, 8 * DAY, &BTreeMap::new());
+        assert!(later.revenue_gap && !later.cost_gap);
+        assert_eq!(later.gaps[0]["linked"], true);
+        assert_eq!(later.gaps[0]["suffix"], "4c53b4");
+        // The displayed amount includes four days of fixed costs, not a missing credit.
+        assert_eq!(later.gaps[0]["cost"], 32. + 4.);
+        assert!(!later.credit_gap_during(&ledger, DAY, 3 * DAY));
+        assert!(later.credit_gap_during(&ledger, 3 * DAY, 4 * DAY));
+        assert!(later.credit_gap_during(&ledger, 4 * DAY, 5 * DAY));
+        assert!(!later.credit_gap_during(&ledger, 5 * DAY, 8 * DAY));
+    }
+
+    #[test]
     fn missing_historical_usage_blocks_only_a_possible_subsidy() {
         for shared in [false, true] {
             let mut l = Ledger::default();

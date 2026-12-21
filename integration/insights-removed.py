@@ -54,6 +54,10 @@ assert client.route("api/lifespan",dict(id=child,offset=480,version=saved["saved
 ids=[r["id"] for r in after["rows"]]
 code, report=client.route("api/economics", dict(ids=ids,days=7,estimate=True,offset=480))
 assert code==200 and not report["partial"] and not report["retiredGap"], (code,report.get("gaps"))
+assert "estimatedNet" in report["calendar"][0]
+for gap in report["gaps"]:
+    if gap["suffix"]==account[-6:]:
+        assert gap["linked"] and not gap["missing"] and gap["shared"], gap
 assert len(report["calendar"])==7 and report["calendar"][0]["day"]==today
 assert "schedule" in parent and parent["schedule"]["loss"]>0
 day=86400000
@@ -79,3 +83,14 @@ code, linked=client.route("api/lifespan",dict(exception,allowExpired=True))
 assert code==200
 assert client.route("api/lifespan",dict(exception,version=linked["saved"]))[0]==200
 print("PASS single-submit closure on unregistered removed account, free and paid replacement, duplicate and stale rejection, expiry opt-in")
+
+# A linked archived parent without a usage snapshot needs no purchase edits.
+code, history=client.route("api/economics", dict(ids=ids,days=7,estimate=True,offset=480))
+assert code==200 and not history["partial"] and history["retiredRevenueGap"]
+gap=next(g for g in history["gaps"] if g["suffix"]==expired[-6:])
+assert gap["linked"] and not gap["missing"] and gap["shared"], gap
+assert expired not in json.dumps(history)
+assert history["calendar"][-1]["estimatedNet"] is not None
+assert history["calendar"][-1]["net"] is None
+assert history["calendar"][1]["estimatedNet"] is None
+print("PASS linked purchase retained, incomplete subsidy days isolated without exposing origin ID")
