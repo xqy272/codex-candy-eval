@@ -1,7 +1,7 @@
 import { consumption, limits, effectiveTotals } from '../limits'
 import { reconcile, deferredCheck, needsCheck } from '../refresh'
 import { test, expect, type Page } from '@playwright/test'
-import { series, profiles } from '../portfolio'
+import { series, profiles, requestWindow } from '../portfolio'
 import { inspect, summarize, hour, forecast, type Row } from '../metrics'
 async function choose(page: Page, label: string, option: string) {
   if (label === '预测范围') return page.getByLabel(label).getByText(option, { exact: true }).click()
@@ -240,7 +240,13 @@ async function mount(page: Page, n = 9, large = false, realistic = false, suppli
               purchases: Object.fromEntries(
                 rows.map((row, i) => [
                   row.id,
-                  { amount: i === 2 ? 0 : 32, elapsed: 26 - i, term: 24, estimated: i !== 2 },
+                  {
+                    amount: i === 2 ? 0 : 32,
+                    elapsed: 26 - i,
+                    term: 24,
+                    estimated: i !== 2,
+                    replacement: i === 2 ? 'free' : undefined,
+                  },
                 ]),
               ),
               costs: Object.fromEntries(rows.map((row) => [row.id, 2])),
@@ -375,6 +381,7 @@ async function mount(page: Page, n = 9, large = false, realistic = false, suppli
                   {
                     last: t - 10000,
                     succeeded: 599 - i * 30,
+                    issues: { 23: [1, 0] },
                     hours: Array.from({ length: 24 }, (_, j) =>
                       j >= 7 && j <= 15 ? 0 : 40 - 2 * i + ((j % 3) - 1) * 10,
                     ),
@@ -393,7 +400,14 @@ async function mount(page: Page, n = 9, large = false, realistic = false, suppli
             }
             return response({
               total,
-              activity: { B: { last: t - 500, succeeded: 3, hours: [...Array(23).fill(0), 4] } },
+              activity: {
+                B: {
+                  last: t - 500,
+                  succeeded: 3,
+                  issues: { 23: [1, 0] },
+                  hours: [...Array(23).fill(0), 4],
+                },
+              },
               unique: 5,
               duplicates: 1,
               nativeRequests: 4,
@@ -694,6 +708,32 @@ test('宿主补齐套餐，冲突时保留原始值，过期额度只作参考',
   row.week!.latest = { plan_type: 'pro_100', observed_at_ms: t }
   expect(inspect(row, t)).toMatchObject({ classified: false, planReason: '套餐记录冲突' })
 })
+test('滚动小时按起始时间取边界，进行中不计为失败，旧数据不推测成功率', () => {
+  const a = inspect(structuredClone(fixture[0]), t)
+  const hours = Array(24).fill(0)
+  hours[11] = 20
+  hours[12] = 8
+  hours[23] = 3
+  const activity = {
+    last: t - 5,
+    succeeded: 25,
+    hours,
+    issues: { 11: [3, 0], 12: [1, 1], 23: [0, 1] },
+  }
+  const usage = { activity: { [a.row.id]: activity } } as import('../data').Usage
+  expect(requestWindow(usage, 12).data.get(a.row.id)).toEqual({
+    count: 11,
+    ok: 8,
+    failed: 1,
+    peak: 8,
+  })
+  expect(requestWindow(usage, 5).total).toBe(3)
+  expect(requestWindow(usage, 24).total).toBe(31)
+  expect(series(a, 'requests', t, usage, 12)[0]).toMatchObject({ value: 8, ok: 6, failed: 1 })
+  delete usage.activity![a.row.id].issues
+  expect(requestWindow(usage, 12).data.get(a.row.id)?.ok).toBeNull()
+  expect(requestWindow(usage, 24).data.get(a.row.id)?.ok).toBe(25)
+})
 test('热力图保留零、缺测和重置，周用量按区间算', () => {
   const row = structuredClone(fixture[0])
   Object.assign(row.week!, {
@@ -763,7 +803,7 @@ test('跨页对比和热力图在不同宽度可用', async ({ page }) => {
     .getByRole('group', { name: '账号对比分页' })
     .getByRole('button', { name: '上一页' })
     .click()
-  await page.locator('.profiles tr .cells button').nth(4).click()
+  await page.locator('.profiles tr .cells button').nth(11).click()
   await expect(page.getByRole('dialog')).toContainText('4 次')
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '排序与图表' }).click()
@@ -852,7 +892,6 @@ test('高频池按完整聚合参与预测，时间轴与同一行的热力图�
   expect(
     await page
       .locator('.profiles tbody tr')
-      // CPR gives the first row extra transparent spacing below the header.
       .evaluateAll(
         (rows) => new Set(rows.map((r) => (r.firstElementChild as HTMLElement).clientHeight)).size,
       ),
@@ -1107,23 +1146,23 @@ test('CPR 弹窗打开时暂停定时读取，关闭后恢复', async ({ page })
 test('点击列头排序，窄屏保留指标，键盘逐小时查看', async ({ page }) => {
   await mount(page, 10, false, true)
   await page.getByRole('radio', { name: '账号', exact: true }).click()
-  const limit = page.locator('.profiles th').filter({ hasText: '窗口' })
+  const limit = page.locator('.profiles th').filter({ hasText: '预计可用' })
   await limit.getByRole('button').click()
   await expect(limit).toHaveAttribute('aria-sort', 'ascending')
 
-  await expect(page.locator('.account-name').first()).toContainText('workspace-10')
+  await expect(page.locator('.account-name').first()).toContainText('workspace-01')
   await page.setViewportSize({ width: 320, height: 860 })
   await expect(
     page.locator('.mobile-usage .window-balance[data-period=week]').first(),
-  ).toContainText('47%')
+  ).toContainText('74%')
   const cells = page.locator('.cells').first().getByRole('button')
   await cells.first().focus()
   await page.keyboard.press('ArrowRight')
   await expect(cells.nth(1)).toBeFocused()
   await page.keyboard.press('End')
-  await expect(cells.nth(4)).toBeFocused()
+  await expect(cells.nth(11)).toBeFocused()
   await page.keyboard.press('Enter')
-  await expect(page.getByRole('dialog')).toContainText('workspace-10')
+  await expect(page.getByRole('dialog')).toContainText('workspace-01')
 })
 
 test('窄屏不用横向滚动就能查看排期、缓存、低命中请求和周期', async ({ page }) => {
@@ -1198,8 +1237,8 @@ test('周窗余 3% 时满 5H 仅可用 9 美元，账面值和有效份数分开
   await page.getByRole('radio', { name: '账号', exact: true }).click()
   const row = page.locator('.profiles tbody tr').filter({ hasText: 'workspace-03' })
   await expect(row.locator('.limit-amount')).toHaveCount(0)
-  await expect(row.locator('.window-money[data-period=week]')).toContainText('$291/≈$300')
-  await expect(row.locator('.window-money[data-period=short]')).toContainText('$0/≈$50')
+  await expect(row.locator('.window-money[data-period=week]')).toContainText('291.00/300.00')
+  await expect(row.locator('.window-money[data-period=short]')).toContainText('0.00/50.00')
   await expect(row.locator('.restricted')).toHaveCount(1)
   await expect(row.locator('.usable')).toContainText('可用 $9')
   await expect(page.getByRole('button', { name: '窗口金额' })).toHaveCount(0)
@@ -1224,8 +1263,8 @@ test('周窗余 3% 时满 5H 仅可用 9 美元，账面值和有效份数分开
   await page.reload()
   await page.getByRole('radio', { name: '账号', exact: true }).click()
   await expect(row.locator('.limit-amount')).toHaveCount(0)
-  await expect(row.locator('.window-money[data-period=week]')).toContainText('$291/≈$300')
-  await expect(row.locator('.window-money[data-period=short]')).toContainText('$0/≈$50')
+  await expect(row.locator('.window-money[data-period=week]')).toContainText('291.00/300.00')
+  await expect(row.locator('.window-money[data-period=short]')).toContainText('0.00/50.00')
   await page.screenshot({ path: '../.runtime/dark24.png', fullPage: true })
 })
 
@@ -1547,37 +1586,71 @@ test('账号直接进入列表，状态、搜索、重置排期与就地筛选�
   await expect(rows.first().locator('.quota-lines .limit-bar')).toHaveCount(2)
   await expect(rows.first().locator('.quality [aria-label^="成功率"]')).toBeVisible()
   await expect(rows.first().locator('.quality [aria-label^="缓存命中率"]')).toBeVisible()
-  await expect(rows.first().locator('.activity')).toContainText('10.3%')
-  await expect(rows.first()).toContainText('¥2.00')
+  await expect(rows.first().locator('.activity')).toContainText('10.4%')
+  await expect(rows.first().locator('.purchase-cycle')).toContainText('¥1.23')
+  await expect(rows.first().locator('td')).toHaveCount(6)
+  expect(
+    await page
+      .locator('.paired-label')
+      .evaluateAll((nodes) =>
+        nodes.every(
+          (n) =>
+            n.lastElementChild!.getBoundingClientRect().left -
+              n.firstElementChild!.getBoundingClientRect().right >
+            10,
+        ),
+      ),
+  ).toBe(true)
+  await expect(rows.first().locator('.net-cost')).toHaveText('¥2.00')
+  await expect(rows.nth(1).locator('.net-cost .credit')).toBeVisible()
+  await expect(rows.first().locator('.account-link')).toHaveText(
+    'sample-workspace-01@example.invalid',
+  )
+  await expect(rows.first().locator('.activity')).toContainText('失败 1')
   await expect(page.getByRole('combobox', { name: '账号范围' })).toHaveCount(0)
   await expect(page.getByRole('combobox', { name: '排序依据' })).toHaveCount(0)
   expect(await page.locator('.primary-tools').evaluate((el) => el.clientHeight)).toBeLessThan(48)
-  expect(await rows.first().evaluate((el) => el.clientHeight)).toBeLessThan(50)
+  expect(await rows.first().evaluate((el) => el.offsetHeight)).toBeLessThanOrEqual(70)
 
   const quick = page.getByRole('group', { name: '快速查看' })
   await expect(quick.getByRole('button', { name: /受限/ })).toContainText('2')
-  await expect(rows.first().locator('.cells button')).toHaveCount(5)
+  await expect(rows.first().locator('.cells button')).toHaveCount(12)
   await expect(rows.first().locator('.cycle-meter')).toContainText('+2 天')
-  await expect(rows.nth(2).locator('.stacked-metric').filter({ hasText: '/日' })).toContainText(
-    '¥0',
-  )
+  await expect(rows.nth(2).locator('.price-pair')).toContainText('¥0')
   expect(
     await page
       .locator('.profiles .window-balance b, .profiles .window-money')
       .evaluateAll((els) => els.every((el) => el.clientWidth + 1 >= el.scrollWidth)),
   ).toBe(true)
-  await page.screenshot({ path: '../.runtime/accounts38.png', animations: 'disabled' })
+  await expect(rows.nth(2).locator('.cycle-meter')).toContainText('免费补号')
+  await rows.first().locator('.cells button').last().hover()
+  await expect(rows.first().locator('.reading')).toContainText('× 1')
+  await page.mouse.move(1, 1)
+  await page.screenshot({ path: '../.runtime/accounts39.png', animations: 'disabled' })
   await rows.nth(2).locator('.account-link').click()
   await expect(page.getByRole('dialog')).toBeVisible()
   await expect(page.getByRole('radio', { name: '采购与交付' })).toBeVisible()
-  expect(await page.locator('.account-detail').evaluate((el) => el.clientHeight)).toBeLessThan(490)
-  await page.screenshot({ path: '../.runtime/detail38.png', animations: 'disabled' })
+  expect(await page.locator('.account-detail').evaluate((el) => el.clientHeight)).toBeLessThan(590)
+  await expect(page.getByRole('dialog').locator('.spend')).toContainText('净支出')
+  await page.screenshot({ path: '../.runtime/detail39.png', animations: 'disabled' })
+  await page.getByRole('radio', { name: '技术信息' }).click()
+  await expect(page.locator('.technical')).toContainText('账号 ID')
+  await page.screenshot({ path: '../.runtime/tech39.png', animations: 'disabled' })
+  const reads = () =>
+    page.evaluate(
+      () =>
+        (window as any).calls.filter(
+          ([path]: string[]) => path === 'api/usage' || path === 'api/economics',
+        ).length,
+    )
+  const before = await reads()
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '排序与图表' }).click()
   await page.getByRole('radio', { name: '近 24 小时', exact: true }).click()
   await expect(rows.first().locator('.cells button')).toHaveCount(24)
   await page.getByRole('radio', { name: '近 5 小时', exact: true }).click()
   await page.getByRole('button', { name: '排序与图表' }).click()
+  expect(await reads()).toBe(before)
   await quick.getByRole('button', { name: /受限/ }).click()
   await expect(rows).toHaveCount(2)
   await rows.first().getByRole('checkbox').press('Space')
@@ -1596,7 +1669,7 @@ test('账号直接进入列表，状态、搜索、重置排期与就地筛选�
   await expect(rows).toHaveCount(1)
   await page.getByPlaceholder('搜索名称或 ID').fill('')
   await page.getByRole('button', { name: '清空选择' }).click()
-  for (const width of [1080, 960, 941, 820, 390, 320]) {
+  for (const width of [1560, 1280, 1080, 960, 941, 820, 390, 320]) {
     await page.setViewportSize({ width, height: 860 })
     await expect
       .poll(() =>
@@ -1609,9 +1682,9 @@ test('账号直接进入列表，状态、搜索、重置排期与就地筛选�
     expect(await page.locator('.account-link').first().getAttribute('title')).toContain(
       'workspace-01',
     )
-    if (width === 390 || width === 960)
+    if ([1560, 1280, 390, 960, 941].includes(width))
       await page.screenshot({
-        path: '../.runtime/accounts29-' + width + '.png',
+        path: '../.runtime/accounts39-' + width + '.png',
         animations: 'disabled',
       })
   }

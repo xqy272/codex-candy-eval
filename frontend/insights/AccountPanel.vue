@@ -4,13 +4,19 @@ import { computed, ref, watch } from 'vue'
 import { num, planName, time, windows, label, type Account } from './metrics'
 import type { Limit } from './limits'
 import { amount } from './economics'
-import type { Profile } from './portfolio'
+import { series, type Profile } from './portfolio'
+import type { Usage } from './data'
+import HourCells from './HourCells.vue'
 import type { Result } from './refresh'
 import { readDelivery, historyRows } from './reports'
 import Lifespan from './Lifespan.vue'
 import { replacementOptions, historicalName, type LifeReport } from './lifespan'
 const props = defineProps<{
   a: Account
+  usage?: Usage
+  span: number
+  end: number
+  finance?: { cost: number | null; net: number | null; revenue: number | null }
   pool: Account[]
   profile?: Profile
   estimate?: Limit
@@ -23,6 +29,24 @@ const props = defineProps<{
   rate: string
   stamp: (v: number | null) => string
 }>()
+const bars = computed(() => series(props.a, 'requests', props.end, props.usage, props.span))
+const count = computed(() => bars.value.reduce((n, c) => n + (c.value ?? 0), 0))
+const peak = computed(() => Math.max(...bars.value.map((c) => c.value ?? 0), 1))
+const anomalies = computed(() =>
+  windows.flatMap((k) => {
+    const w = props.a[k],
+      h = w.history
+    const results: string[] = []
+    if (w.reason) results.push(w.reason)
+    if (h?.readIncomplete || h?.partial) results.push('历史不完整')
+    if (h?.gaps) results.push('缺口 ' + h.gaps)
+    if (h?.rollbacks) results.push('回退 ' + h.rollbacks)
+    if (h?.mergedResets) results.push('合并重置偏移 ' + h.mergedResets)
+    if (h?.omittedIncreases) results.push('省略增量 ' + h.omittedIncreases)
+    if (h?.omittedEnds) results.push('省略周期 ' + h.omittedEnds)
+    return results.length ? [label[k] + ' · ' + results.join(' · ')] : []
+  }),
+)
 const emit = defineEmits<{ query: []; busy: [boolean]; open: [] }>()
 const tab = ref('概况'),
   saving = ref(false),
@@ -42,22 +66,15 @@ const sections = computed(() =>
   })),
 )
 const entry = ref<LifeReport>()
-const origins = ref<ReturnType<typeof replacementOptions>>()
-const originError = ref(false)
 async function loadOrigins() {
-  originError.value = false
-  try {
-    const rows = await historyRows([], offset)
-    const names = new Map(props.pool.map((a) => [a.row.id, a.row.name]))
-    const historyNames = new Map(rows.map((r) => [r.id, historicalName(r)]))
-    origins.value = replacementOptions(
-      rows.map((r) => (names.has(r.id) ? { ...r, archived: false } : r)),
-      props.a.row.id,
-      (id) => names.get(id) ?? historyNames.get(id) ?? id.slice(-6),
-    )
-  } catch {
-    originError.value = true
-  }
+  const rows = await historyRows([], offset)
+  const names = new Map(props.pool.map((a) => [a.row.id, a.row.name]))
+  const historyNames = new Map(rows.map((r) => [r.id, historicalName(r)]))
+  return replacementOptions(
+    rows.map((r) => (names.has(r.id) ? { ...r, archived: false } : r)),
+    props.a.row.id,
+    (id) => names.get(id) ?? historyNames.get(id) ?? id.slice(-6),
+  )
 }
 const offset = -new Date().getTimezoneOffset()
 async function delivery() {
@@ -66,7 +83,6 @@ async function delivery() {
   loading.value = true
   try {
     entry.value = (await readDelivery([id], offset, false))[0]
-    if (!entry.value.purchase?.replaces) void loadOrigins()
   } catch {
     failed.value = true
   } finally {
@@ -98,7 +114,7 @@ function lock(v: boolean) {
       <small>当时快照 {{ stamp(receipt.before) }} → {{ stamp(receipt.observed) }}</small>
     </div>
     <ZSegmented v-if="!multi" v-model="tab" aria-label="账号详情" :options="sections" />
-    <div v-show="tab === '概况'" class="overview">
+    <div v-if="tab === '概况'" class="overview">
       <section class="quota-card">
         <div class="line">
           <b v-if="estimate"
@@ -128,6 +144,21 @@ function lock(v: boolean) {
         </div>
       </section>
       <template v-if="!multi">
+        <HourCells
+          v-if="usage && profile"
+          class="panel-spark"
+          :p="profile"
+          :cells="bars"
+          :peak="peak"
+          :end="end"
+          unit=" 次"
+          :interactive="false"
+        >
+          <div class="line">
+            <span>近 {{ span }} 小时 · {{ usage.partial ? '已读 ' : '' }}{{ num(count) }} 次</span
+            ><small>最近 {{ time(profile.last) }}</small>
+          </div>
+        </HourCells>
         <div v-if="profile && source" class="facts-grid">
           <div>
             请求 · 24h<b>{{ profile.requests ?? '—' }}</b>
@@ -139,7 +170,7 @@ function lock(v: boolean) {
             缓存命中<b>{{ profile.hit == null ? '—' : num(profile.hit) + '%' }}</b>
           </div>
           <div>
-            最近请求<b>{{ time(profile.last) }}</b>
+            近 7 天周期<b>{{ profile.cycles ?? 0 }} 个</b>
           </div>
           <div>
             周增量 · 7 天<b>{{ profile.seven == null ? '—' : num(profile.seven) + ' pp' }}</b>
@@ -150,6 +181,20 @@ function lock(v: boolean) {
             }}</b>
           </div>
         </div>
+        <dl v-if="finance" class="spend" aria-label="近 24 小时收支">
+          <div>
+            <dt>成本 · 24h</dt>
+            <dd>{{ amount(finance.cost, '¥') }}</dd>
+          </div>
+          <div>
+            <dt>共享补贴</dt>
+            <dd>{{ amount(finance.revenue, '¥') }}</dd>
+          </div>
+          <div>
+            <dt>净支出</dt>
+            <dd>{{ amount(finance.net, '¥') }}</dd>
+          </div>
+        </dl>
         <small v-if="rate" class="rate">{{ rate }}</small>
       </template>
       <details v-if="!multi" class="basis-panel">
@@ -180,7 +225,7 @@ function lock(v: boolean) {
         >查询此号额度</ZButton
       >
     </div>
-    <div v-if="tab === '技术信息'" class="stack">
+    <div v-if="tab === '技术信息'" class="technical">
       <dl class="metadata">
         <div>
           <dt>账号 ID</dt>
@@ -189,6 +234,10 @@ function lock(v: boolean) {
         <div>
           <dt>分组</dt>
           <dd>{{ a.row.groups?.join('、') || '无' }}</dd>
+        </div>
+        <div>
+          <dt>认证方式</dt>
+          <dd>{{ a.row.profile?.auth || '未知' }} · {{ a.row.enabled ? '启用' : '停用' }}</dd>
         </div>
         <div>
           <dt>认证状态</dt>
@@ -213,31 +262,48 @@ function lock(v: boolean) {
           <dd>{{ time(a.row.quota?.observed) }} {{ a.short.age }}</dd>
         </div>
       </dl>
-      <div v-for="k in windows" :key="k" class="quota-card">
-        <b>{{ label[k] }}</b>
-        <small v-for="(w, i) in a[k].raw" :key="i"
-          >{{ w.key }} · {{ w.window_seconds }} 秒 · 已用 {{ w.used_percent ?? '未知' }}%
-          {{ w.limit_reached ? '受限' : '' }} · {{ time(w.reset_at_ms) }}</small
-        >
-        <small v-if="a[k].history"
-          >历史缺口 {{ a[k].history?.gaps }} · 回退 {{ a[k].history?.rollbacks }} · 24h 增量
-          {{
-            a[k].history?.increases.length
-              ? num(a[k].history!.increases.reduce((sum, v) => sum + v[1], 0)) + ' 个百分点'
-              : '未知'
-          }}
-          {{ a[k].history?.readIncomplete ? '· 读取不完整' : '' }}
-          <template v-if="a[k].history?.mergedResets">
-            · 合并重置偏移 {{ a[k].history?.mergedResets }} 次</template
-          >
-          <template v-if="a[k].history?.omittedIncreases">
-            · 省略较早小时分组 {{ a[k].history?.omittedIncreases }} 段</template
-          >
-          <template v-if="a[k].history?.omittedEnds">
-            · 省略较早周期 {{ a[k].history?.omittedEnds }} 个</template
-          ></small
-        >
-      </div>
+      <section class="observations">
+        <b>原始额度观测</b>
+        <div class="sample muted">
+          <span>窗口</span><span>标识</span><span>已用</span><span>重置时刻</span>
+        </div>
+        <template v-for="k in windows" :key="k">
+          <div v-if="!a[k].raw.length" class="line">
+            <span>{{ label[k] }}</span
+            ><span>暂无读数</span>
+          </div>
+          <div class="sample" v-for="(w, i) in a[k].raw" :key="i">
+            <span :title="(w.window_seconds ?? '—') + ' 秒'">{{ label[k] }}</span
+            ><span>{{ w.key }}</span>
+            <b :class="{ warn: w.limit_reached }"
+              >{{ w.used_percent == null ? '—' : num(w.used_percent) + '%'
+              }}{{ w.limit_reached ? ' 受限' : '' }}</b
+            ><span>{{ time(w.reset_at_ms) }}</span>
+          </div>
+        </template>
+      </section>
+      <section class="issues">
+        <b>异常与读数变化</b>
+        <small v-if="!anomalies.length">{{ a.at ? '未见异常' : '暂无历史' }}</small>
+        <small v-for="s in anomalies" :key="s" class="warn">{{ s }}</small>
+        <details v-if="windows.some((k) => a[k].history)">
+          <summary>近 24 小时增量与异常周期</summary>
+          <template v-for="k in windows" :key="k">
+            <div class="line">
+              <span>{{ label[k] }}</span
+              ><span>{{
+                a[k].history?.increases.length
+                  ? num(a[k].history!.increases.reduce((sum, v) => sum + v[1], 0)) + ' 个百分点'
+                  : '暂无增量'
+              }}</span>
+            </div>
+            <div v-for="(item, i) in a[k].history?.ends.filter((v) => v[4])" :key="i" class="line">
+              <small>{{ time(item[0]) }}</small
+              ><span>{{ item[4] }}</span>
+            </div>
+          </template>
+        </details>
+      </section>
     </div>
     <div v-show="tab === '采购与交付'">
       <p v-if="loading">正在读取交付记录…</p>
@@ -245,16 +311,73 @@ function lock(v: boolean) {
       <Lifespan
         v-else-if="entry"
         :initial="entry"
-        :origins="origins"
-        @origin-updated="loadOrigins"
+        :load-origins="loadOrigins"
         @updated="entry = $event"
         @busy="lock"
       />
-      <ZButton v-if="originError" variant="link" @click="loadOrigins">重新读取补号候选</ZButton>
     </div>
   </article>
 </template>
 <style scoped>
+.panel-spark {
+  --spark-height: 30px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.spend {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px;
+  background: var(--tint);
+  border-radius: 8px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.spend dd {
+  margin: 3px 0 0;
+  font-weight: 600;
+  color: var(--fg);
+  font-size: 14px;
+}
+.spend div:last-child dd {
+  color: var(--accent);
+}
+.technical,
+.issues,
+.observations {
+  display: grid;
+  gap: 7px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.technical {
+  gap: 12px;
+}
+.technical small,
+.sample {
+  font-size: 12px;
+}
+.metadata dd {
+  text-align: right;
+}
+.technical .metadata > div {
+  padding: 6px 0;
+}
+.sample {
+  display: grid;
+  grid-template-columns: 0.7fr 1fr 0.9fr 1.25fr;
+  gap: 6px;
+  align-items: center;
+}
+.sample span:last-child {
+  text-align: right;
+}
+.issues summary {
+  cursor: pointer;
+  color: var(--accent);
+}
 .metadata {
   margin: 0;
 }

@@ -453,11 +453,15 @@ impl Ledger {
                 // Early settlement is a transfer of prepaid cost into the last
                 // day, not an additional payment.
                 let net = gross + p.events.iter().map(|(_, value)| value).sum::<f64>() - p.loss;
-                Some((
-                    id.as_str(),
-                    json!({"amount":(net*100.).round().max(0.)/100.,"elapsed":days,
-                "term":(last-p.start)/DAY,"estimated":self.inferred.contains(id)}),
-                ))
+                let mut summary = json!({"amount":(net*100.).round().max(0.)/100.,"elapsed":days,
+                    "term":(last-p.start)/DAY,"estimated":self.inferred.contains(id)});
+                if let Some(paid) = p.replacement_price {
+                    summary["replacement"] = json!(if paid == 0. { "free" } else { "paid" });
+                }
+                if p.closed {
+                    summary["closed"] = json!(true);
+                }
+                Some((id.as_str(), summary))
             })
             .collect()
     }
@@ -1014,7 +1018,14 @@ pub(crate) mod tests {
                 "a",
                 json!({"price":32,"days":24,"start":1,"last":4,"offset":480,"charges":[{"kind":"refund","amount":5,"day":6}]}),
             ),
-            ("b", json!({"price":0,"start":2,"offset":0})),
+            (
+                "b",
+                json!({"price":0,"start":2,"offset":0,"replaces":"old"}),
+            ),
+            (
+                "extra",
+                json!({"price":5,"start":2,"offset":0,"replaces":"another","charges":[{"kind":"refund","amount":5,"day":3}]}),
+            ),
             ("hidden", json!({"price":99,"start":2,"offset":0})),
             (
                 "renew",
@@ -1029,16 +1040,25 @@ pub(crate) mod tests {
             crate::lifespan::estimate(DAY, 0, None, 60., 30, 37 * DAY).unwrap(),
         );
         l.inferred.insert("auto".into());
-        let m = l.purchase_summary(&["a".into(), "auto".into(), "b".into(), "renew".into()]);
+        let m = l.purchase_summary(&[
+            "a".into(),
+            "auto".into(),
+            "b".into(),
+            "extra".into(),
+            "renew".into(),
+        ]);
         assert_eq!(
             m["a"],
-            json!({"amount":27.0,"elapsed":4,"term":24,"estimated":false})
+            json!({"amount":27.0,"elapsed":4,"term":24,"estimated":false,"closed":true})
         );
         assert_eq!(
             m["auto"],
             json!({"amount":60.0,"elapsed":37,"term":30,"estimated":true})
         );
         assert_eq!(m["b"]["amount"], 0.);
+        assert_eq!(m["b"]["replacement"], "free");
+        assert_eq!(m["extra"]["amount"], 0.);
+        assert_eq!(m["extra"]["replacement"], "paid");
         assert_eq!(m["renew"]["amount"], 97.);
         assert_eq!(m["renew"]["term"], 60);
         assert!(!m.contains_key("hidden"));

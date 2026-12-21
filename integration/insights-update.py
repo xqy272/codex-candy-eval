@@ -1,4 +1,4 @@
-"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.37."""
+"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.38."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 import hashlib
@@ -14,7 +14,7 @@ state = json.loads(state_path.read_text())
 plugin = "cloudops.codex-pool-insights"
 prefix = "/api/admin/plugins/"
 target = "x86_64-unknown-linux-gnu"
-old = ROOT / f"dist/{plugin}-1.4.37-{target}.tar.gz"
+old = ROOT / f"dist/{plugin}-1.4.38-{target}.tar.gz"
 version = json.loads((ROOT / "plugins/pool-insights/plugin.json").read_text())["version"]
 archive = ROOT / f"dist/{plugin}-{version}-{target}.tar.gz"
 payload = archive.read_bytes()
@@ -53,7 +53,7 @@ filters = {"items": [{"name":"Key fixture", "key":scope["clientKeyId"],"plan":"*
                        "group": snapshot["bindings"][0], "ids": [snapshot["rows"][0]["id"]]}], "version": None}
 code, result = client.route("api/views", filters)
 assert code == 200 and result["items"] == filters["items"]
-# Create the original v1.4.37 price record before the same-instance switch.
+# Create the original v1.4.38 price record before the same-instance switch.
 ids = [r["id"] for r in snapshot["rows"]]
 code, usage = client.route("api/usage", scope)
 assert code == 200
@@ -67,7 +67,7 @@ code, saved = client.route("api/rates", price_request)
 assert code == 200 and saved["version"] and saved["versions"][0]["config"] == config, (code, list(saved))
 assert client.route("api/rates", price_request)[0] == 409
 assert client.route("api/rates", {})[1] == saved
-# Register the real 1.4.37 record on G, then compare the same state after switching.
+# Register the real 1.4.38 record on G, then compare the same state after switching.
 legacy_req = dict(id=state["poolAccounts"]["G"],offset=480)
 code, legacy = client.route("api/lifespan",legacy_req)
 assert code==200
@@ -105,6 +105,11 @@ code, usage = client.route("api/usage", scope)
 assert code == 200 and len(usage["activity"]) == 3
 assert sum(sum(a["hours"]) for a in usage["activity"].values()) == 3
 assert all(a["succeeded"] == 1 for a in usage["activity"].values())
+for active in usage["activity"].values():
+    assert len(active["hours"]) == 24
+    issues = active["issues"]
+    assert all(0 <= int(i) < 24 and 0 <= sum(v) <= active["hours"][int(i)] for i,v in issues.items())
+    assert sum(active["hours"]) == active["succeeded"] + sum(map(sum,issues.values()))
 code, anomalies = client.route("api/usage", {**scope, "end": usage["end"],
     "anomalies": {"minimum": 100000, "offset": 0, "ids": [r["id"] for r in snapshot["rows"]]}})
 assert code == 200 and anomalies["anomalyCount"] == len(anomalies["anomalies"]) == 1
@@ -290,7 +295,7 @@ assert code == 200 and not cleared['data']['days'] and not cleared['data']['enab
 assert client.route('api/rates',{})[1]==saved
 code, summary=client.route('api/economics',{'ids':ids,'estimate':True})
 assert summary["registered"] == 1
-assert summary["purchases"][account] == dict(amount=65,elapsed=35,term=30,estimated=False)
+assert summary["purchases"][account] == dict(amount=65,elapsed=35,term=30,estimated=False,closed=True), summary["purchases"][account]
 assert set(summary["purchases"]) == set(summary["plans"])
 assert not client.route("api/economics",dict(ids=ids,estimate=True,**scope))[1]["purchases"]
 assert abs(summary["costs"][account] - (saved['versions'][-1]['config']['fixed']/30/3)) < 0.0001

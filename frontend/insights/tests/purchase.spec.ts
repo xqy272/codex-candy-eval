@@ -247,6 +247,8 @@ test('停用账号只填价格即可保存，追加两笔费用后读回，冲�
   await dialog.getByText('保存账号周期').click()
   await expect(dialog).toContainText('¥90.00')
   await expect(dialog).toContainText('¥9.00')
+  await expect(dialog.locator('.timeline-life .event')).toHaveCount(3)
+  await expect(dialog.locator('input')).toHaveCount(0)
   await page.screenshot({ path: '../.runtime/purchase27.png', fullPage: true })
   await dialog.getByText('编辑周期').click()
   await dialog.getByText('保存账号周期').click()
@@ -273,6 +275,9 @@ test('窄屏账号侧栏可直接登记，切换技术信息再返回保留输�
   await expect(dialog).toContainText('¥88.00')
   expect(await dialog.evaluate((n) => n.scrollWidth <= n.clientWidth + 1)).toBe(true)
   expect(await page.evaluate(() => (window as any).writes)).toMatchObject([{ price: 88, days: 30 }])
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await expect(dialog.locator('input')).toHaveCount(0)
+  await page.screenshot({ path: '../.runtime/delivery39.png', animations: 'disabled' })
 })
 
 test('实测延长时长不预填，补号与原号合并，迟到退款只抵一次', () => {
@@ -779,8 +784,10 @@ test('账号详情按需查找异常原号，保留在册与到期筛选', async
   await page.evaluate((base) => {
     const bridge = (window as any).codexProxyPlugin
     const request = bridge.request
-    bridge.request = async (req: any) =>
-      req.path === 'api/purchases'
+    ;(window as any).originReads = 0
+    bridge.request = async (req: any) => {
+      if (req.path === 'api/purchases') (window as any).originReads++
+      return req.path === 'api/purchases'
         ? {
             status: 200,
             body: new TextEncoder().encode(
@@ -803,11 +810,17 @@ test('账号详情按需查找异常原号，保留在册与到期筛选', async
             ).buffer,
           }
         : request(req)
+    }
   }, base)
   await page.locator('.profiles .account-link').first().click()
   await page.getByRole('radio', { name: '采购与交付' }).click()
+  await expect(page.getByRole('button', { name: '关联补号', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '修改价格', exact: true }).click()
+  await page.getByRole('button', { name: '取消', exact: true }).click()
+  expect(await page.evaluate(() => (window as any).originReads)).toBe(0)
   await page.getByRole('button', { name: '关联补号', exact: true }).click()
   await page.getByRole('combobox', { name: '补号关联' }).click()
   await expect(page.getByRole('option', { name: /4c53b4/ })).toBeVisible()
+  expect(await page.evaluate(() => (window as any).originReads)).toBe(1)
   await expect(page.getByRole('option', { name: /ea6d82/ })).toHaveCount(0)
 })

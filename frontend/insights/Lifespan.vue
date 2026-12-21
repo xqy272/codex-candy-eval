@@ -25,6 +25,7 @@ import Paged from './Paged.vue'
 const props = defineProps<{
   initial: LifeReport
   origins?: OriginOption[]
+  loadOrigins?: () => Promise<OriginOption[]>
 }>()
 const emit = defineEmits<{
   updated: [value: LifeReport]
@@ -33,21 +34,69 @@ const emit = defineEmits<{
 }>()
 const report = ref(props.initial)
 const stats = computed(() => lifeStats(report.value))
+const periodStart = computed(() => report.value.purchase?.start ?? stats.value.start)
+const elapsed = computed(() => {
+  const r = report.value
+  if (
+    r.purchase ||
+    r.closure ||
+    r.archived ||
+    stats.value.work == null ||
+    periodStart.value == null
+  )
+    return stats.value.elapsed
+  return Math.max(1, r.today - periodStart.value + 1)
+})
+const average = computed(() =>
+  elapsed.value && stats.value.work != null ? stats.value.work / elapsed.value : null,
+)
+const events = computed(() => {
+  const r = report.value,
+    p = r.purchase
+  const entries: { day: number; label: string; value?: number }[] = []
+  if (p) {
+    entries.push({
+      day: p.start,
+      label: p.replaces ? (p.price ? '补差价' : '免费补号') : '首购',
+      value: p.price,
+    })
+    if (p.cardCost) entries.push({ day: p.start, label: '历史卡费', value: p.cardCost })
+    for (const c of p.charges ?? [])
+      entries.push({
+        day: c.day,
+        label: chargeNames[c.kind],
+        value: c.kind === 'refund' ? -c.amount : c.amount,
+      })
+  } else if (stats.value.start != null)
+    entries.push({
+      day: stats.value.start,
+      label: stats.value.work != null ? '首购估算' : '首次成功',
+      value: stats.value.work ?? undefined,
+    })
+  const last = p?.last ?? r.closure?.last,
+    reason = p?.reason ?? r.closure?.reason
+  if (last != null) entries.push({ day: last, label: reason ? reasons[reason] : '已结束' })
+  return entries.reverse().sort((a, b) => b.day - a.day)
+})
+const more = ref(false)
+const latest = computed(() => (more.value ? events.value : events.value.slice(0, 3)))
 const draft = ref<Purchase>()
 const linking = ref(false)
+const candidates = ref<OriginOption[]>()
+const origins = computed(() => props.origins ?? candidates.value)
 const showExpired = ref(false)
 const lastOriginal = ref<string | null>(null)
 const cause = ref<NonNullable<Purchase['reason']>>('removed')
-const selectedOrigin = computed(() => props.origins?.find((o) => o.value === draft.value?.replaces))
+const selectedOrigin = computed(() => origins.value?.find((o) => o.value === draft.value?.replaces))
 const closing = computed(() =>
   selectedOrigin.value?.last === null ? selectedOrigin.value.row : null,
 )
 const visibleOrigins = computed(() =>
-  (props.origins ?? [])
+  (origins.value ?? [])
     .filter((o) => !o.expired || showExpired.value || o.value === draft.value?.replaces)
     .map(({ label, value }) => ({ label, value })),
 )
-const hasExpired = computed(() => props.origins?.some((o) => o.expired))
+const hasExpired = computed(() => origins.value?.some((o) => o.expired))
 const hasPreviousEnd = ref(false)
 const priceDays = ref(0)
 const from = ref(''),
@@ -205,7 +254,22 @@ function closeAccount(reason: 'expired' | 'banned') {
       : null
     : dateText(report.value.today)
 }
-function replaceAccount() {
+async function replaceAccount() {
+  if (props.loadOrigins) {
+    loading.value = true
+    try {
+      candidates.value = await props.loadOrigins()
+      if (!candidates.value.length) {
+        message.value = '暂无可关联的原号'
+        return
+      }
+    } catch {
+      message.value = '补号名单读取失败，请重试'
+      return
+    } finally {
+      loading.value = false
+    }
+  }
   edit()
   linking.value = true
 }
@@ -444,62 +508,6 @@ async function save() {
       >
       <small class="stable-id">账号 ID　{{ report.id }}</small>
     </section>
-    <div class="line">
-      <div>
-        <strong>{{
-          report.closure
-            ? '已确认结束'
-            : !report.purchase
-              ? report.archived
-                ? stats.work !== null
-                  ? '按设置价估算'
-                  : '采购待核对'
-                : '自动观测'
-              : report.purchase.last != null
-                ? '已确认结束'
-                : '持续统计中'
-        }}</strong>
-        <small
-          >{{
-            report.purchase
-              ? dateText(report.purchase.start)
-              : stats.start !== null
-                ? dateText(stats.start)
-                : '暂无成功记录'
-          }}
-          {{
-            report.purchase
-              ? '至 ' + (report.purchase.last != null ? dateText(report.purchase.last) : '今天')
-              : report.first != null
-                ? '· 按可见成功请求估算'
-                : ''
-          }}</small
-        >
-      </div>
-      <div class="controls" v-if="!draft && !error && !editingNote">
-        <template v-if="!report.purchase?.last && !report.closure">
-          <ZButton :disabled="loading" @click="closeAccount('expired')">确认到期</ZButton>
-          <ZButton :disabled="loading" @click="closeAccount('banned')">确认封禁</ZButton>
-        </template>
-        <ZButton v-if="origins?.length" :disabled="loading" @click="replaceAccount"
-          >关联补号</ZButton
-        >
-        <ZButton
-          v-if="!report.purchase?.last && !report.closure"
-          :disabled="loading"
-          @click="append('renewal')"
-          >追加续费</ZButton
-        >
-        <ZButton :disabled="loading" @click="append('refund')">登记退款</ZButton>
-        <ZButton type="primary" :disabled="loading" @click="edit">{{
-          report.purchase
-            ? '编辑周期'
-            : report.archived && stats.work === null
-              ? '补录采购'
-              : '修改价格'
-        }}</ZButton>
-      </div>
-    </div>
     <div class="line" v-if="error || message || loading" aria-live="polite">
       <span :class="{ warn: error || uncertain }">{{
         error || (loading ? '正在更新…' : message)
@@ -507,7 +515,7 @@ async function save() {
       <ZButton v-if="error || uncertain" :disabled="loading" @click="reload()">重新读取</ZButton>
     </div>
     <section v-if="draft" class="purchase stack" :inert="saving || loading">
-      <div v-if="origins && linking" class="stack">
+      <div v-if="origins && linking && !report.purchase?.replaces" class="stack">
         <div class="line">
           <strong>选择接替的原号</strong>
           <ZCheckbox v-if="hasExpired" v-model="showExpired"
@@ -752,12 +760,12 @@ async function save() {
         </div>
       </div>
     </section>
-    <template v-else-if="!error && (!recorded || report.purchase || report.end)">
-      <div class="summary">
+    <template v-else-if="!error && !editingNote && (!recorded || report.purchase || report.end)">
+      <div class="life-numbers">
         <div>
           <small>{{
             report.purchase
-              ? '累计投入'
+              ? '采购净投入'
               : report.formerPrice?.individual
                 ? '单号采购价'
                 : '单次采购估算'
@@ -765,59 +773,119 @@ async function save() {
           ><strong>{{ cost(stats.work) }}</strong>
         </div>
         <div>
-          <small>交付价值 · 现价 API</small
-          ><strong>{{ report.priced ? amount(report.reference ?? null) : '—' }}</strong
-          ><small>已计价 {{ num(report.priced ?? 0) }} / {{ num(report.usage) }} 条</small>
+          <small>{{ stats.ended ? '结算日均净投入' : '截至今日日均' }}</small
+          ><strong>{{ cost(average) }}</strong>
         </div>
         <div>
           <small>{{
-            stats.ended ? '结算日均净投入' : stats.extraActive ? '超期日均成本' : '预计日均成本'
+            report.purchase || report.closure || !report.archived ? '已用天数' : '观测跨度'
           }}</small
-          ><strong>{{ cost(stats.dailyRate) }}</strong
-          ><small>含空闲日</small>
+          ><strong>{{ elapsed == null ? '—' : elapsed + ' 天' }}</strong>
         </div>
       </div>
-      <small v-if="report.purchase"
-        >首笔 {{ cost(report.purchase.price) }} · 历史卡费 {{ cost(report.purchase.cardCost) }} ·
-        追加费用 {{ report.purchase.charges?.length ?? 0 }} 笔
-        <template v-if="!stats.ended && report.purchase.grace && stats.deadline !== null">
-          · 含预计挽留至 {{ dateText(stats.deadline) }}</template
+      <div class="line termline">
+        <span>{{
+          stats.ended
+            ? '已确认结束'
+            : report.purchase
+              ? '持续统计中'
+              : report.archived
+                ? '历史观测'
+                : '自动观测'
+        }}</span>
+        <span v-if="stats.agreed != null"
+          >{{ stats.ended ? '原计划至' : '预计至' }} {{ dateText(stats.agreed) }}</span
         >
-      </small>
-      <small v-if="report.purchase">
-        <template v-if="!stats.ended">截至今日日均投入 {{ cost(stats.calendarCost) }} · </template
-        >首购日摊 {{ cost(report.purchase.price / (report.purchase.days ?? 30)) }} · 首购按
-        {{ report.purchase.days ?? 30 }} 天估算 · 实付 {{ cost(gross(report.purchase)) }} · 已退款
-        {{ cost(refunds(report.purchase)) }} · 净投入 {{ cost(stats.work) }}
-        <template v-if="report.purchase.reason"> · {{ reasons[report.purchase.reason] }}</template>
-        <template v-if="report.purchase.replaces">
-          · 补号，原号尾号 {{ report.purchase.replaces.slice(-6) }}</template
+        <b
+          v-if="stats.days != null && stats.days > 0 && (!report.archived || stats.ended)"
+          class="extra-days"
+          >超期 {{ stats.days }} 天</b
         >
-      </small>
-      <small v-if="!report.purchase && stats.work !== null"
-        >按首次成功日和已保存价格估算一次采购，原计划
-        {{ report.defaults?.[1] ?? 30 }} 天。价格无变化时无需重复登记。</small
-      >
-      <small v-if="stats.agreed !== null">
-        {{ stats.ended ? '原计划至' : '预计至' }} {{ dateText(stats.agreed) }}
-        <template v-if="stats.ended && (stats.days ?? 0) > 0">
-          · 确认超期 {{ Math.max(0, stats.days ?? 0) }} 天</template
-        >
-        <template v-if="stats.extraActive">
-          · 末次成功在到期后第 {{ stats.extraActive }} 天</template
-        >
-      </small>
-      <details v-if="report.purchase?.charges?.length">
-        <summary>追加费用明细</summary>
-        <div class="line" v-for="(c, i) in report.purchase.charges" :key="i">
-          <span>{{ dateText(c.day) }} · {{ chargeNames[c.kind] }}</span
-          ><b>{{ c.kind === 'refund' ? '−' : '' }}{{ cost(c.amount) }}</b>
+      </div>
+      <div v-if="!(report.archived && report.partial)" class="delivery-facts">
+        <div>
+          <small>累计交付 Token</small
+          ><b>{{ report.tokens ? num(report.input + report.output) : '—' }}</b>
         </div>
-      </details>
+        <div>
+          <small>活跃天数</small><b>{{ report.active }} 天</b>
+        </div>
+        <div>
+          <small>成功请求</small><b>{{ num(report.success) }} / {{ num(report.requests) }}</b>
+        </div>
+        <div>
+          <small>现价 API 等价值</small
+          ><b>{{ report.priced ? amount(report.reference ?? null) : '—' }}</b>
+        </div>
+        <div v-if="!report.quotaDeferred">
+          <small>累计周额度</small
+          ><b>{{ stats.shares == null ? '—' : num(stats.shares) + ' 份' }}</b>
+        </div>
+        <div v-if="!report.quotaDeferred">
+          <small>每份周额度</small><b>{{ cost(stats.shareCost) }}</b>
+        </div>
+      </div>
+      <small v-if="report.tokens < report.usage || (report.priced ?? 0) < report.usage" class="warn"
+        >共 {{ num(report.usage) }} 条 · Token 完整 {{ num(report.tokens) }} · 已计价
+        {{ num(report.priced ?? 0) }}</small
+      >
+      <section v-if="events.length" class="timeline-life">
+        <div class="line">
+          <b>采购记录</b
+          ><ZButton size="small" v-if="events.length > 3" variant="link" @click="more = !more">{{
+            more ? '收起' : '全部 ' + events.length + ' 笔'
+          }}</ZButton>
+        </div>
+        <div
+          v-for="(event, i) in latest"
+          :key="i"
+          class="event"
+          :class="{ refund: (event.value ?? 0) < 0 }"
+        >
+          <time>{{ dateText(event.day) }}</time
+          ><span>{{ event.label }}</span
+          ><b v-if="event.value != null">{{ cost(event.value) }}</b>
+        </div>
+        <small v-if="report.purchase?.replaces"
+          >原号尾号 {{ report.purchase.replaces.slice(-6) }}</small
+        >
+      </section>
     </template>
+    <div class="controls aftercare" v-if="!draft && !error && !editingNote">
+      <template v-if="!report.purchase?.last && !report.closure">
+        <ZButton size="small" :disabled="loading" @click="closeAccount('expired')"
+          >确认到期</ZButton
+        >
+        <ZButton size="small" :disabled="loading" @click="closeAccount('banned')">确认封禁</ZButton>
+      </template>
+      <ZButton
+        size="small"
+        v-if="!report.purchase?.replaces && (loadOrigins || origins?.length)"
+        :disabled="loading"
+        @click="replaceAccount"
+        >关联补号</ZButton
+      >
+      <ZButton
+        size="small"
+        v-if="!report.purchase?.last && !report.closure"
+        :disabled="loading"
+        @click="append('renewal')"
+        >追加续费</ZButton
+      >
+      <ZButton size="small" :disabled="loading" @click="append('refund')">登记退款</ZButton>
+      <ZButton size="small" type="primary" :disabled="loading" @click="edit">{{
+        report.purchase
+          ? '编辑周期'
+          : report.archived && stats.work === null
+            ? '补录采购'
+            : '修改价格'
+      }}</ZButton>
+    </div>
+
     <small
       class="warn"
       v-if="
+        !draft &&
         (report.partial || report.quotaPartial || report.truncated) &&
         (!report.archived || report.end)
       "
@@ -833,43 +901,33 @@ async function save() {
             : ''
       }}</small
     >
-    <section v-if="!draft && !error && !(report.archived && report.partial)" class="facts">
-      <div>
-        <small>{{ report.purchase ? '登记跨度' : '观测跨度' }}</small
-        ><b>{{ stats.elapsed === null ? '—' : stats.elapsed + ' 天' }}</b>
-      </div>
-      <div>
-        <small>活跃天数</small><b>{{ report.active }} 天</b>
-      </div>
-      <div>
-        <small>成功请求</small><b>{{ num(report.success) }} / {{ num(report.requests) }}</b>
-      </div>
-      <div>
-        <small>交付 Token · 输入含缓存＋输出</small
-        ><b>{{ report.tokens ? num(report.input + report.output) : '—' }}</b>
-        <small>完整 {{ report.tokens }} / {{ report.usage }} 条</small>
-      </div>
-      <div v-if="!report.quotaDeferred">
-        <small>累计周额度</small
-        ><b>{{ stats.shares === null ? '—' : num(stats.shares) + ' 份' }}</b>
-      </div>
-      <div>
-        <small>每活跃日</small><b>{{ cost(stats.activeCost) }}</b>
-      </div>
-      <div v-if="!report.quotaDeferred">
-        <small>每份周额度</small><b>{{ cost(stats.shareCost) }}</b>
-      </div>
-      <div>
-        <small>CPR 记录金额</small><b>{{ report.known ? amount(report.usd) : '—' }}</b
-        ><small>{{ report.known }} / {{ report.usage }} 条</small>
-      </div>
-      <div>
-        <small>每 $1 记录金额</small><b>{{ amount(stats.perUSD, '¥', 4) }}</b>
-      </div>
-    </section>
-    <details v-if="!draft && !error && !(report.archived && report.partial)">
-      <summary>用量与周额度明细</summary>
+    <details
+      v-if="!draft && !error && !editingNote && (!recorded || report.purchase || report.end)"
+    >
+      <summary>费用与交付明细</summary>
       <div class="stack">
+        <small v-if="report.purchase"
+          >实付 {{ cost(gross(report.purchase)) }} · 退款 {{ cost(refunds(report.purchase)) }} ·
+          首购按 {{ report.purchase.days ?? 30 }} 天估算</small
+        >
+        <small v-if="report.purchase?.source || report.purchase?.batch"
+          >来源 {{ report.purchase?.source || '—' }} · 备注
+          {{ report.purchase?.batch || '—' }}</small
+        >
+        <small v-if="report.purchase?.grace && !stats.ended && stats.deadline != null"
+          >含预计挽留至 {{ dateText(stats.deadline) }}</small
+        >
+        <small v-if="!report.purchase && stats.work != null"
+          >按首次成功日和设置价估算一次采购，预计 {{ report.defaults?.[1] ?? 30 }} 天。</small
+        >
+        <small v-if="stats.extraActive">末次成功在到期后第 {{ stats.extraActive }} 天</small>
+        <small
+          >每活跃日 {{ cost(stats.activeCost) }} · 预计日均成本 {{ cost(stats.dailyRate) }}</small
+        >
+        <small
+          >CPR 记录金额 {{ report.known ? amount(report.usd) : '—' }} · {{ report.known }} /
+          {{ report.usage }} 条 · 每 $1 {{ amount(stats.perUSD, '¥', 4) }}</small
+        >
         <small>首次成功 {{ stamp(report.first) }} · 末次成功 {{ stamp(report.last) }}</small>
         <small
           >输入 {{ report.tokens ? num(report.input) : '—' }} · 输出
@@ -912,39 +970,83 @@ async function save() {
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
+.life.stack {
+  gap: 10px;
+}
 .life small {
   display: block;
   margin: 0;
-  font-size: 13px;
+  font-size: 12px;
   color: var(--muted);
 }
 .life .warn {
   color: var(--signal);
 }
-.summary,
-.facts,
+.life-numbers,
+.delivery-facts,
 .fields {
   display: grid;
-  gap: 14px;
+  gap: 10px;
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
-.summary,
+.life-numbers,
 .purchase {
   background: var(--tint);
-  padding: 16px;
-  border-radius: 12px;
+  padding: 12px;
+  border-radius: 10px;
 }
-.summary strong {
-  font-size: 1.35rem;
+.life-numbers strong {
   display: block;
-  margin: 4px 0;
+  font-size: 16px;
+  margin-top: 3px;
 }
-.summary > div:first-child strong {
+.life-numbers > div:first-child strong {
   color: var(--accent);
 }
-.facts {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  padding: 0 4px;
+.delivery-facts b {
+  display: block;
+  font-size: 13px;
+  margin-top: 2px;
+}
+.termline {
+  font-size: 12px;
+  gap: 5px;
+  color: var(--muted);
+}
+.timeline-life {
+  border-top: 1px solid var(--edge);
+  padding-top: 8px;
+  font-size: 13px;
+  display: grid;
+  gap: 5px;
+}
+.event {
+  display: grid;
+  grid-template-columns: 8px 82px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  min-height: 20px;
+}
+.event:before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.event time {
+  color: var(--muted);
+}
+.event.refund b,
+.extra-days {
+  color: var(--teal);
+}
+.event.refund:before {
+  background: var(--teal);
+}
+.aftercare {
+  gap: 5px;
 }
 .fields {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
@@ -976,20 +1078,14 @@ details[open] > summary {
   margin-bottom: 12px;
 }
 @container (max-width:570px) {
-  .summary,
-  .facts {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   .extra {
     grid-template-columns: minmax(0, 1fr);
   }
-  .summary strong {
-    font-size: 1rem;
-  }
 }
 @container (max-width:360px) {
-  .summary {
-    grid-template-columns: minmax(0, 1fr);
+  .life-numbers,
+  .delivery-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .purchase {
     padding: 10px;

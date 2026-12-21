@@ -10,14 +10,56 @@ export type View = {
   ids: string[]
 }
 export type Series = Period | 'requests'
-export type Cell = { value: number | null; reset: boolean }
-export function series(a: Account, k: Series, end: number, usage?: Usage) {
-  const cells: Cell[] = Array.from({ length: 24 }, () => ({ value: null, reset: false }))
-  const index = (t: number) => Math.floor((t - end) / hour) + 24
+export type Cell = { value: number | null; reset: boolean; ok?: number; failed?: number }
+
+export function requestWindow(usage: Usage | undefined, hours: number) {
+  const activity = Object.entries(usage?.activity ?? {})
+  const data = new Map<
+    string,
+    { count: number; ok: number | null; failed: number | null; peak: number }
+  >()
+  let total = 0
+  for (const [id, a] of activity) {
+    let count = 0,
+      peak = 0
+    for (let i = 24 - hours; i < 24; i++) {
+      const value = a.hours[i] ?? 0
+      count += value
+      peak = Math.max(peak, value)
+    }
+    let failed = 0,
+      pending = 0
+    for (const [i, [bad, active]] of Object.entries(a.issues ?? {})) {
+      if (Number(i) >= 24 - hours) {
+        failed += bad
+        pending += active
+      }
+    }
+    total += count
+    data.set(id, {
+      count,
+      peak,
+      ok: a.issues ? count - failed - pending : hours === 24 ? a.succeeded : null,
+      failed: a.issues ? failed : null,
+    })
+  }
+  return { total, data }
+}
+export function series(a: Account, k: Series, end: number, usage?: Usage, hours = 24) {
+  const cells: Cell[] = Array.from({ length: hours }, () => ({ value: null, reset: false }))
+  const index = (t: number) => Math.floor((t - end) / hour) + hours
   if (k === 'requests') {
-    const counts = usage?.activity?.[a.row.id]?.hours
-    cells.forEach((cell, i) => {
-      cell.value = counts?.[i] ?? (usage && !usage.partial ? 0 : null)
+    const activity = usage?.activity?.[a.row.id]
+    const counts = activity?.hours
+    cells.forEach((cell, offset) => {
+      const i = offset + 24 - hours
+      const count = counts?.[i] ?? 0
+      cell.value = count || (usage && !usage.partial ? 0 : null)
+      if (activity?.issues && cell.value != null) {
+        const [bad, pending] = activity.issues[i] ?? [0, 0]
+        cell.ok = count - bad - pending
+        cell.failed = bad
+      }
     })
   } else {
     const h = a[k].history

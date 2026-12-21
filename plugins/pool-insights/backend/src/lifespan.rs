@@ -291,6 +291,10 @@ pub struct Allocation {
     pub terms: Vec<(i64, i64, f64)>,
     pub events: Vec<(i64, f64)>,
     pub loss: f64,
+    #[serde(skip)]
+    pub replacement_price: Option<f64>,
+    #[serde(skip)]
+    pub closed: bool,
 }
 impl Allocation {
     pub fn amount(&self, start: i64, end: i64, events: bool) -> f64 {
@@ -317,6 +321,8 @@ impl Purchase {
         let end = at(self.last.unwrap_or_else(|| day(now, self.offset)) + 1);
         let mut a = Allocation {
             start: at(self.start),
+            replacement_price: self.replaces.as_ref().map(|_| self.price),
+            closed: self.last.is_some(),
             end,
             ..Default::default()
         };

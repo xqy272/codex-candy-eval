@@ -8,13 +8,18 @@ const props = defineProps<{
   period: Period
   limit?: Limit
   end: number
-  mobile?: boolean
-  moneyOnly?: boolean
+  absolute?: boolean
 }>()
 const w = computed(() => props.account[props.period])
 const info = computed(() => (w.value.applies === false ? undefined : props.limit?.[props.period]))
-const usd = (value: number | null) =>
-  value == null ? '—' : amount(value, '$', Number.isInteger(value) ? 0 : 2)
+function usd(n: number | null) {
+  if (n == null) return '—'
+  if (n >= 1000)
+    return new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(
+      n,
+    )
+  return n.toFixed(2)
+}
 const windowName = computed(() => (props.period === 'short' ? '5 小时' : '7 天'))
 const percent = computed(() => {
   const left = w.value.left ?? w.value.previous
@@ -33,129 +38,173 @@ const usable = computed(() =>
 )
 const countdown = computed(() => {
   const m = Math.ceil(((w.value.reset ?? 0) - props.end) / 60000)
-  return m <= 0
-    ? ''
-    : m >= 1440
-      ? Math.floor(m / 1440) + '天' + (m % 1440 >= 60 ? Math.floor((m % 1440) / 60) + '时' : '')
-      : m >= 60
-        ? Math.floor(m / 60) + '时' + (m % 60 ? (m % 60) + '分' : '')
-        : m + '分'
+  if (w.value.applies === false) return '不适用'
+  if (m <= 0 || w.value.left === null) return '—'
+  if (props.absolute) return time(w.value.reset)
+  const h = Math.floor(m / 60)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return h >= 24
+    ? Math.floor(h / 24) + 'd ' + pad(h % 24) + 'h'
+    : h
+      ? h + 'h ' + pad(m % 60) + 'm'
+      : m + 'm'
 })
 </script>
 <template>
   <div
-    v-if="!moneyOnly"
-    class="window-balance"
-    :data-period="period"
-    :class="{
-      'window-urgent': w.limited || (w.left != null && w.left <= 10),
-      'window-faded': w.left == null,
-    }"
-    :aria-label="windowName + '剩余 ' + percent"
-    :title="
-      windowName +
-      ' · ' +
-      (w.reason || w.basis || '剩余') +
-      ' ' +
-      (w.left == null ? '' : num(w.left) + '%')
-    "
+    class="window-pair"
+    :class="{ urgent: w.limited || (w.left != null && w.left <= 10), faded: w.left == null }"
   >
-    <b :title="w.basis">{{ percent }}</b>
-    <div v-if="w.left !== null" class="limit-bar" :class="{ low: (usable ?? 0) <= 10 }">
-      <i :style="{ width: usable + '%' }"></i>
-      <i
-        v-if="usable != null && usable < w.left"
-        class="restricted"
-        :style="{ width: w.left - usable + '%' }"
-      ></i>
+    <div
+      class="window-balance"
+      :data-period="period"
+      :aria-label="windowName + '剩余 ' + percent"
+      :title="
+        [
+          windowName,
+          w.reason || w.basis,
+          w.left == null ? w.age : num(w.left) + '% 剩余',
+          w.reset ? '重置 ' + time(w.reset) : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      "
+    >
+      <div class="limit-bar" aria-hidden="true">
+        <i :style="{ width: (usable ?? 0) + '%' }" />
+        <i
+          v-if="usable != null && w.left != null && usable < w.left"
+          class="restricted"
+          :style="{ width: w.left - usable + '%' }"
+        />
+      </div>
+      <b :title="w.basis">{{ percent }}</b
+      ><time>{{ countdown }}</time>
     </div>
-    <div v-else class="limit-bar unknown" aria-hidden="true"></div>
-    <small :title="w.reset ? '预计重置 ' + time(w.reset) : w.reason">{{
-      w.left === null ? w.age : countdown || '—'
-    }}</small>
-  </div>
-  <span
-    v-if="moneyOnly || mobile"
-    class="window-money"
-    :data-period="period"
-    :aria-label="windowName + '已用 / 预计满额'"
-    :title="
-      windowName +
-      ' · ' +
-      (info
-        ? info.source +
-          ' · ' +
-          (info.missing ? '部分计价' : '已计价') +
-          ' ' +
-          amount(info.used) +
-          ' / 预计满额 ' +
-          amount(info.full)
-        : w.applies === false
-          ? '无此窗口'
+    <span
+      class="window-money"
+      :data-period="period"
+      :title="
+        windowName +
+        ' · ' +
+        (info
+          ? info.source +
+            ' · ' +
+            (info.missing ? '部分计价' : '已计价') +
+            ' ' +
+            amount(info.used) +
+            ' / 预计满额 ' +
+            amount(info.full)
           : '暂无窗口估值')
-    "
-  >
-    <template v-if="info">
-      <b><sup v-if="info.missing" aria-label="部分计价">*</sup>{{ usd(info.used) }}</b
-      ><span class="divider">/</span
-      ><span>{{ info.full === null ? '—' : '≈' + usd(info.full) }}</span>
-    </template>
-    <template v-else>—</template>
-  </span>
+      "
+    >
+      <template v-if="info"
+        ><b><sup v-if="info.missing" aria-label="部分计价">*</sup>{{ usd(info.used) }}</b
+        ><i>/</i><span>{{ usd(info.full) }}</span></template
+      >
+      <template v-else>—</template>
+    </span>
+  </div>
 </template>
 <style scoped>
-.window-balance[data-period] {
-  grid-template-columns: 54px minmax(26px, 88px) minmax(59px, auto);
-  grid-template-rows: 18px;
-  gap: 5px;
+.window-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(94px, 8.3vw, 125px);
   align-items: center;
+  min-width: 0;
+  border-radius: 6px;
+  background: var(--tint);
   white-space: nowrap;
   font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-.window-balance b {
-  text-align: right;
-  font-weight: 580;
-}
-.window-balance small {
-  text-align: right;
-}
-.window-urgent b {
-  color: var(--signal);
-}
-.window-faded b {
-  color: var(--muted);
-}
-.window-money {
-  display: flex;
-  gap: 4px;
-  align-items: center;
-  white-space: nowrap;
-  color: var(--muted);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-.window-money b {
-  font-weight: 550;
   color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  --fill: var(--teal);
 }
+.window-pair.urgent {
+  --fill: var(--signal);
+}
+.window-pair.faded {
+  --fill: var(--muted);
+}
+.window-pair .window-balance[data-period] {
+  display: flex;
+  position: relative;
+  isolation: isolate;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  padding: 0 clamp(5px, 0.56vw, 10px);
+  height: 23px;
+  min-width: 0;
+}
+.window-pair .limit-bar {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  opacity: 0.23;
+  z-index: -1;
+  border-radius: 5px;
+}
+.window-pair .limit-bar i:first-child {
+  background: var(--fill);
+}
+.faded .limit-bar {
+  background: repeating-linear-gradient(125deg, transparent 0 4px, var(--edge) 4px 6px);
+}
+.window-pair b {
+  font-weight: 610;
+}
+.urgent .window-balance b,
 .window-money sup {
   color: var(--signal);
-  font-weight: 700;
-  font-size: 11px;
-  top: -0.2em;
 }
-.divider {
-  opacity: 0.6;
+.faded .window-balance {
+  color: var(--muted);
 }
-@media (max-width: 1150px) {
-  .window-money {
+time {
+  font-size: 11.5px;
+  color: color-mix(in srgb, var(--fg) 78%, var(--panel));
+}
+.window-money {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 0 6px 6px 0;
+  background: color-mix(in srgb, var(--signal) 9%, var(--panel));
+  font-size: 11.5px;
+}
+.window-money i,
+.window-money span {
+  color: var(--muted);
+  font-style: normal;
+}
+.window-money i {
+  opacity: 0.72;
+}
+@media (max-width: 1110px) {
+  .window-pair {
+    font-size: 11.5px;
+    grid-template-columns: minmax(0, 1fr) 88px;
+  }
+  .window-pair .window-balance[data-period] {
+    padding: 0 4px;
+  }
+  .window-money,
+  time {
     font-size: 11px;
     gap: 2px;
   }
-  .window-balance[data-period] {
-    grid-template-columns: 48px minmax(22px, 76px) 60px;
-    font-size: 11px;
+}
+@media (max-width: 560px) {
+  .window-pair {
+    grid-template-columns: 1fr;
+  }
+  .window-money {
+    border-radius: 0 0 5px 5px;
+    line-height: 18px;
   }
 }
 </style>

@@ -13,7 +13,12 @@ export type Counts = {
   input: number
   cached: number
 }
-export type Activity = { last: number; succeeded: number; hours: number[] }
+export type Activity = {
+  last: number
+  succeeded: number
+  hours: number[]
+  issues?: Record<number, [failed: number, pending: number]>
+}
 export type Usage = {
   activity?: Record<string, Activity>
   total: Counts

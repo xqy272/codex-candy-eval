@@ -51,6 +51,31 @@ struct Activity {
     last: i64,
     succeeded: u64,
     hours: [u64; 24],
+    // Sparse exceptions keyed by the existing rolling hour. Most requests
+    // succeed, so the common case needs no extra buckets.
+    issues: BTreeMap<usize, [u32; 2]>,
+}
+
+impl Activity {
+    fn record(&mut self, d: &UsageRecordData, end: i64) {
+        let at = d.started_at_ms;
+        if !(end - DAY..end).contains(&at) {
+            return;
+        }
+        let success = d.outcome == UsageOutcome::Succeeded;
+        self.last = self.last.max(at);
+        self.succeeded += u64::from(success);
+        let i = ((at - (end - DAY)) / HOUR) as usize;
+        self.hours[i] += 1;
+        if !success {
+            let [failed, pending] = self.issues.entry(i).or_default();
+            if d.outcome == UsageOutcome::Running {
+                *pending += 1
+            } else {
+                *failed += 1
+            }
+        }
+    }
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -96,13 +121,10 @@ impl Scan {
             .cloned()
             .unwrap_or_default();
         if r.request_counted && !account.is_empty() {
-            let a = self.activity.entry(account.clone()).or_default();
-            a.last = a.last.max(d.started_at_ms);
-            a.succeeded += u64::from(matches!(d.outcome, UsageOutcome::Succeeded));
-            let slot = (d.started_at_ms - (end - DAY)).div_euclid(HOUR);
-            if let Some(hour) = a.hours.get_mut(slot as usize) {
-                *hour += 1
-            }
+            self.activity
+                .entry(account.clone())
+                .or_default()
+                .record(d, end);
         }
         let size = match d.tokens.input_tokens.map(|v| v.0) {
             None => 0,
@@ -425,6 +447,31 @@ pub async fn analyze(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rolling_hours_exclude_the_cutoff_and_pending_is_not_failed() {
+        let mut a = Activity::default();
+        let end = DAY + 12345;
+        for (ago, outcome) in [
+            (12 * HOUR + 1, UsageOutcome::Succeeded),
+            (12 * HOUR, UsageOutcome::Failed),
+            (12 * HOUR - HOUR / 4, UsageOutcome::Cancelled),
+            (1, UsageOutcome::Running),
+            (2, UsageOutcome::Succeeded),
+            (3, UsageOutcome::Incomplete),
+            (0, UsageOutcome::Succeeded),
+        ] {
+            let mut d = crate::pricing::tests::request(end - ago);
+            d.outcome = outcome;
+            a.record(&d, end);
+        }
+        assert_eq!(a.hours.iter().sum::<u64>(), 6);
+        assert_eq!(a.succeeded, 2);
+        assert_eq!(a.hours[11], 1);
+        assert_eq!(a.hours[12], 2);
+        assert_eq!(a.hours[23], 3);
+        assert_eq!(a.issues, BTreeMap::from([(12, [2, 0]), (23, [1, 1])]));
+        assert_eq!(a.last, end - 1);
+    }
     #[test]
     fn eligibility_and_weighted_inputs() {
         let mut scan = Scan::default();

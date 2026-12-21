@@ -110,7 +110,17 @@ export type Report = {
   plans: Record<string, string>
   groups: { id: string; model: string; key: string; stats: Amounts }[]
   participation?: Record<string, [number, number]>
-  purchases?: Record<string, { amount: number; elapsed: number; term: number; estimated: boolean }>
+  purchases?: Record<
+    string,
+    {
+      amount: number
+      elapsed: number
+      term: number
+      estimated: boolean
+      replacement?: 'free' | 'paid'
+      closed?: boolean
+    }
+  >
   costs: Record<string, number | null>
   samples: Sample[]
   coverage: {
@@ -196,6 +206,14 @@ export function unitCosts(cost: number | null, stats: Amounts, complete: boolean
     value: valid && cost > 0 ? stats.reference / cost : null,
   }
 }
+export function accountTotals(r: Report, scoped: boolean) {
+  const byAccount = byGroup(r.groups, (g) => g.id)
+  return Object.keys(r.plans).map((id) => {
+    const stats = total((byAccount.get(id) ?? []).map((g) => g.stats))
+    const cost = scoped || r.partial ? null : (r.costs[id] ?? null)
+    return { id, stats, cost }
+  })
+}
 export function economics(r: Report, scoped: boolean) {
   const all = total([...r.groups.map((g) => g.stats), ...(r.past && !scoped ? [r.past] : [])])
   const revenueGap = r.retiredRevenueGap ?? r.retiredGap
@@ -208,12 +226,7 @@ export function economics(r: Report, scoped: boolean) {
     !r.missingProfiles &&
     all.count === all.priced
   const retired = scoped || r.partial ? 0 : (r.retiredCost ?? 0) + (r.commonCost ?? 0)
-  const byAccount = byGroup(r.groups, (g) => g.id)
-  const accounts = Object.keys(r.plans).map((id) => {
-    const stats = total((byAccount.get(id) ?? []).map((g) => g.stats))
-    const cost = scoped || r.partial ? null : (r.costs[id] ?? null)
-    return { id, stats, cost }
-  })
+  const accounts = accountTotals(r, scoped)
   const ready =
     accounts.length > 0 && !r.past?.count && complete && accounts.every((a) => a.cost !== null)
   const cost =

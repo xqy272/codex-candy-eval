@@ -373,6 +373,7 @@ const schedule = computed(() => {
   return [...items].sort((a, b) => a[0] - b[0])
 })
 const dialog = ref<{ focus: () => void }>()
+const accountTable = ref<InstanceType<typeof Accounts>>()
 const drawer = ref(false),
   title = ref(''),
   ids = ref(new Set<string>()),
@@ -1166,6 +1167,7 @@ function queryMissing() {
       @show="show"
     />
     <Accounts
+      ref="accountTable"
       :now="Math.max(end, now)"
       :scope="scope"
       v-else-if="tab === '账号'"
@@ -1390,6 +1392,10 @@ function queryMissing() {
         :key="a.row.id"
         :a="a"
         :pool="accounts"
+        :finance="accountTable?.financial(a.row.id)"
+        :usage="usage"
+        :span="Number(accountTable?.span ?? 12)"
+        :end="end"
         :profile="lookup.get(a.row.id)"
         :estimate="estimates.get(a.row.id)"
         :reason="reason(a)"
