@@ -65,6 +65,10 @@ export type Performance = {
   cache: number | null
 }
 export type Report = {
+  adjustments?: number
+  retiredCost?: number
+  retiredCount?: number
+  retiredGap?: boolean
   registered?: number
   traffic?: Performance
   hourly?: Record<number, Performance>
@@ -169,7 +173,8 @@ export function unitCosts(cost: number | null, stats: Amounts, complete: boolean
 }
 export function economics(r: Report, scoped: boolean) {
   const all = total(r.groups.map((g) => g.stats))
-  const complete = !r.partial && !r.missingProfiles && all.count === all.priced
+  const complete = !r.retiredGap && !r.partial && !r.missingProfiles && all.count === all.priced
+  const retired = scoped || r.partial ? 0 : (r.retiredCost ?? 0)
   const byAccount = byGroup(r.groups, (g) => g.id)
   const accounts = Object.keys(r.plans).map((id) => {
     const stats = total((byAccount.get(id) ?? []).map((g) => g.stats))
@@ -178,8 +183,8 @@ export function economics(r: Report, scoped: boolean) {
   })
   const ready = accounts.length > 0 && complete && accounts.every((a) => a.cost !== null)
   const cost =
-    accounts.length && !r.missingProfiles && accounts.every((a) => a.cost !== null)
-      ? accounts.reduce((s, a) => s + a.cost!, 0)
+    accounts.length && !r.retiredGap && !r.missingProfiles && accounts.every((a) => a.cost !== null)
+      ? accounts.reduce((s, a) => s + a.cost!, retired)
       : null
   const recorded = accounts.flatMap((a) => {
     const part = r.participation?.[a.id]
@@ -191,8 +196,9 @@ export function economics(r: Report, scoped: boolean) {
           ? []
           : [a.cost]
   })
-  const knownCost = recorded.length ? recorded.reduce((s, n) => s + n, 0) : null
+  const knownCost = recorded.length || retired ? recorded.reduce((s, n) => s + n, retired) : null
   const revenueReady =
+    !r.retiredGap &&
     r.version !== null &&
     !r.partial &&
     !r.missingProfiles &&
@@ -214,12 +220,12 @@ export function economics(r: Report, scoped: boolean) {
       }
       return { id, stats, cost: share }
     })
-  const idle = ready ? accounts.reduce((s, a) => s + (a.stats.base ? 0 : a.cost!), 0) : null
+  const idle = ready ? accounts.reduce((s, a) => s + (a.stats.base ? 0 : a.cost!), retired) : null
   const keys = allocated('key')
   const models = allocated('model')
   const units = unitCosts(cost, all, complete)
   return {
-    ...personal(all, cost, r.version !== null, !r.partial && !r.missingProfiles),
+    ...personal(all, cost, r.version !== null, !r.retiredGap && !r.partial && !r.missingProfiles),
     all,
     complete,
     knownCost,

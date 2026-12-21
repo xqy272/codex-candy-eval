@@ -1,5 +1,6 @@
 #[path = "../../../../shared/accounts.rs"]
 mod accounts;
+mod archive;
 mod background;
 mod economics;
 mod history;
@@ -42,6 +43,7 @@ fn registration() -> ManagementRegistration {
             "research",
             "rates",
             "journal",
+            "purchases",
         ]
         .map(|path| ManagementRoute {
             method: "POST".into(),
@@ -135,7 +137,12 @@ async fn dispatch(
     if path == "api/views" {
         return views::handle(host, &call.payload).await;
     }
+    if path == "api/purchases" {
+        let _guard = lock.lock().await;
+        return archive::list(host, &call.payload).await;
+    }
     if path == "api/rates" {
+        let _guard = lock.lock().await;
         let reply = pricing::handle(host, &call.payload).await;
         if reply.is_ok() && !call.payload.eq(b"{}") {
             cache.clear().await;
@@ -143,6 +150,16 @@ async fn dispatch(
         return reply;
     }
     if path == "api/lifespan" {
+        if serde_json::from_slice::<Value>(&call.payload)
+            .map_err(|_| invalid())?
+            .get("purchase")
+            .is_some()
+        {
+            let _guard = lock.lock().await;
+            let reply = lifespan::handle(host, &call.payload).await;
+            cache.clear().await;
+            return reply;
+        }
         return lifespan::handle(host, &call.payload).await;
     }
     if path == "api/refresh" {
@@ -246,6 +263,7 @@ async fn query(
     match path {
         "api/economics" | "api/trends" | "api/research" => {
             let ids = q.ids.ok_or_else(invalid)?;
+            let full = all_keys && ids.len() == rows.len();
             rows.retain(|a| ids.contains(&a.account_id));
             if rows.len() != ids.len() || ids.len() > 1000 {
                 return Err(invalid());
@@ -285,7 +303,7 @@ async fn query(
                 if q.current == Some(true) {
                     economics::Basis::Current
                 } else if q.estimate == Some(true) {
-                    economics::Basis::Estimate
+                    economics::Basis::Estimate(full)
                 } else {
                     economics::Basis::History
                 },

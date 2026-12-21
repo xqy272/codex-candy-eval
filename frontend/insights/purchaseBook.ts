@@ -1,0 +1,169 @@
+import { gross, refunds, lifeStats, type LifeReport } from './lifespan'
+import { byGroup } from './economics'
+
+export function purchaseGroups(rows: LifeReport[]) {
+  const known = new Map(rows.map((r) => [r.id, r]))
+  function original(r: LifeReport) {
+    const seen = new Set<string>()
+    while (r.purchase?.replaces && !seen.has(r.id)) {
+      seen.add(r.id)
+      const original = known.get(r.purchase.replaces)
+      if (!original) break
+      r = original
+    }
+    return r
+  }
+  return [
+    ...byGroup(
+      rows.filter((r) => r.purchase),
+      (r) => original(r).id,
+    ),
+  ].map(([id, items]) => {
+    const root = known.get(id)!
+    return { id, root, items, stats: purchaseTotals(items) }
+  })
+}
+export function purchaseTotals(rows: LifeReport[]) {
+  let input = 0,
+    output = 0,
+    tokenRecords = 0,
+    usage = 0,
+    missingUsage = 0,
+    paid = 0,
+    returned = 0,
+    loss = 0,
+    replacements = 0,
+    ended = 0,
+    banned = 0,
+    extra = 0,
+    missing = 0,
+    points = 0,
+    value = 0,
+    unpriced = 0,
+    active = 0
+  const periods = [0, 0, 0],
+    plans = new Set<string>()
+  for (const r of rows) {
+    const p = r.purchase
+    if (!p) continue
+    paid += gross(p)
+    returned += refunds(p)
+    loss += r.loss ?? 0
+    if (p.replaces) replacements++
+    if (p.last != null) ended++
+    if (p.reason === 'banned') banned++
+    const stats = lifeStats(r)
+    extra += Math.max(0, (p.last != null ? stats.days : stats.extraActive) ?? 0)
+    periods.forEach((_, i) => (periods[i] += r.periods?.[i] ?? 0))
+    if (r.partial || r.truncated || r.archiveError) missingUsage++
+    else {
+      active += r.active
+      input += r.input
+      output += r.output
+      tokenRecords += r.tokens
+      usage += r.usage
+      value += r.reference ?? 0
+      unpriced += r.usage - (r.priced ?? 0)
+    }
+    if (r.quotaPartial || r.truncated || r.archiveError || !r.cycles.length) {
+      missing++
+      continue
+    }
+    for (const c of r.cycles) {
+      plans.add(c.plan)
+      points += c.points
+    }
+  }
+  const net = paid - returned
+  const comparable =
+    !missing && plans.size === 1 && !plans.has('') && !plans.has('unknown') && points > 0
+  return {
+    input,
+    output,
+    usage,
+    tokenRecords,
+    missingUsage,
+    paid,
+    returned,
+    net,
+    loss,
+    ended,
+    banned,
+    extra,
+    periods,
+    replacements,
+    missing,
+    active,
+    shares: comparable ? points / 100 : null,
+    unit: comparable ? (net * 100) / points : null,
+    million:
+      !missingUsage && usage === tokenRecords && input + output > 0
+        ? (net * 1e6) / (input + output)
+        : null,
+    hundred: !missingUsage && !unpriced && value > 0 ? (net * 100) / value : null,
+  }
+}
+
+// Only cluster events with overlapping observation intervals and the same plan.
+// An isolated schedule correction is never treated as a free or paid refill.
+export function resetGroups(rows: LifeReport[]) {
+  const events = rows
+    .flatMap((r) => (r.resets ?? []).map((e) => ({ ...e, id: r.id })))
+    .sort((a, b) => a.at - b.at)
+  const groups: { plan: string; at: number; events: typeof events; restored: number }[] = []
+  for (const e of events) {
+    const group = groups.find(
+      (g) =>
+        g.plan === e.plan &&
+        e.restored != null &&
+        g.events[0].restored != null &&
+        e.at - g.at <= 30 * 60000 &&
+        e.from < g.at &&
+        !g.events.some((x) => x.id === e.id),
+    )
+    if (group) {
+      group.events.push(e)
+      group.restored += e.restored ?? 0
+    } else groups.push({ at: e.at, plan: e.plan, events: [e], restored: e.restored ?? 0 })
+  }
+  return groups.reverse()
+}
+export function survival(rows: LifeReport[], days: number) {
+  let eligible = 0,
+    reached = 0
+  for (const r of rows) {
+    const p = r.purchase
+    if (!p || p.replaces || r.today - p.start + 1 < days) continue
+    const observed =
+      p.last ?? (r.last == null ? null : Math.floor((r.last + r.offset * 60000) / 86400000))
+    if (observed === null || (p.last == null && observed - p.start + 1 < days)) continue
+    eligible++
+    if (observed - p.start + 1 >= days) reached++
+  }
+  return { days, reached, eligible }
+}
+
+export function dailyCosts(rows: LifeReport[]) {
+  const cutoff = rows[0]?.asOf
+  if (!cutoff) return []
+  return Array.from({ length: 30 }, (_, i) => {
+    const end = cutoff - i * 86400000
+    let base = 0,
+      adjustment = 0,
+      covered = 0
+    for (const r of rows) {
+      const pair = r.daily?.[29 - i]
+      if (!pair) continue
+      base += pair[0]
+      adjustment += pair[1]
+      if (
+        r.purchase &&
+        (r.purchase.start - r.offset / 1440) * 86400000 < end &&
+        (r.purchase.last === null ||
+          (r.purchase.last + 1 - r.offset / 1440) * 86400000 > end - 86400000)
+      )
+        covered++
+    }
+    return { end, base, adjustment, covered, total: base + adjustment }
+  })
+}

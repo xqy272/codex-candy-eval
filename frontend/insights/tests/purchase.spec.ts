@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test'
 import { dayMs, lifeStats, newPurchase, invested, type LifeReport } from '../lifespan'
+import { purchaseGroups, purchaseTotals, resetGroups, survival, dailyCosts } from '../purchaseBook'
 const base: LifeReport = {
   id: 'sample',
   today: 100,
@@ -29,11 +30,11 @@ const base: LifeReport = {
   quotaPartial: false,
 }
 
-test('未填期限不推断到期，首次成功日按账号时区取值', () => {
+test('默认按 30 天估算，首次成功日按账号时区取值', () => {
   const p = newPurchase(base)
-  expect(p).toMatchObject({ start: 100, price: 60, days: null, last: null })
+  expect(p).toMatchObject({ start: 100, price: 60, days: 30, last: null })
   expect(lifeStats({ ...base, purchase: p })).toMatchObject({
-    deadline: null,
+    deadline: 129,
     work: 60,
     elapsed: 1,
     calendarCost: 60,
@@ -54,7 +55,7 @@ test('续费和重置卡按累计投入计算，手动截止后日均不再变�
     elapsed: 10,
     calendarCost: 9,
     work: 90,
-    deadline: null,
+    deadline: 150,
   })
   p.last = 95
   expect(lifeStats({ ...base, purchase: p, today: 180 })).toMatchObject({
@@ -196,12 +197,12 @@ test('批量首购逐项确认，仅写入完整且未登记账号，冲突只�
       expect.objectContaining({
         id: 'Alpha',
         version: null,
-        purchase: expect.objectContaining({ price: 35, start: 95, days: null }),
+        purchase: expect.objectContaining({ price: 35, start: 95, days: 30 }),
       }),
       expect.objectContaining({
         id: 'Beta',
         version: null,
-        purchase: expect.objectContaining({ price: 35, start: 100, days: null }),
+        purchase: expect.objectContaining({ price: 35, start: 100, days: 30 }),
       }),
     ]),
   )
@@ -219,7 +220,7 @@ test('停用账号只填价格即可保存，追加两笔费用后读回，冲�
   expect(await page.evaluate(() => (window as any).writes[0])).toMatchObject({
     price: 70,
     last: null,
-    days: null,
+    days: 30,
   })
   await dialog.getByText('追加续费').click()
   await dialog.getByLabel('追加金额 1', { exact: true }).fill('12')
@@ -253,7 +254,128 @@ test('窄屏账号侧栏可直接登记，切换技术信息再返回保留输�
   await dialog.getByText('保存账号周期').click()
   await expect(dialog).toContainText('¥88.00')
   expect(await dialog.evaluate((n) => n.scrollWidth <= n.clientWidth + 1)).toBe(true)
-  expect(await page.evaluate(() => (window as any).writes)).toMatchObject([
-    { price: 88, days: null },
+  expect(await page.evaluate(() => (window as any).writes)).toMatchObject([{ price: 88, days: 30 }])
+})
+
+test('实测延长时长不预填，补号与原号合并，迟到退款只抵一次', () => {
+  const p = { ...newPurchase(base), start: 50, last: 82 }
+  const first = {
+    ...base,
+    id: 'a',
+    purchase: { ...p, charges: [{ day: 94, kind: 'refund' as const, amount: 20 }] },
+    tokens: 1,
+    input: 900,
+    output: 100,
+    usage: 1,
+    cycles: [{ reset: 0, plan: 'plus', points: 60 }],
+  }
+  const replacement = {
+    ...first,
+    id: 'b',
+    purchase: { ...p, start: 83, last: null, replaces: 'a', price: 0 },
+    cycles: [{ reset: 1, plan: 'plus', points: 40 }],
+  }
+  expect(lifeStats(first).days).toBe(3)
+  expect(lifeStats({ ...first, purchase: { ...p, last: 88 } }).days).toBe(9)
+  const groups = purchaseGroups([replacement, first])
+  expect(groups).toHaveLength(1)
+  expect(groups[0].stats).toMatchObject({
+    paid: 60,
+    returned: 20,
+    net: 40,
+    replacements: 1,
+    unit: 40,
+    input: 1800,
+    output: 200,
+    million: 20000,
+  })
+  expect(purchaseTotals([first, { ...replacement, partial: true }]).million).toBeNull()
+  expect(
+    survival([first, replacement, { ...first, purchase: { ...p, last: null } }], 30),
+  ).toMatchObject({ eligible: 1, reached: 1 })
+})
+test('提前变化只合并同档重叠观测，恢复量不加进消耗', () => {
+  const event = { from: 100, at: 200, expected: 500, next: 700, plan: 'plus', restored: 50 }
+  const groups = resetGroups([
+    base,
+    { ...base, id: 'a', resets: [event] },
+    { ...base, id: 'b', resets: [{ ...event, at: 210 }] },
+    { ...base, id: 'c', resets: [{ ...event, restored: null }] },
   ])
+  expect(groups).toHaveLength(2)
+  expect(groups.find((g) => g.events.length === 2)?.restored).toBe(100)
+  const daily = dailyCosts([
+    {
+      ...base,
+      asOf: 100 * dayMs,
+      daily: Array.from({ length: 30 }, (_, i) => [2, i === 29 ? -20 : 0]),
+    },
+  ])
+  expect(daily[0].total).toBe(-18)
+  expect(daily.reduce((n, d) => n + d.total, 0)).toBe(40)
+})
+test('采购账本在窄屏展示历史登记、逐日摊销、退款和补录入口', async ({ page }) => {
+  await openDelivery(page)
+  await page.evaluate((base) => {
+    const bridge = (window as any).codexProxyPlugin
+    const request = bridge.request
+    const row = {
+      ...base,
+      archived: true,
+      id: 'history-000001',
+      input: 100,
+      output: 80,
+      active: 8,
+      usage: 1,
+      tokens: 1,
+      version: 1,
+      asOf: Date.now(),
+      purchase: {
+        price: 60,
+        days: 30,
+        start: 60,
+        last: 95,
+        offset: 0,
+        grace: 0,
+        cards: 0,
+        cardCost: 0,
+        charges: [{ kind: 'refund', day: 99, amount: 10 }],
+      },
+      daily: Array.from({ length: 30 }, () => [2, 0]),
+      periods: [2, 14, 60],
+    }
+    bridge.request = (arg: any) =>
+      arg.path === 'api/purchases'
+        ? { status: 200, body: new TextEncoder().encode(JSON.stringify({ rows: [row] })).buffer }
+        : request(arg)
+  }, base)
+  await page.setViewportSize({ width: 320, height: 800 })
+  await page.getByRole('radio', { name: '采购账本' }).click()
+  const book = page.locator('.book')
+  await expect(book).toContainText('实付 ¥60.00 · 退款 ¥10.00')
+  await expect(book).toContainText('交付 180 Token')
+  await book.getByText(/近 30 天逐日花销/).click()
+  await expect(book.locator('.day.entry')).toHaveCount(10)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await book.getByText('补录已移除账号').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByText('登记周期', { exact: true }).click()
+  await dialog.getByText('登记退款').click()
+  await dialog.getByLabel('追加金额 1', { exact: true }).fill('10')
+  await dialog.getByLabel('追加金额 1', { exact: true }).blur()
+  await expect(dialog).toContainText('退款不能超过当日累计实付')
+  await dialog.getByLabel('实付采购价', { exact: true }).fill('60')
+  await dialog.getByLabel('实付采购价', { exact: true }).blur()
+  await expect(dialog).toContainText('累计投入 ¥50.00')
+  await dialog.getByLabel('移除费用 1').click()
+  await dialog.getByRole('combobox', { name: '补号关联' }).click()
+  await page.getByRole('option', { name: /历史账号/ }).click()
+  await expect(dialog).toContainText('免费补号填 0')
+  await expect(dialog).toContainText('累计投入 ¥0.00')
+  await dialog.getByRole('button', { name: '保存账号周期' }).click()
+  expect(await page.evaluate(() => (window as any).writes[0])).toMatchObject({
+    replaces: 'history-000001',
+    price: 0,
+    days: 30,
+  })
 })

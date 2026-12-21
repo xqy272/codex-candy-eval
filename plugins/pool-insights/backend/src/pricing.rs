@@ -208,6 +208,12 @@ impl Ledger {
             self.books = kept;
         }
     }
+    pub fn historical_ids(&self) -> BTreeSet<String> {
+        self.versions
+            .iter()
+            .flat_map(|v| v.members.iter().cloned())
+            .collect()
+    }
     pub fn defaults(&self, id: &str) -> Option<(f64, u16)> {
         self.versions.last().map(|v| {
             let p = v.config.overrides.get(id).unwrap_or(&v.config.purchase);
@@ -387,11 +393,12 @@ impl Ledger {
     }
     pub fn member_cost(&self, id: &str, start: i64, end: i64) -> (f64, i64) {
         let purchase = self.registered.get(id);
+        let mut amount = purchase.map_or(0., |p| p.amount(start, end, true));
         let (start, end) = purchase.map_or((start, end), |p| (start.max(p.start), end.min(p.end)));
         if end <= start {
-            return (0., 0);
+            return (amount, 0);
         }
-        let mut amount = purchase.map_or(0., |p| p.daily * (end - start) as f64 / DAY as f64);
+
         let mut covered = 0;
         for (i, v) in self.versions.iter().enumerate() {
             let stop = self.versions.get(i + 1).map_or(end, |n| n.at.min(end));
@@ -420,9 +427,18 @@ impl Ledger {
         )
     }
     // Only the membership overlap contributes to the daily rate, including at price changes.
+    pub fn adjustments(&self, start: i64, end: i64) -> f64 {
+        self.registered
+            .values()
+            .map(|p| p.amount(start, end, true) - p.amount(start, end, false))
+            .sum()
+    }
     pub fn weekly_rate(&self, id: &str, start: i64, end: i64) -> Option<f64> {
         let (amount, covered) = self.member_cost(id, start, end);
-        (covered > 0).then(|| amount * (7 * DAY) as f64 / covered as f64)
+        let recurring = self.registered.get(id).map_or(amount, |p| {
+            amount - p.amount(start, end, true) + p.amount(start, end, false)
+        });
+        (covered > 0).then(|| recurring * (7 * DAY) as f64 / covered as f64)
     }
 }
 #[derive(Clone)]
@@ -482,6 +498,9 @@ pub async fn handle(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFa
             }
             prior
         });
+        let mut ids = ledger.historical_ids();
+        ids.extend(members.iter().cloned());
+        crate::archive::remember(host, ids).await?;
         ledger.append(at, now, config, members, snapshot)?;
         if serde_json::to_vec(&ledger).map_err(|_| invalid())?.len() > 230_000 {
             return Ok(json!({"full":true}));
@@ -689,7 +708,8 @@ pub(crate) mod tests {
             crate::lifespan::Allocation {
                 start: DAY,
                 end: 11 * DAY,
-                daily: 6.,
+                terms: vec![(DAY, 11 * DAY, 6.)],
+                ..Default::default()
             },
         );
         assert_eq!(l.member_cost("a", 0, 15 * DAY), (60., 10 * DAY));

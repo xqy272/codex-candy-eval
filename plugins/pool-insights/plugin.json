@@ -3,7 +3,7 @@
   "name": "codex-pool-insights",
   "publisher": "cloudops",
   "displayName": "账号池分析",
-  "version": "1.4.31",
+  "version": "1.4.32",
   "description": "账号池余量、趋势、订阅利用率与个人成本",
   "license": "MIT",
   "engines": {
@@ -95,6 +95,15 @@
       "maximumRecords": 1,
       "maximumBytes": 65536,
       "maximumValueBytes": 65536,
+      "migratesFrom": []
+    },
+    {
+      "namespace": "purchases",
+      "schemaVersion": 1,
+      "schema": { "type": "object" },
+      "maximumRecords": 10000,
+      "maximumBytes": 16777216,
+      "maximumValueBytes": 262144,
       "migratesFrom": []
     },
     {

@@ -191,6 +191,13 @@ const incomplete = computed(
           <strong>{{
             amount(clientKey ? (totals.revenueReady ? totals.all.revenue : null) : totals.net, '¥')
           }}</strong>
+          <small v-if="!clientKey && totals.net !== null">{{
+            days === '5h'
+              ? '近 5 小时合计'
+              : days === 7
+                ? '日均 ' + amount(totals.net / 7, '¥')
+                : '近 24 小时合计'
+          }}</small>
           <ZButton
             v-if="result.version === null && !clientKey"
             variant="link"
@@ -199,11 +206,13 @@ const incomplete = computed(
           /></ZButton>
           <ZButton v-else variant="link" @click="emit('open', '成本与收支')"
             >{{
-              !clientKey && totals.cost === null && totals.knownCost !== null
-                ? '已知成本 ' + amount(totals.knownCost, '¥')
-                : totals.rate === null
-                  ? '查看成本与收支'
-                  : '自用倍率 ' + factor(totals.rate)
+              !clientKey && result.retiredGap
+                ? '历史账号待核对'
+                : !clientKey && totals.cost === null && totals.knownCost !== null
+                  ? '已知成本 ' + amount(totals.knownCost, '¥')
+                  : totals.rate === null
+                    ? '查看成本与收支'
+                    : '自用倍率 ' + factor(totals.rate)
             }}<ArrowUpRight :size="14"
           /></ZButton></div
       ></ZCard>

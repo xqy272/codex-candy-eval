@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
-import { ZButton, ZDatePicker, ZInputNumber, ZCheckbox } from '@codex-proxy/ui'
+import { ZButton, ZDatePicker, ZInputNumber, ZCheckbox, ZInput, ZSelect } from '@codex-proxy/ui'
 import { num, planName } from './metrics'
 import { amount } from './economics'
 import {
@@ -10,13 +10,20 @@ import {
   lifeStats,
   newPurchase,
   invested,
+  gross,
+  refunds,
+  reasons,
+  chargeNames,
   ordinal,
   dateText,
 } from './lifespan'
 import { post } from './data'
 import { updateDelivery } from './reports'
 import Paged from './Paged.vue'
-const props = defineProps<{ initial: LifeReport }>()
+const props = defineProps<{
+  initial: LifeReport
+  origins?: { value: string; label: string; last: number }[]
+}>()
 const emit = defineEmits<{ updated: [value: LifeReport]; busy: [value: boolean] }>()
 const report = ref(props.initial)
 const stats = computed(() => lifeStats(report.value))
@@ -57,10 +64,14 @@ async function reload() {
   loading.value = true
   error.value = ''
   try {
-    const value = await post<LifeReport>('lifespan', { id, offset })
+    const value = await post<LifeReport>('lifespan', {
+      id,
+      offset,
+      archived: report.value.archived,
+    })
     if (value.id !== id || !Array.isArray(value.cycles)) throw Error()
     if (props.initial.id !== id) return
-    updateDelivery(id, offset, value)
+    if (!value.archived) updateDelivery(id, offset, value)
     report.value = value
     draft.value = undefined
     uncertain.value = false
@@ -78,7 +89,7 @@ function edit() {
   from.value = dateText(draft.value.start)
   to.value = draft.value.last == null ? null : dateText(draft.value.last)
   closed.value = !!to.value
-  priceDays.value = draft.value.days ?? 0
+  priceDays.value = draft.value.days ?? 30
   message.value = ''
 }
 function append(kind: Charge['kind']) {
@@ -87,7 +98,7 @@ function append(kind: Charge['kind']) {
   if (!charges || charges.length >= 48) return
   charges.push({
     kind,
-    day: closed.value && to.value ? ordinal(to.value) : report.value.today,
+    day: kind !== 'refund' && closed.value && to.value ? ordinal(to.value) : report.value.today,
     amount: 0,
   })
 }
@@ -115,16 +126,43 @@ const problem = computed(() => {
     return '最后有效日需在开始日与今天之间。'
   if (!validMoney(p.price) || !validMoney(p.cardCost)) return '请核对采购价与卡费。'
   if (!p.cards && p.cardCost) return '请填写已用重置卡张数。'
-  if (p.charges?.some((c) => !Number.isInteger(c.day) || c.day < start || c.day > end))
+  if (
+    p.charges?.some(
+      (c) =>
+        !Number.isInteger(c.day) ||
+        c.day < start ||
+        c.day > (c.kind === 'refund' ? report.value.today : end),
+    )
+  )
     return '追加费用日期需在登记时段内。'
   if (p.charges?.some((c) => !validMoney(c.amount) || !c.amount)) return '请填写每笔追加费用。'
+  if ([p.source, p.batch].some((v) => v && new TextEncoder().encode(v).length > 96))
+    return '来源和批次各限 96 字节。'
+  if (p.replaces && (props.origins?.find((o) => o.value === p.replaces)?.last ?? 0) > start)
+    return '补号开始日不能早于原号最后有效日。'
+  let balance = p.price + p.cardCost
+  for (const c of [...(p.charges ?? [])].sort(
+    (a, b) => a.day - b.day || Number(a.kind === 'refund') - Number(b.kind === 'refund'),
+  )) {
+    balance += c.kind === 'refund' ? -c.amount : c.amount
+    if (balance < -0.000001) return '退款不能超过当日累计实付。'
+  }
   return ''
 })
+function origin(id: string) {
+  const p = draft.value
+  if (!p) return
+  p.replaces = id || undefined
+  if (!report.value.purchase) p.price = id ? 0 : (report.value.defaults?.[0] ?? 0)
+}
 async function save() {
   if (!draft.value || problem.value || saving.value || loading.value || uncertain.value) return
   const id = report.value.id
   const purchase = {
     ...draft.value,
+    reason: closed.value ? draft.value.reason : undefined,
+    source: draft.value.source?.trim(),
+    batch: draft.value.batch?.trim(),
     start: ordinal(from.value),
     last: closed.value && to.value ? ordinal(to.value) : null,
     days: priceDays.value || null,
@@ -136,6 +174,7 @@ async function save() {
       id,
       offset,
       version: expected.value,
+      archived: report.value.archived,
       purchase,
     })
     if (!result.saved) throw Error()
@@ -157,6 +196,13 @@ async function save() {
 </script>
 <template>
   <div class="life stack">
+    <small v-if="report.archiveError" class="warn">交付摘要未能归档，请重新计算后核对。</small>
+    <small v-if="report.archived" class="warn"
+      >历史登记 ·
+      {{
+        report.end ? '交付快照截至 ' + stamp(report.end) : '暂无交付快照'
+      }}，请核对有效期及退款。</small
+    >
     <div class="line">
       <div>
         <strong>{{
@@ -184,6 +230,9 @@ async function save() {
           @click="append('renewal')"
           >追加续费</ZButton
         >
+        <ZButton v-if="report.purchase" :disabled="loading" @click="append('refund')"
+          >登记退款</ZButton
+        >
         <ZButton type="primary" :disabled="loading" @click="edit">{{
           report.purchase ? '编辑周期' : '登记周期'
         }}</ZButton>
@@ -196,9 +245,21 @@ async function save() {
       <ZButton v-if="error || uncertain" :disabled="loading" @click="reload">重新读取</ZButton>
     </div>
     <section v-if="draft" class="purchase stack" :inert="saving || loading">
+      <div v-if="origins && (origins.length || draft.replaces)">
+        <small>补号关联 · 选择已结束的原号</small>
+        <ZSelect
+          aria-label="补号关联"
+          :model-value="draft.replaces || '-'"
+          :options="[{ value: '-', label: '独立采购' }, ...(origins ?? [])]"
+          @update:model-value="(v) => origin(v === '-' ? '' : String(v))"
+        />
+        <small v-if="draft.replaces"
+          >仅填补差价，免费补号填 0。原号的实付和退款保留在原账，交付合并到同一笔采购。</small
+        >
+      </div>
       <div class="fields">
         <div>
-          <small>实付采购价 · 元</small
+          <small>{{ draft.replaces ? '补差价' : '实付采购价' }} · 元</small
           ><ZInputNumber
             aria-label="实付采购价"
             v-model="draft.price"
@@ -226,21 +287,40 @@ async function save() {
           ><ZDatePicker aria-label="最后有效日" value-format="YYYY-MM-DD" v-model="to" />
         </div>
       </div>
+      <div v-if="closed">
+        <small>结束原因</small>
+        <ZSelect
+          aria-label="结束原因"
+          v-model="draft.reason"
+          placeholder="未确认"
+          :options="Object.entries(reasons).map(([value, label]) => ({ value, label }))"
+        />
+      </div>
       <details>
         <summary>更多登记选项</summary>
         <div class="fields">
           <div>
-            <small>约定天数 · 0 表示未知</small
+            <small>采购来源</small
+            ><ZInput aria-label="采购来源" v-model="draft.source" placeholder="选填，勿填凭据" />
+          </div>
+          <div>
+            <small>批次或补录备注</small
+            ><ZInput aria-label="采购批次" v-model="draft.batch" placeholder="选填" />
+          </div>
+        </div>
+        <div class="fields">
+          <div>
+            <small>预计天数 · 默认 30</small
             ><ZInputNumber
               aria-label="约定天数"
               v-model="priceDays"
-              :min="0"
+              :min="1"
               :max="3660"
               :precision="0"
             />
           </div>
           <div v-if="priceDays">
-            <small>挽留期 · 天</small
+            <small>预计挽留期 · 天</small
             ><ZInputNumber
               aria-label="挽留期"
               v-model="draft.grace"
@@ -270,6 +350,9 @@ async function save() {
             />
           </div>
         </div>
+        <small
+          >每次首购或续费默认按 30 天摊销。预计挽留期只作提醒，实际延长天数按最后有效日统计。</small
+        >
         <small>已在下方逐笔登记的重置卡，无需再计入此处的历史合计。</small>
       </details>
       <div class="controls">
@@ -282,11 +365,17 @@ async function save() {
         <ZButton size="small" :disabled="(draft.charges?.length ?? 0) >= 48" @click="append('card')"
           >追加重置卡</ZButton
         >
+        <ZButton
+          size="small"
+          :disabled="(draft.charges?.length ?? 0) >= 48"
+          @click="append('refund')"
+          >登记退款</ZButton
+        >
         <small v-if="draft.charges?.length">{{ draft.charges.length }} / 48 笔</small>
       </div>
       <div v-for="(c, i) in draft.charges" :key="i" class="fields extra">
         <div>
-          <small>{{ c.kind === 'renewal' ? '续费' : '重置卡' }}日期</small>
+          <small>{{ chargeNames[c.kind] }}日期</small>
           <ZDatePicker
             :aria-label="'费用日期 ' + (i + 1)"
             value-format="YYYY-MM-DD"
@@ -337,7 +426,7 @@ async function save() {
           <small>{{
             report.purchase
               ? report.purchase.last != null
-                ? '日历日均支出'
+                ? '结算日均净投入'
                 : '截至今日日均支出'
               : '观测日均估算'
           }}</small
@@ -349,23 +438,44 @@ async function save() {
         >首笔 {{ cost(report.purchase.price) }} · 历史卡费 {{ cost(report.purchase.cardCost) }} ·
         追加费用 {{ report.purchase.charges?.length ?? 0 }} 笔
         <template v-if="stats.deadline !== null">
-          · 首期约定含挽留至 {{ dateText(stats.deadline) }}</template
+          · 含预计挽留至 {{ dateText(stats.deadline) }}</template
+        >
+      </small>
+      <small v-if="report.purchase">
+        预计日摊 {{ cost(report.purchase.price / (report.purchase.days ?? 30)) }} · 首购按
+        {{ report.purchase.days ?? 30 }} 天估算 · 实付 {{ cost(gross(report.purchase)) }} · 已退款
+        {{ cost(refunds(report.purchase)) }} · 净投入 {{ cost(stats.work) }}
+        <template v-if="report.purchase.reason"> · {{ reasons[report.purchase.reason] }}</template>
+        <template v-if="report.purchase.replaces">
+          · 补号，原号尾号 {{ report.purchase.replaces.slice(-6) }}</template
+        >
+      </small>
+      <small v-if="stats.agreed !== null">
+        约定至 {{ dateText(stats.agreed) }} · {{ report.purchase?.last ? '确认' : '登记' }}超期
+        {{ Math.max(0, stats.days ?? 0) }} 天
+        <template v-if="stats.extraActive">
+          · 末次成功在到期后第 {{ stats.extraActive }} 天</template
         >
       </small>
       <details v-if="report.purchase?.charges?.length">
         <summary>追加费用明细</summary>
         <div class="line" v-for="(c, i) in report.purchase.charges" :key="i">
-          <span>{{ dateText(c.day) }} · {{ c.kind === 'renewal' ? '续费' : '重置卡' }}</span
-          ><b>{{ cost(c.amount) }}</b>
+          <span>{{ dateText(c.day) }} · {{ chargeNames[c.kind] }}</span
+          ><b>{{ c.kind === 'refund' ? '−' : '' }}{{ cost(c.amount) }}</b>
         </div>
       </details>
     </template>
-    <small class="warn" v-if="report.partial || report.quotaPartial || report.truncated"
+    <small
+      class="warn"
+      v-if="
+        (report.partial || report.quotaPartial || report.truncated) &&
+        (!report.archived || report.end)
+      "
       >仅展示已读部分。{{ report.truncated ? '周期超过 366 天，仅读取最后 366 天。' : ''
       }}{{ report.partial ? '用量未读完。' : ''
       }}{{ report.quotaPartial ? '额度历史未读完。' : '' }}</small
     >
-    <section v-if="!draft && !error" class="facts">
+    <section v-if="!draft && !error && !(report.archived && report.partial)" class="facts">
       <div>
         <small>{{ report.purchase ? '登记跨度' : '观测跨度' }}</small
         ><b>{{ stats.elapsed === null ? '—' : stats.elapsed + ' 天' }}</b>
@@ -375,6 +485,11 @@ async function save() {
       </div>
       <div>
         <small>成功请求</small><b>{{ num(report.success) }} / {{ num(report.requests) }}</b>
+      </div>
+      <div>
+        <small>交付 Token · 输入含缓存＋输出</small
+        ><b>{{ report.tokens ? num(report.input + report.output) : '—' }}</b>
+        <small>完整 {{ report.tokens }} / {{ report.usage }} 条</small>
       </div>
       <div>
         <small>累计周额度</small
@@ -394,7 +509,7 @@ async function save() {
         <small>每 $1 记录金额</small><b>{{ amount(stats.perUSD, '¥', 4) }}</b>
       </div>
     </section>
-    <details v-if="!draft && !error">
+    <details v-if="!draft && !error && !(report.archived && report.partial)">
       <summary>用量与周额度明细</summary>
       <div class="stack">
         <small>首次成功 {{ stamp(report.first) }} · 末次成功 {{ stamp(report.last) }}</small>

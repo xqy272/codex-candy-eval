@@ -1,4 +1,4 @@
-"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.30."""
+"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.31."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 import hashlib
@@ -14,7 +14,7 @@ state = json.loads(state_path.read_text())
 plugin = "cloudops.codex-pool-insights"
 prefix = "/api/admin/plugins/"
 target = "x86_64-unknown-linux-gnu"
-old = ROOT / f"dist/{plugin}-1.4.30-{target}.tar.gz"
+old = ROOT / f"dist/{plugin}-1.4.31-{target}.tar.gz"
 version = json.loads((ROOT / "plugins/pool-insights/plugin.json").read_text())["version"]
 archive = ROOT / f"dist/{plugin}-{version}-{target}.tar.gz"
 payload = archive.read_bytes()
@@ -53,7 +53,7 @@ filters = {"items": [{"name": "Fixture", "key": scope["clientKeyId"], "plan": "*
                        "group": snapshot["bindings"][0], "ids": [snapshot["rows"][0]["id"]]}], "version": None}
 code, result = client.route("api/views", filters)
 assert code == 200 and result["items"] == filters["items"]
-# Create the original v1.4.30 price record before the same-instance switch.
+# Create the original v1.4.31 price record before the same-instance switch.
 ids = [r["id"] for r in snapshot["rows"]]
 code, usage = client.route("api/usage", scope)
 assert code == 200
@@ -67,6 +67,13 @@ code, saved = client.route("api/rates", price_request)
 assert code == 200 and saved["version"] and saved["versions"][0]["config"] == config, (code, list(saved))
 assert client.route("api/rates", price_request)[0] == 409
 assert client.route("api/rates", {})[1] == saved
+# Register the real 1.4.31 record on G, then compare the same state after switching.
+legacy_req = dict(id=state["poolAccounts"]["G"],offset=480)
+code, legacy = client.route("api/lifespan",legacy_req)
+assert code==200
+legacy_entry = dict(start=legacy["today"]-34,last=None,offset=480,price=60,days=None,
+                    grace=0,cards=0,cardCost=0)
+assert client.route("api/lifespan",dict(**legacy_req, purchase=legacy_entry,version=None))[0]==200
 with HTTPServer(("127.0.0.1", 0), Fixture) as server:
     Thread(target=server.serve_forever, daemon=True).start()
     location = {"kind": "url", "url": f"http://127.0.0.1:{server.server_port}/pool.tar.gz"}
@@ -188,7 +195,9 @@ print("PASS scoped model capacity, fixed price and token samples", flush=True)
 for window in ["week", "short"]:
     code, report = client.route("api/economics", {"ids": ids + [outside], "window": window, "estimate": True})
     assert code == 200 and not report["partial"] and outside not in report["plans"]
-    assert len(report["plans"]) == 3 and abs(sum(report["costs"].values()) - 8) < 0.00001
+    # G has passed its default 30 days. Only the shared fixed charge remains.
+    g_rate=config["overrides"].get(account, config["purchase"])
+    assert len(report["plans"]) == 3 and abs(sum(report["costs"].values()) - (8-g_rate["price"]/30)) < 0.00001
     assert report["samples"] and report["coverage"]["unmatched"]>0
     matched = [row["stats"] for row in report["samples"] if row["id"] == account]
     assert len(matched) == 1 and matched[0]["points"] == (10 if window == "week" else 20), matched
@@ -215,7 +224,10 @@ assert code == 200 and preview['active'] >= 1 and preview['success']==2, (code, 
 assert client.route('api/lifespan',dict(id=outside,offset=480))[0] == 409
 today = preview['today']
 entry = dict(start=today-34,last=today,days=30,offset=480,price=60,grace=5,cards=1,cardCost=5)
-write = dict(**life,purchase=entry,version=None)
+assert preview["purchase"]==legacy_entry and preview["version"]
+code, first_book = client.route("api/purchases",dict(offset=480))
+assert code==200 and next(r for r in first_book["rows"] if r["id"]==account)["purchase"]==legacy_entry
+write = dict(**life,purchase=entry,version=preview["version"])
 assert client.route('api/lifespan',write)[0] == 200
 assert client.route('api/lifespan',write)[0] == 409
 code, actual = client.route('api/lifespan',life)
@@ -251,13 +263,38 @@ assert code == 200 and not cleared['data']['days'] and not cleared['data']['enab
 assert client.route('api/rates',{})[1]==saved
 code, summary=client.route('api/economics',{'ids':ids,'estimate':True})
 assert summary["registered"] == 1
-assert abs(summary["costs"][account] - (65/35 + saved['versions'][-1]['config']['fixed']/30/3)) < 0.0001
+assert abs(summary["costs"][account] - (saved['versions'][-1]['config']['fixed']/30/3)) < 0.0001
 assert code==200 and summary['traffic']['requests']>0 and summary['traffic']['speed']>0
 assert sum(r['requests'] for r in summary['hourly'].values())==summary['traffic']['requests']
 code, monthly=client.route('api/trends',{'ids':ids,'window':'week','days':30,'model':'eval-pool'})
 assert code==200 and monthly['lines']['plus']['reference']>0
 assert client.route('api/trends',{'ids':ids,'window':'traffic','days':31})[0]==409
 assert ledger() == (before[0], before[1]+2)
+# Dated charges, archive-only entries and compensating replacement.
+code, book = client.route("api/purchases", {"offset":480})
+assert code == 200 and len(book["rows"])==3, (code,list(book))
+assert next(r for r in book["rows"] if r["id"]==account)["cycles"]==actual["cycles"]
+daily = next(r for r in book["rows"] if r["id"]==account)
+assert len(daily["daily"])==30 and abs(sum(sum(pair) for pair in daily["daily"])-daily["periods"][2])<1e-6
+assert client.route("api/purchases", {"offset":480, **scope})[0]==409
+assert client.route("api/lifespan", dict(id="unseen",archived=True,offset=480))[0]==409
+manual="manual-"+"a"*32
+original=dict(start=today-20,last=today-11,reason="banned",days=30,offset=480,price=60,
+              charges=[dict(kind="refund",amount=25,day=today)])
+purchase_req=dict(id=manual,offset=480,archived=True,purchase=original)
+assert client.route("api/lifespan",purchase_req)[0]==200
+assert client.route("api/lifespan",purchase_req)[0]==409
+code, stored=client.route("api/lifespan",dict(id=manual,offset=480,archived=True))
+assert code==200 and stored["loss"]==40 and stored["periods"]==[-25,-25,35], stored
+code, all_ids=client.route("api/snapshot",{})
+code, combined=client.route("api/economics",dict(ids=[r["id"] for r in all_ids["rows"]],estimate=True))
+assert code==200 and combined["retiredCost"]==-25 and not combined["retiredGap"]
+assert client.route("api/economics",dict(ids=ids,estimate=True,**scope))[1]["retiredCount"]==0
+replacement=dict(start=today-10,last=today-9,days=20,offset=480,price=0,replaces=manual)
+child=dict(purchase_req,id="manual-"+"b"*32,purchase=replacement)
+assert client.route("api/lifespan",child)[0]==200
+assert client.route("api/lifespan",dict(child,id="manual-"+"c"*32))[0]==409
+print("PASS archived snapshot, late refund, replacement, isolated scope and full-pool costs")
 print('PASS daily storage, conflict, clear, traffic overview and 30-day single-model quota trend')
 
 code, scenario=client.route('api/economics',{'ids':ids,'current':True})

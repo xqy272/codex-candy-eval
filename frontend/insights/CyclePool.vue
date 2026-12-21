@@ -358,12 +358,15 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
             利用率按已结束周窗的最后可信已用百分比等权平均。未用份数是上限，未结束、发生回退或提前重置的周期不参与。
           </p>
           <p>
-            已登记的账号按首笔采购价、历史卡费、追加续费与重置卡合计投入。日均支出从登记开始日至最后有效日或今天，包含首尾日和闲置日。自动观测跨度在约定天数内且已设采购价时，按购入一次估算。其余费用未知。周期采购合计与期间收支分开计算。API
+            已登记的账号按首笔采购价、历史卡费、追加续费与重置卡合计，扣除退款。包含历史账号的合并采购请看采购账本。日均支出从登记开始日至最后有效日或今天，包含首尾日和闲置日。自动观测跨度在约定天数内且已设采购价时，按购入一次估算。其余费用未知。周期采购合计与期间收支分开计算。API
             等价值按最新保存的价格重算，未设置时使用目录价。排名仅比较有对应成本的账号。
           </p>
         </InfoDialog></template
       >
       <div class="stack">
+        <p v-if="lines.some((a) => a.r.archiveError)" class="warn">
+          部分交付快照未保存，请重新计算后核对。
+        </p>
         <div class="line">
           <div class="controls" aria-live="polite">
             <ZTag type="info">自动观测 {{ lines.length - pool.manual }} 个</ZTag
@@ -397,7 +400,7 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
             <small>已计价 {{ num(pool.priced) }} / {{ num(pool.usage) }} 条</small>
           </div>
           <div>
-            <span>累计投入 · 已登记 {{ pool.manual }} 个</span>
+            <span>净投入 · 已登记 {{ pool.manual }} 个</span>
             <strong>{{ pool.manual ? amount(pool.paid, '¥') : '—' }}</strong>
             <small v-if="pool.costed > pool.manual"
               >另有 {{ pool.costed - pool.manual }} 个估算

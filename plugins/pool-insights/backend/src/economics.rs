@@ -490,7 +490,7 @@ fn window_stats(
 
 pub enum Basis {
     History,
-    Estimate,
+    Estimate(bool),
     Current,
 }
 pub async fn report(
@@ -534,6 +534,28 @@ pub async fn report(
         })
         .collect();
     let members: Vec<_> = plans.keys().cloned().collect();
+    let mut retired = 0.;
+    let mut retired_count = 0;
+    let mut retired_gap = false;
+    if matches!(basis, Basis::Estimate(true)) && key.is_none() && window != "capacity" {
+        // Do not query deleted identities or expose their IDs in report breakdowns.
+        let absent = crate::archive::ids(host)
+            .await?
+            .into_iter()
+            .filter(|id| !plans.contains_key(id))
+            .collect::<Vec<_>>();
+        ledger.load_registered(host, &absent).await?;
+        for id in absent {
+            let (amount, duration) = ledger.member_cost(&id, start, end);
+            if duration > 0 || amount != 0. {
+                retired_count += 1;
+                if ledger.registered(&id) {
+                    retired += amount;
+                }
+                retired_gap |= duration > 0;
+            }
+        }
+    }
     if estimate && !current && key.is_none() && window != "capacity" {
         ledger.load_registered(host, &members).await?;
     }
@@ -704,7 +726,7 @@ pub async fn report(
         .collect();
     Ok(
         json!({"version":version,"start":start,"end":end,"days":days,"hours":(end-start)/history::HOUR,"window":window,"plans":plans,
-        "missingProfiles":ids.len()-profiles.len(),"costs":costs,"participation":participation,"registered":members.iter().filter(|id|ledger.registered(id)).count(),"groups":groups,"samples":samples,
+        "adjustments":ledger.adjustments(start,end),"retiredCost":retired,"retiredCount":retired_count,"retiredGap":retired_gap,"missingProfiles":ids.len()-profiles.len(),"costs":costs,"participation":participation,"registered":members.iter().filter(|id|ledger.registered(id)).count(),"groups":groups,"samples":samples,
         "current":current,"traffic":scan.traffic.finish(),"hourly":hourly,"estimatedBefore":estimated_before,"reasons":scan.reasons,"coverage":scan.coverage,"partial":scan.partial,"duplicates":scan.duplicates}),
     )
 }

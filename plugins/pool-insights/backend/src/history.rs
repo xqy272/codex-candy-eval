@@ -25,6 +25,10 @@ pub struct History {
     #[serde(skip)]
     pub early: usize,
     #[serde(skip)]
+    pub resets: Vec<Reset>,
+    #[serde(skip)]
+    measured: Vec<Span>,
+    #[serde(skip)]
     pub finished: Vec<(String, f64)>,
     pub rollbacks: usize,
     observed_7d: Option<f64>,
@@ -42,7 +46,17 @@ pub struct History {
     ends: Vec<(i64, i64, Option<f64>, String, &'static str)>,
 }
 
-#[derive(Debug)]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reset {
+    from: i64,
+    at: i64,
+    expected: i64,
+    next: i64,
+    plan: String,
+    restored: Option<f64>,
+}
+#[derive(Debug, Clone)]
 pub struct Span {
     pub start: i64,
     pub end: i64,
@@ -55,6 +69,7 @@ pub struct Span {
 struct Cycle {
     last: i64,
     high: f64,
+    used: f64,
     issue: &'static str,
     reset: i64,
     early: bool,
@@ -131,7 +146,19 @@ fn summarize_since(
                 && c.reset > t
             {
                 out.early += 1;
-                c.early = true
+                c.early = true;
+                // A moved timestamp alone is not evidence of additional quota.
+                let matched =
+                    c.issue.is_empty() && c.plan == plan && !plan.is_empty() && plan != "unknown";
+                out.resets.push(Reset {
+                    from: c.last,
+                    at: t,
+                    expected: c.reset,
+                    next: reset,
+                    plan: plan.clone(),
+                    restored: (matched && c.used > s.used_percent)
+                        .then_some(c.used - s.used_percent),
+                });
             }
         }
         let c = cycles.entry(anchor).or_default();
@@ -172,6 +199,7 @@ fn summarize_since(
             }
         }
         c.plan = plan;
+        c.used = s.used_percent;
         c.high = c.high.max(s.used_percent);
         c.last = t;
         previous = Some(anchor);
@@ -196,6 +224,7 @@ fn summarize_since(
         }
         return out;
     }
+    out.measured = out.spans.clone();
     out.spans.retain(|s| {
         cycles
             .get(&s.reset)
@@ -265,8 +294,8 @@ fn consumption_excludes_cross_boundary_and_preserves_measured_zero() {
 
 // Pair before folding. Two increases in the same hour may cover different intervals.
 pub fn aggregate(week: &mut History, short: &mut History, end: i64) {
-    week.daily = consumption(&week.spans, end, 7, DAY);
-    week.recent = consumption(&week.spans, end, 5, HOUR);
+    week.daily = consumption(&week.measured, end, 7, DAY);
+    week.recent = consumption(&week.measured, end, 5, HOUR);
     let positive: BTreeSet<_> = week
         .increases
         .iter()
@@ -406,6 +435,28 @@ mod tests {
         );
         assert_eq!(h.early, 1);
         assert_eq!(h.spans.iter().map(|s| s.delta).sum::<f64>(), 110.);
+    }
+    #[test]
+    fn early_reset_keeps_chart_consumption_without_inflating_attribution() {
+        let mut h = summarize(
+            vec![
+                point(-150, 100, 10),
+                point(-120, 100, 85),
+                point(-90, 500, 5),
+                point(-50, 500, 40),
+            ],
+            END,
+            false,
+        );
+        aggregate(&mut h, &mut History::default(), END);
+        assert_eq!(h.resets[0].restored, Some(80.));
+        assert_eq!(h.spans.iter().map(|s| s.delta).sum::<f64>(), 35.);
+        for chart in [&h.daily, &h.recent] {
+            assert_eq!(chart.iter().map(|s| s.2).sum::<f64>(), 110.);
+        }
+        assert_eq!(h.hourly.iter().map(|s| s.1).sum::<f64>(), 110.);
+        let shifted = summarize(vec![point(-120, 100, 25), point(-90, 500, 30)], END, false);
+        assert_eq!(shifted.resets[0].restored, None);
     }
     #[test]
     fn attribution_discards_rollbacks_and_reset_edges() {

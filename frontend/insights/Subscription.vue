@@ -8,10 +8,12 @@ import { num, time, planName, type Account } from './metrics'
 import { useCompactTable } from './layout'
 import Paged from './Paged.vue'
 import Efficiency from './Efficiency.vue'
+import PurchaseBook from './PurchaseBook.vue'
 import CyclePool from './CyclePool.vue'
 import InfoDialog from './InfoDialog.vue'
 
 const props = defineProps<{
+  narrowed?: boolean
   initialPeriod?: 1 | 7 | '5h'
   syncNumber: number
   scope: string
@@ -49,7 +51,7 @@ const query = computed(() =>
     window: page.value === '额度效率' ? windowType.value : 'summary',
   }),
 )
-const reporting = computed(() => page.value !== '账号交付')
+const reporting = computed(() => !['账号交付', '采购账本'].includes(page.value))
 watch(
   [
     query,
@@ -147,7 +149,7 @@ function summary() {
     end: new Date(r.end).toISOString(),
     version: r.version,
     accounts: d.accounts.length,
-    partial: r.partial || props.partial || !!r.missingProfiles,
+    partial: r.partial || props.partial || !!r.missingProfiles || !!r.retiredGap,
     singleKey: !!props.clientKey,
     priced: d.all.priced,
     count: d.all.count,
@@ -182,6 +184,7 @@ defineExpose({ summary })
 const views = [
   { value: '成本与收支', label: '成本与额度' },
   { value: '账号交付', label: '账号交付' },
+  { value: '采购账本', label: '采购账本' },
 ]
 </script>
 <template>
@@ -229,6 +232,16 @@ const views = [
         />
       </div>
     </div>
+    <template v-if="page === '采购账本'">
+      <div v-if="clientKey || narrowed" class="line">
+        <small>采购账本包含已移除账号，请切换到全池查看。</small
+        ><ZButton @click="emit('reset')">切换到全部账号</ZButton>
+      </div>
+      <p v-else-if="props.error || partial || loading">
+        {{ props.error || '正在核对完整账号名单…' }}
+      </p>
+      <PurchaseBook v-else :accounts="accounts" :scope="scope" />
+    </template>
     <template v-if="page === '账号交付'">
       <div v-if="clientKey" class="line">
         <small>账号周期以整个账号为单位，需使用全部 Key。</small
@@ -270,7 +283,9 @@ const views = [
           <div class="controls">
             <InfoDialog title="计价详情">
               <p v-if="!clientKey && mode === '自动估算'">
-                自动估算优先采用账号实付。累计实付按已持有天数分摊，确认结束后截止，按所选时段重叠的时长计入。未登记账号按成本设置分摊。历史价与按现设置只使用保存的价格版本。
+                自动估算优先采用账号实付。按约定期限摊销，超期不再摊首购，提前结束当天结清。未填期限按
+                30
+                天估算，退款在到账日冲减。未登记账号按成本设置分摊。历史价与按现设置只使用保存的价格版本。
               </p>
               <p>
                 个人净支出 = 期间成本 − 共享补贴。自用倍率 = 净支出 ÷ 自用 API
@@ -346,6 +361,12 @@ const views = [
           >
           <ZButton @click="emit('reset')">切换到全部账号</ZButton>
         </div>
+        <p v-if="report.retiredCount" class="warn">
+          另有 {{ report.retiredCount }} 个历史账号，已纳入已知费用
+          {{ currency(report.retiredCost ?? 0) }}。{{
+            report.retiredGap ? '期间交付或费用无法完整核实，全池净额暂不展示。' : ''
+          }}请在采购账本核对。
+        </p>
         <ZEmpty
           v-if="!accountsCount"
           title="范围内没有可核算的订阅"
@@ -368,7 +389,6 @@ const views = [
                   <ZButton variant="link" @click="emit('settings')">成本设置</ZButton>
                 </div>
               </template>
-              >
               <div class="stack">
                 <details
                   v-if="
@@ -436,7 +456,14 @@ const views = [
                     ><small>{{ num(data.all.known) }} / {{ num(data.all.count) }} 条 USD</small>
                   </div>
                 </div>
+                <small v-if="!clientKey && data.cost !== null && mode === '自动估算'"
+                  >所选时段常规摊销及开销 {{ currency(data.cost - (report.adjustments ?? 0)) }} ·
+                  卡费、提前结清及退款净调整
+                  {{ currency(report.adjustments ?? 0) }}。逐日采购明细见采购账本。</small
+                >
                 <div v-if="data.net !== null" class="line cost-note">
+                  <span v-if="period === 7">近 7 天日均净支出 {{ currency(data.net / 7) }}</span>
+                  <span v-else-if="period === '5h'">仅计近 5 小时，不外推全天</span>
                   <span
                     >{{ currency(data.cost) }} 成本 − {{ currency(data.all.revenue) }} 共享补贴 =
                     {{ currency(data.net) }} 净支出</span

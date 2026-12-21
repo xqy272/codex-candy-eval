@@ -1,5 +1,5 @@
 export const dayMs = 86400000
-export type Charge = { day: number; amount: number; kind: 'renewal' | 'card' }
+export type Charge = { day: number; amount: number; kind: 'renewal' | 'card' | 'refund' }
 export type Purchase = {
   start: number
   last: number | null
@@ -10,6 +10,10 @@ export type Purchase = {
   cards: number
   cardCost: number
   charges?: Charge[]
+  source?: string
+  batch?: string
+  replaces?: string
+  reason?: 'expired' | 'banned' | 'removed' | 'other'
 }
 export type LifeReport = {
   id: string
@@ -39,6 +43,20 @@ export type LifeReport = {
   finished?: [string, number][]
   cycles: { reset: number; plan: string; points: number }[]
   gaps: number
+  archived?: boolean
+  archiveError?: boolean
+  periods?: number[]
+  daily?: [number, number][]
+  asOf?: number
+  loss?: number
+  resets?: {
+    from: number
+    at: number
+    expected: number
+    next: number
+    plan: string
+    restored: number | null
+  }[]
   early: number
   rollbacks: number
 }
@@ -52,7 +70,7 @@ export function newPurchase(r: LifeReport): Purchase {
     start: r.first == null ? r.today : localDay(r.first, r.offset),
     offset: r.offset,
     price: r.defaults?.[0] ?? 0,
-    days: null,
+    days: 30,
     last: null,
     grace: 0,
     cards: 0,
@@ -60,8 +78,29 @@ export function newPurchase(r: LifeReport): Purchase {
     charges: [],
   }
 }
+export const reasons = { expired: '正常到期', banned: '封禁', removed: '主动移除', other: '其他' }
+export const chargeNames = { renewal: '续费', card: '重置卡', refund: '退款' }
+export function refunds(p: Purchase) {
+  return (p.charges ?? []).reduce((n, c) => (c.kind === 'refund' ? n + c.amount : n), 0)
+}
+export function gross(p: Purchase) {
+  return (
+    p.price +
+    p.cardCost +
+    (p.charges ?? []).reduce((total, c) => (c.kind === 'refund' ? total : total + c.amount), 0)
+  )
+}
 export function invested(p: Purchase) {
-  return p.price + p.cardCost + (p.charges ?? []).reduce((total, c) => total + c.amount, 0)
+  return Math.max(0, gross(p) - refunds(p))
+}
+export function termEnd(p: Purchase) {
+  const days = p.days ?? 30
+  let next = p.start + days
+  for (const c of (p.charges ?? [])
+    .filter((c) => c.kind === 'renewal')
+    .sort((a, b) => a.day - b.day))
+    next = Math.max(c.day, next) + days
+  return next - 1
 }
 export function lifeStats(r: LifeReport) {
   const p = r.purchase
@@ -78,8 +117,11 @@ export function lifeStats(r: LifeReport) {
         !r.partial
       ? r.defaults[0]
       : null
-  const days = elapsed !== null && p?.days ? elapsed - p.days : null
-  const deadline = p?.days ? p.start + p.days + p.grace - 1 : null
+  const agreed = p ? termEnd(p) : null
+  const days = p && agreed !== null ? (p.last ?? r.today) - agreed : null
+  const deadline = p && agreed !== null ? agreed + p.grace : null
+  const extraActive =
+    agreed !== null && r.last != null ? Math.max(0, localDay(r.last, r.offset) - agreed) : null
   const plans = new Set(r.cycles.map((c) => c.plan))
   const same = plans.size === 1 && !plans.has('') && !plans.has('unknown')
   const shares = same ? r.cycles.reduce((s, c) => s + c.points, 0) / 100 : null
@@ -95,6 +137,8 @@ export function lifeStats(r: LifeReport) {
     work,
     days,
     deadline,
+    agreed,
+    extraActive,
     shares,
     activeCost: reliable && work !== null && r.active ? work / r.active : null,
     calendarCost: work !== null && elapsed ? work / elapsed : null,

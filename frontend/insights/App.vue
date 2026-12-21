@@ -1159,6 +1159,7 @@ function queryMissing() {
       />
     </template>
     <Subscription
+      :narrowed="narrowed"
       :sync-number="syncNumber"
       :scope="scope"
       ref="subscription"
