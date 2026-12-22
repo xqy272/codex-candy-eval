@@ -45,7 +45,8 @@ h3 { font-size: calc(var(--z-font-size) * 1.6); font-weight: var(--z-font-weight
 .type-tabs { align-self: flex-start; }
 .request-fields, .history-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); gap: var(--eval-gap); }
 .request-fields > *, .history-filters > * { min-width: 0; }
-.fixed-message { display: flex; align-items: center; min-height: var(--z-control-height); padding-inline: var(--eval-small-gap); border-radius: var(--z-border-radius); background: var(--z-color-fill-quaternary); }
+.message-field { grid-column: 1 / -1; }
+.message-field textarea { box-sizing: border-box; width: 100%; resize: vertical; padding: var(--eval-small-gap); color: inherit; font: inherit; background: var(--z-color-fill-quaternary); border: 1px solid var(--z-color-border); border-radius: var(--z-border-radius); }
 .help-popover { width: min(23rem, calc(100vw - 2rem)); max-width: 100%; padding: var(--eval-gap); overflow-wrap: anywhere; }
 .help-popover h2 { margin-bottom: var(--eval-small-gap); }
 .help-popover p + p { margin-top: var(--eval-small-gap); }

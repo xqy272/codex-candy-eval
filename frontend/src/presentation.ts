@@ -20,7 +20,7 @@ export const kinds = [
   { label: '糖果题', value: 'candy' },
   { label: '模型指纹', value: 'fingerprint' },
   { label: '画鹈鹕', value: 'pelican' },
-  { label: 'Ciallo', value: 'ciallo' },
+  { label: '开放消息', value: 'ciallo' },
 ]
 export const profiles: Record<string, string> = {
   'simple-v1': '简洁请求',
@@ -147,5 +147,5 @@ export const verdictOptions = [
   { label: '糖果答错', value: 'wrong' },
   { label: '指纹候选排名', value: 'ranked' },
   { label: '绘图已生成', value: 'output' },
-  { label: 'Ciallo 完整返回', value: 'responded' },
+  { label: '开放消息 完整返回', value: 'responded' },
 ]

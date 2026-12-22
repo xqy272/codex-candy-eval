@@ -77,6 +77,8 @@ pub async fn report_observed(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BatchRequest {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
     pub account_ids: Vec<String>,
     pub client_key_id: String,
     pub model: String,
@@ -132,6 +134,7 @@ pub async fn submit_batch(
     if !valid_id(&req.id)
         || matches!(req.id.as_str(), "index" | "settings" | "workspace")
         || req.id.len() > 80
+        || !evaluation::valid_message(&req.kind, req.message.as_deref())
         || req.account_ids.is_empty()
         || req.account_ids.len() > 16
         || !(1..=4).contains(&req.concurrency)
@@ -201,6 +204,7 @@ pub async fn submit_batch(
                     model: req.model.clone(),
                     effort: req.effort.clone(),
                     kind: req.kind.clone(),
+                    message: req.message.clone(),
                     step: 0,
                     profile: req.profile.clone(),
                 };
@@ -654,7 +658,7 @@ async fn new_job(
         return Err(PluginFault::new(ErrorCode::Rejected, "账号不可用"));
     }
     let src = source()?;
-    let mut plan = evaluation::plan(&req.kind)?;
+    let mut plan = evaluation::plan(&req)?;
     if req.kind == "pelican" {
         let prompt = match output_version.as_deref() {
             Some("svg-v2") => {

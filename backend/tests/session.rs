@@ -274,7 +274,14 @@ impl Host {
                         let body: Value = serde_json::from_slice(&frame.payload).unwrap();
                         assert_eq!(body["store"], false);
                         assert_eq!(body["tool_choice"], "none");
-                        if params["model"] == "eval-ciallo" {
+                        if params["model"] == "gpt-6.3-astra" {
+                            assert_eq!(
+                                body["input"],
+                                json!([{"role":"user","content":"  你好👋\n42  "}])
+                            );
+                            assert!(body.get("instructions").is_none());
+                            assert_eq!(body["tools"], json!([]));
+                        } else if params["model"] == "eval-ciallo" {
                             assert_eq!(body["input"], json!([{"role":"user","content":"ciallo"}]));
                             assert!(body.get("instructions").is_none());
                             assert_eq!(body["tools"], json!([]));
@@ -1356,4 +1363,35 @@ async fn host_private_workspace_survives_reload_and_rejects_stale_writes() {
     assert_eq!(h.executes, 0);
     assert_eq!(h.jobs["batches/workspace"].0, draft);
     h.shutdown().await;
+}
+
+#[tokio::test]
+async fn custom_message_is_frozen_and_cannot_override_fixed_prompts() {
+    let mut h = Host::start().await;
+    let mut req = batch("custom", "ciallo", 1);
+    req["model"] = json!("gpt-6.3-astra");
+    req["message"] = json!("  你好👋\n42  ");
+    for (i, (field, value)) in [
+        ("message", json!("   ")),
+        ("message", json!("x".repeat(8193))),
+        ("kind", json!("candy")),
+        ("effort", json!("minimal")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut bad = req.clone();
+        bad[field] = value;
+        let id = 1 + i as u64 * 2;
+        h.call(id, "api/batch-submit", Some(bad)).await;
+        assert_eq!(h.result(id, "", false, true).await.0, 400);
+    }
+    h.call(11, "api/batch-submit", Some(req.clone())).await;
+    assert_eq!(h.result(11, "", false, true).await.0, 200);
+    req["message"] = json!("changed");
+    h.call(13, "api/batch-submit", Some(req)).await;
+    assert_eq!(h.result(13, "", false, true).await.0, 409);
+    h.maintenance(15, 180000).await;
+    h.result(15, "hello", true, true).await;
+    assert_eq!(h.executes, 1);
 }

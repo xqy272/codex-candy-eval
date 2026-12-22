@@ -39,10 +39,12 @@ pub fn valid_profile(kind: &str, profile: &str) -> bool {
 }
 
 pub fn validate_model_effort(model: &str, effort: &str) -> Result<(), PluginFault> {
-    if matches!(model, "gpt-6.2-astra" | "gpt-6.2-sol") && matches!(effort, "none" | "minimal") {
+    if matches!(model, "gpt-6.3-astra" | "gpt-6.2-astra" | "gpt-6.2-sol")
+        && matches!(effort, "none" | "minimal")
+    {
         return Err(PluginFault::new(
             ErrorCode::InvalidInput,
-            "GPT-6.2 不支持 none 或 minimal，请选择默认或 low 及以上",
+            "该模型不支持 none 或 minimal，请选择默认或 low 及以上",
         ));
     }
     Ok(())
@@ -56,17 +58,26 @@ pub struct RunRequest {
     pub client_key_id: String,
     pub model: String,
     pub effort: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
     pub kind: String,
     #[serde(default)]
     pub step: u8,
     #[serde(default = "default_profile")]
     pub profile: String,
 }
+pub fn valid_message(kind: &str, message: Option<&str>) -> bool {
+    message.is_none_or(|text| {
+        kind == "ciallo" && text.len() <= 8192 && !text.trim().is_empty() && !text.contains('\0')
+    })
+}
+
 impl RunRequest {
     pub fn valid(&self) -> bool {
         [&self.id, &self.account_id, &self.client_key_id, &self.model]
             .into_iter()
             .all(|s| !s.trim().is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+            && valid_message(&self.kind, self.message.as_deref())
             && TEST_KINDS.contains(&self.kind.as_str())
             && matches!(
                 self.effort.as_str(),
@@ -106,10 +117,11 @@ fn conflict() -> PluginFault {
     PluginFault::new(ErrorCode::Conflict, "测试进度已变化，请刷新记录")
 }
 
-pub fn plan(kind: &str) -> Result<Vec<Planned>, PluginFault> {
+pub fn plan(req: &RunRequest) -> Result<Vec<Planned>, PluginFault> {
+    let kind = req.kind.as_str();
     if kind != "fingerprint" {
         let (prompt, instructions) = match kind {
-            "ciallo" => ("ciallo", ""),
+            "ciallo" => (req.message.as_deref().unwrap_or("ciallo"), ""),
             "candy" | "pelican" => (
                 if kind == "candy" {
                     prompts::CANDY
@@ -380,7 +392,9 @@ pub async fn run(
                     return Err(conflict());
                 }
             }
-            if record["requestProfile"].as_str().unwrap_or("simple-v1") != req.profile {
+            if record["message"].as_str() != req.message.as_deref()
+                || record["requestProfile"].as_str().unwrap_or("simple-v1") != req.profile
+            {
                 return Err(conflict());
             }
             // 已记录的终态直接返回，重复提交不会再次消费模型额度。
@@ -410,7 +424,7 @@ pub async fn run(
             }
             validate_model_effort(&req.model, &req.effort)?;
             let source = crate::jobs::source()?;
-            json!({"id":req.id,"accountId":req.account_id,"actualAccountId":Value::Null,"clientKeyId":req.client_key_id,"model":req.model,"effort":req.effort,"kind":req.kind,"status":"partial","startedAt":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),"durationMs":0,"samples":[],"remaining":plan(&req.kind)?,"pendingStep":Value::Null,"expectedSamples":if req.kind=="fingerprint"{3}else{1},"attribution":Value::Null,"detectorVersion":state.detector.built_at(),"detectorRevision":source["detectorRevision"],"requestContextSha256":if req.profile=="codex-context-v1" {source["files"]["data/codex-context.json"].clone()} else {Value::Null},"requestProfile":req.profile,"gradingAnswer":if req.kind=="candy"{Some(21)}else{None},"pluginVersion":env!("CARGO_PKG_VERSION"),"upstreamAttempts":Value::Null})
+            json!({"message":req.message,"id":req.id,"accountId":req.account_id,"actualAccountId":Value::Null,"clientKeyId":req.client_key_id,"model":req.model,"effort":req.effort,"kind":req.kind,"status":"partial","startedAt":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),"durationMs":0,"samples":[],"remaining":plan(&req)?,"pendingStep":Value::Null,"expectedSamples":if req.kind=="fingerprint"{3}else{1},"attribution":Value::Null,"detectorVersion":state.detector.built_at(),"detectorRevision":source["detectorRevision"],"requestContextSha256":if req.profile=="codex-context-v1" {source["files"]["data/codex-context.json"].clone()} else {Value::Null},"requestProfile":req.profile,"gradingAnswer":if req.kind=="candy"{Some(21)}else{None},"pluginVersion":env!("CARGO_PKG_VERSION"),"upstreamAttempts":Value::Null})
         }
     };
     let count = record["samples"]

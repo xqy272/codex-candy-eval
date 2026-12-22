@@ -144,7 +144,7 @@ async function mock(
                 keys: o.empty ? [] : (o.keys ?? [{ id: 'k1', name: 'personal-codex', enabled: true }]),
               })
             case 'api/models':
-              return encode({ models: ['gpt-test', 'other-model', 'gpt-6.2-sol', 'gpt-6.2-astra'] })
+              return encode({ models: ['gpt-test', 'other-model', 'gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra'] })
             case 'api/tasks': {
               if (state.failPoll) return encode({ error: { message: '模拟轮询中断' } }, 502)
               const used = state.rows.filter((r: any) => !['completed', 'stopped', 'paused'].includes(r.status)).length
@@ -471,7 +471,7 @@ test('queue allowance distinguishes fingerprint samples from repeated candy and 
 test('nine old incomplete records leave all places free for an eight-account batch', async ({ page }) => {
   const accounts = Array.from({ length: 8 }, (_, n) => ({ account_id: 'a' + (n + 1), name: '测试账号 ' + 'ABCDEFGH'[n], email: null, enabled: true }))
   await mock(page, { accounts })
-  await prepare(page, 'Ciallo')
+  await prepare(page, '开放消息')
   await occupyQueue(page, 9, 'paused')
   await synchronize(page)
   await page.getByRole('button', { name: '选择筛选结果', exact: true }).click()
@@ -1292,10 +1292,10 @@ test('history keeps six accounts in one compact row and opens the searched accou
   expect(await submissions(page)).toHaveLength(2)
 })
 
-test('Ciallo uses one fixed request per account and displays completed text without grading', async ({ page }) => {
+test('开放消息 uses one default request per account and displays completed text without grading', async ({ page }) => {
   await mock(page)
-  await prepare(page, 'Ciallo')
-  await expect(page.getByLabel('下一次检测配置')).toContainText('ciallo')
+  await prepare(page, '开放消息')
+  await expect(page.getByLabel('测试消息', { exact: true })).toHaveValue('ciallo')
   await expect(page.getByRole('combobox', { name: '请求语境', exact: true })).toHaveCount(0)
   await expect(page.getByText('1 次计划请求', { exact: true })).toBeVisible()
   await start(page)
@@ -1312,26 +1312,26 @@ test('Ciallo uses one fixed request per account and displays completed text with
   await expect(overview.locator('[data-execution-account="a1"]')).toHaveText('完整返回')
   await expect(overview.locator('[data-result-account="a1"]')).toHaveText('你好，今天有什么可以帮你？')
   await navigate(page, '记录')
-  await choose(page, '筛选测试', 'Ciallo')
-  await choose(page, '筛选结果', 'Ciallo 完整返回')
-  await expect(page.locator('.history-table')).toContainText('Ciallo · 测试账号 A')
+  await choose(page, '筛选测试', '开放消息')
+  await choose(page, '筛选结果', '开放消息 完整返回')
+  await expect(page.locator('.history-table')).toContainText('开放消息 · 测试账号 A')
   await page.locator('.history-table').getByRole('button', { name: '查看结果', exact: true }).click()
   await expect(detail).toContainText('完整返回')
   const submitted = await submissions(page)
   expect(submitted).toHaveLength(1)
-  expect(submitted[0].data).toMatchObject({ kind: 'ciallo', profile: 'simple-v1', repeats: 1, accountIds: ['a1'] })
+  expect(submitted[0].data).toMatchObject({ kind: 'ciallo', message: 'ciallo', profile: 'simple-v1', repeats: 1, accountIds: ['a1'] })
 })
 
-test('Ciallo overview previews each reply without loading full samples and keeps partial responses distinct', async ({ page }) => {
+test('开放消息 overview previews each reply without loading full samples and keeps partial responses distinct', async ({ page }) => {
   await mock(page)
-  await prepare(page, 'Ciallo', true)
+  await prepare(page, '开放消息', true)
   await start(page)
   const table = page.locator('.batch-results .desktop-results')
   await expect(table.locator('[data-result-account="a2"]')).toContainText('你好，今天有什么可以帮你？')
   expect((await calls(page)).filter(call => ['api/task', 'api/sample'].includes(call.path))).toHaveLength(0)
   await page.evaluate(() => {
     const [first, second] = (window as any).__fixture.rows
-    Object.assign(first, { status: 'paused', reason: 'incomplete', verdict: null, validSamples: 0, answerPreview: 'Ciallo <img src=x onerror="window.__unsafe=true"> 已收到的片段' })
+    Object.assign(first, { status: 'paused', reason: 'incomplete', verdict: null, validSamples: 0, answerPreview: '开放消息 <img src=x onerror="window.__unsafe=true"> 已收到的片段' })
     Object.assign(second, { status: 'running', progress: { phase: 'receiving_text', partialText: '正在接收的回复', startedAt: Date.now(), textBytes: 21 } })
   })
   await synchronize(page)
@@ -1388,4 +1388,20 @@ test('split batch columns keep completion separate from wrong candy and incomple
     })
     for (const left of positions.labels) expect(Math.abs(left - positions.heading)).toBeLessThanOrEqual(1)
   }
+})
+
+test('开放消息支持多行输入与 6.3 Astra，拒绝空白和不兼容强度', async ({ page }) => {
+  await mock(page)
+  await prepare(page, '开放消息')
+  const input = page.getByLabel('测试消息', { exact: true })
+  await input.fill('   ')
+  await expect(page.getByRole('button', { name: /^开始检测/ })).toBeDisabled()
+  const message = '  你好👋\n请回答 42  '
+  await input.fill(message)
+  await choose(page, '推理强度', 'minimal')
+  await choose(page, '模型', 'gpt-6.3-astra')
+  await expect(page.getByRole('button', { name: /^开始检测/ })).toBeDisabled()
+  await choose(page, '推理强度', 'low')
+  await start(page)
+  expect((await submissions(page))[0].data).toMatchObject({ message, model: 'gpt-6.3-astra', effort: 'low' })
 })

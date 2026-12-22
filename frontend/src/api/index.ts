@@ -1,4 +1,5 @@
 export interface WorkspaceDraft {
+  message?: string
   kind: string
   model: string
   keyId: string
@@ -44,6 +45,7 @@ export interface Progress {
   partialTruncated: boolean
 }
 export interface BatchRequest {
+  message?: string
   id: string
   accountIds: string[]
   clientKeyId: string

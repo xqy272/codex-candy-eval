@@ -1,6 +1,6 @@
 [package]
 name = "cpr-candy-eval"
-version = "1.4.8"
+version = "1.4.42"
 edition = "2024"
 rust-version = "1.99.1"
 license = "MIT"

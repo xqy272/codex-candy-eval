@@ -314,3 +314,17 @@ workbench-matrix.py 从低版本向高版本切换，在相同测试库核对各
 报告保存在 docs/native-1.3.0-*.json；受控数据仅证明协议、持久化、调度和交互，不证明指纹识别准确率。临时控制信息与截图位于忽略的 .runtime/integration。结束时创建 .runtime/integration/stop，等待 run_host.py 退出，确认控制凭据、临时目录及四个端口均已清理。不要提交数据库、凭据或真实用户回答。
 
 旧 business.py、lifecycle.py、optimization.py、migration.py、compatibility.py、tasks.py、pelican-*.py 及其版本报告保留历史回归，不是 1.3 默认验收入口。旧脚本关于账号数量、包名、任务或界面的假设可能与当前夹具不同；历史结果不能代替最终包验收。真实模型必须另外获得明确请求预算及凭据处理授权；没有新增授权时，不运行 real-model.py。
+
+## 模型测试 1.4.42
+
+用全新的隔离 CPR 3.65.0 启动 run_host.py，带上 `--pool-quota-fixture --cache-fixture` 和上文 3.66.0、3.67.0 两个矩阵目录。准备模型测试 1.4.8 和 1.4.42 两个包。仅使用模拟账号，依次执行以下命令，结束后停止隔离宿主。
+
+```bash
+python3 integration/native_client.py --baseline dist/cloudops.codex-candy-eval-1.4.8-x86_64-unknown-linux-gnu.tar.gz
+python3 integration/open-message.py upgrade
+python3 integration/switch-host.py 0 3.66.0
+python3 integration/open-message.py check
+python3 integration/switch-host.py 1 3.67.0
+node.exe integration/open-message-browser.mjs
+python3 integration/open-message.py test
+```

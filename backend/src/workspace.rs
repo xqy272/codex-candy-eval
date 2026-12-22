@@ -27,6 +27,8 @@ struct Draft {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Workspace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
     kind: String,
     model: String,
     key_id: String,
@@ -65,6 +67,10 @@ impl Workspace {
         [&self.model, &self.key_id, &self.focus, &self.batch_id]
             .iter()
             .all(|v| text(v))
+            && self
+                .message
+                .as_ref()
+                .is_none_or(|m| m.len() <= 8192 && !m.contains('\0'))
             && self.selected.len() <= 128
             && self.selected.iter().all(|s| text(s))
             && fields(
@@ -82,6 +88,7 @@ impl Workspace {
             })
             && self.pending.as_ref().is_none_or(|p| {
                 text(&p.id)
+                    && crate::evaluation::valid_message(&p.kind, p.message.as_deref())
                     && text(&p.model)
                     && text(&p.client_key_id)
                     && p.account_ids.len() <= 16

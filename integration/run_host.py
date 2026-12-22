@@ -122,7 +122,7 @@ class Mock(http.server.BaseHTTPRequestHandler):
         elif args.pool_quota_fixture and self.path.split('?')[0] == '/backend-api/codex/models':
             document={'models':[{'slug':'eval-pool','display_name':'Pool fixture'}]}
         else:
-            document={'object':'list','data':[{'id':n,'object':'model','owned_by':'fixture'}for n in ['eval-candy','eval-ciallo','eval-ciallo-incomplete','eval-markdown','eval-fp','eval-pelican','eval-pelican-slow','eval-pelican-resume','eval-pelican-wrapped','eval-error','eval-incomplete','eval-slow','eval-large','eval-batch','eval-partial','gpt-6.2-sol','gpt-6.2-astra']]}
+            document={'object':'list','data':[{'id':n,'object':'model','owned_by':'fixture'}for n in ['eval-candy','eval-ciallo','eval-ciallo-incomplete','eval-markdown','eval-fp','eval-pelican','eval-pelican-slow','eval-pelican-resume','eval-pelican-wrapped','eval-error','eval-incomplete','eval-slow','eval-large','eval-batch','eval-partial','gpt-6.3-astra','gpt-6.2-sol','gpt-6.2-astra']]}
         if args.astra_fixture and 'data' in document:
             document['data'].append({'id':'gpt-6.3-astra','object':'model','owned_by':'fixture'})
         if args.astra_fixture and args.catalog_padding and self.path.startswith('/v1/models'):

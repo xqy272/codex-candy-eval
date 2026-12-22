@@ -18,8 +18,7 @@ const drawingOptions = ['svg-v2', 'legacy-animation-v1'].map((value) => ({ value
       <ZFormItem label="推理强度">
         <ZSelect v-model="w.effort" aria-label="推理强度" :options="w.effortOptions" :disabled="w.busy" />
       </ZFormItem>
-      <ZFormItem v-if="w.kind === 'ciallo'" label="固定消息"><code class="fixed-message">ciallo</code></ZFormItem>
-      <ZFormItem v-else label="请求语境">
+      <ZFormItem v-if="w.kind !== 'ciallo'" label="请求语境">
         <ZSelect v-model="w.profile" aria-label="请求语境" :options="profileOptions" :disabled="w.busy" />
       </ZFormItem>
       <ZFormItem label="客户端 Key">
@@ -35,6 +34,11 @@ const drawingOptions = ['svg-v2', 'legacy-animation-v1'].map((value) => ({ value
         <ZSelect v-model="w.outputVersion" aria-label="绘图题目"
           :options="drawingOptions"
           :disabled="w.busy" />
+      </ZFormItem>
+      <ZFormItem v-if="w.kind === 'ciallo'" class="message-field" label="测试消息">
+        <textarea v-model="w.message" aria-label="测试消息" :disabled="w.busy" rows="2"
+          maxlength="2048" placeholder="输入要发送给每个账号的消息" />
+        <small class="muted">消息会保存在草稿和记录里，请勿填写密钥。{{ w.message.length }} / 2048</small>
       </ZFormItem>
     </div>
     <div class="batch-toolbar">

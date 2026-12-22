@@ -24,8 +24,9 @@ fn frozen_detector_scores_upstream_sample_without_network() {
     assert_eq!(result.prediction, "claude-haiku-4.5");
     assert!(result.results.iter().all(|r| r.score.is_finite()));
     assert!(result.results.windows(2).all(|v| v[0].score >= v[1].score));
-    assert_eq!(detector.built_at(), "2026-11-23T06:25:02.164646+00:00");
-    assert_eq!(result.results.len(), 76);
+    assert_eq!(detector.built_at(), "2026-12-22T02:55:47.320Z");
+    assert_eq!(result.results.len(), 88);
+    assert!(result.results.iter().any(|r| r.model == "gpt-6.3-astra"));
 }
 
 #[test]
