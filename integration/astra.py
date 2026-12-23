@@ -19,11 +19,12 @@ for package in ["candy-eval-1.4.8", "pool-insights-1.4.18"]:
 archive = ROOT / "dist/cloudops.codex-astra-router-1.4.14-x86_64-unknown-linux-gnu.tar.gz"
 incomplete = "--incomplete" in sys.argv
 upgrade = "--upgrade" in sys.argv or incomplete
-current = ROOT / "dist/cloudops.codex-astra-router-1.4.18-x86_64-unknown-linux-gnu.tar.gz"
+current = ROOT / "dist/cloudops.codex-astra-router-1.4.43-x86_64-unknown-linux-gnu.tar.gz"
 from15 = "--from15" in sys.argv
 from16 = "--from16" in sys.argv
-from17 = "--from17" in sys.argv
-prior = "1.4.17" if from17 else "1.4.15" if from15 else "1.4.16"
+from18 = "--from18" in sys.argv
+from17 = "--from17" in sys.argv or from18
+prior = "1.4.18" if from18 else "1.4.17" if from17 else "1.4.15" if from15 else "1.4.16"
 previous = ROOT / f"dist/cloudops.codex-astra-router-{prior}-x86_64-unknown-linux-gnu.tar.gz"
 installed, digest = c.install(previous if from15 or from16 or from17 else archive if upgrade else current)
 c.page_id = "codex-astra-router"
@@ -146,9 +147,19 @@ def request(model=None, key=owner, stream=False, catalog="/v1/models?client_vers
 
 
 def ledger():
-    time.sleep(1.2)
-    return [(row["account"], row["model"]) for row in
-            json.loads((WORK / "upstream-observations.json").read_text())["timeline"]]
+    # Wait for the fixture writer to publish a new snapshot. Never repeat a request.
+    path = WORK / "upstream-observations.json"
+    observed = set()
+    for _ in range(100):
+        try:
+            observed.add(path.stat().st_mtime_ns)
+            if len(observed) >= 3:
+                return [(row["account"], row["model"]) for row in
+                        json.loads(path.read_text())["timeline"]]
+        except FileNotFoundError:
+            pass  # WSL may briefly lose the directory entry during replacement.
+        time.sleep(.05)
+    raise TimeoutError("No new simulated upstream ledger")
 
 
 def handshake(model, key=owner):
@@ -291,7 +302,7 @@ print("PASS three running plugins, updated alias and label, guest denied")
 if "--limits" in sys.argv:
     # Keep A available throughout. No failure may escape to it.
     marker = WORK / "astra-error"
-    limits = dict(retries=1, rotations=1, queueSeconds=3, retryAfterSeconds=5,
+    limits = dict(recoverySeconds=10, retries=1, rotations=1, queueSeconds=3, retryAfterSeconds=5,
                   noQueueSwitch=True, shareGuardianLimit=True,
                   sites=[dict(name="B", accounts=[account], cooldownSeconds=30, failureThreshold=2)])
     def protect():
@@ -350,7 +361,7 @@ if "--limits" in sys.argv:
     assert request(alias, guest)[0] != 429 and ledger() == before + added
     print("PASS 16 concurrent submissions, two shared starts, no crossover", flush=True)
 
-if "--no-http" in sys.argv:
+if "--no-http" in sys.argv or "--isolation" in sys.argv:
     current_instance = instance()
     only_core = [b for b in current_instance["bindings"] if b["stage"] != "http"]
     c.api(instances + "/update", {"id": item["id"], "instance": {
@@ -365,5 +376,70 @@ if "--no-http" in sys.argv:
     before = ledger()
     assert request(alias, stream=True)[0] == 200 and request(real)[0] == 200
     assert request(alias, guest)[0] >= 400
-    assert ledger() == before + [("B", real), ("A", real)]
+    actual = ledger()
+    assert actual == before + [("B", real), ("A", real)], (before, actual)
     print("PASS no HTTP binding, explicit SSE and normal isolation")
+
+if "--isolation" in sys.argv:
+    # Only this fresh host, with a dedicated own-only key. The original owner and
+    # guest are unrestricted in CPR, so BOTH must remain in the four bindings.
+    import hashlib
+    import signal
+    import tarfile
+    from pathlib import Path
+
+    group = c.api("/api/admin/account-groups/create", dict(
+        name="Private", description="", color="#FFFFFFFF",
+        modelAccess=dict(mode="allowlist", models=[real])))["id"]
+    private = next(a["id"] for a in accounts if a["id"] != account)
+    c.api("/api/admin/accounts/update", dict(accountId=private, enabled=True,
+          concurrencyLimit=None, weight=1, groupIds=[group],
+          modelAccess=dict(mode="allowlist", models=[real])))
+    own = c.api("/api/admin/client-keys/create", dict(name="own-only", groupIds=[group],
+                maxConcurrency=8, requestsPerMinute=0))
+    previous = instance()
+    scoped = [dict(b, clientKeyIds=[owner["id"], guest["id"]]) for b in previous["bindings"]]
+    c.api(instances + "/update", {"id": item["id"], "instance": {
+        **{k: previous[k] for k in ("name", "artifactSha256", "configuration")},
+        "bindings": scoped, "enabled": True, "expectedRevision": previous["revision"]}})
+
+    def probe():
+        return (c.raw("/api/admin/settings")[0], request(real, own)[0],
+                request(real)[0], request(alias)[0])
+
+    assert probe() == (200, 200, 200, 200)
+    assert request(alias, guest)[0] >= 400
+    host = Path("/proc") / str(int(c.control["fixture_pid"]))
+    root = Path(c.control["root"])
+    with tarfile.open(current) as package:
+        digest = hashlib.sha256(package.extractfile("bin/plugin").read()).digest()
+
+    def children():
+        if not root.name.startswith("cpr-eval-") or (host / "cwd").resolve() != root:
+            raise RuntimeError("Not the local fixture")
+        ids = set()
+        for path in host.glob("task/*/children"):
+            try:
+                ids.update(map(int, path.read_text().split()))
+            except FileNotFoundError:
+                continue
+        return [pid for pid in ids if hashlib.sha256(Path(f"/proc/{pid}/exe").read_bytes()).digest() == digest]
+
+    target, = children()
+    fd = os.pidfd_open(target)
+    try:
+        if children() != [target]:
+            raise RuntimeError("Fixture process changed")
+        signal.pidfd_send_signal(fd, signal.SIGTERM)
+    finally:
+        os.close(fd)
+    time.sleep(.1)
+    outage = probe()
+    assert outage == (200, 200, 502, 502), outage
+    for _ in range(40):
+        time.sleep(.5)
+        if children() and probe() == (200, 200, 200, 200):
+            break
+    else:
+        raise TimeoutError("Fixture plugin did not recover")
+    print("PASS scoped outage", outage, "and recovery", flush=True)

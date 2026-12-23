@@ -1,6 +1,6 @@
 export type Item = {id: string; name: string; enabled: boolean}
 export type Site = {name:string;accounts:string[];intervalSeconds:number;perMinute:number;noFailover:boolean;cooldownSeconds:number;failureThreshold:number}
-export type Limits = {retries?:number|null;rotations?:number|null;queueSeconds?:number|null;retryAfterSeconds?:number|null;shareGuardianLimit?:boolean;noQueueSwitch?:boolean;sites:Site[]}
+export type Limits = {recoverySeconds?:number|null;retries?:number|null;rotations?:number|null;queueSeconds?:number|null;retryAfterSeconds?:number|null;shareGuardianLimit?:boolean;noQueueSwitch?:boolean;sites:Site[]}
 export type Activity = {name:string;count:number;wait:number;cooling:boolean;status:number|null}
 export type Config = {
   alias: string

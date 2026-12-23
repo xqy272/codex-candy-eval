@@ -11,6 +11,7 @@ async function open(page:Page, mode='new') {
       accounts:[{id:'a',name:'我的主力池',enabled:true},{id:'b',name:'公益站 · Astra',enabled:false}],
       keys:[{id:'personal',name:'我的 Codex',enabled:true},{id:'paused',name:'暂停使用',enabled:false}]
     }
+    if(mode==='legacy'){state.version=2;config.accountIds=['b'];config.clientKeyIds=['personal']}
     if(mode==='many') for(let i=0;i<100;i++)state.accounts.push({id:'acct'+i,name:'测试线路 '+i,enabled:true})
     if(mode==='empty')state.accounts=[]
     if(mode==='dark'){
@@ -113,7 +114,7 @@ test('搜索跨页后只看已选',async({page})=>{
   await expect(page.getByRole('checkbox',{name:/线路 99/})).toBeChecked()
 })
 for (const width of [320,390,1080]) test('窄屏与主题 '+width,async({page})=>{
-  await page.setViewportSize({width,height:850})
+  await page.setViewportSize({width,height:width===1080?1150:850})
   if(width===390)await page.emulateMedia({colorScheme:'dark'})
   await open(page,width===390?'dark':'new')
   await choose(page)
@@ -123,45 +124,53 @@ for (const width of [320,390,1080]) test('窄屏与主题 '+width,async({page})=
   await expect(save(page)).toBeEnabled()
 })
 
-test('站点共用启动预算，未勾选继承，明确的零保留',async({page})=>{
+test('标准保护自动分站、合并、拆分，零值和自定义参数保存后恢复',async({page})=>{
   await page.setViewportSize({width:320,height:900})
   await open(page)
   await choose(page)
-  await page.getByText('我的主力池').click()
-  await page.getByText(/站点保护/).click()
-  await page.getByRole('button',{name:'添加站点'}).click()
+  await page.getByRole('region',{name:'公益账号'}).getByText('我的主力池').click()
   const site=page.getByRole('article')
+  await expect(site).toHaveCount(2)
+  await site.last().getByLabel('账号所属站点').selectOption('0')
+  await expect(site).toHaveCount(1)
+  await site.getByLabel('账号所属站点').last().selectOption('new')
+  await expect(site).toHaveCount(2)
+  await site.last().getByLabel('账号所属站点').selectOption('0')
   await site.getByLabel('站点名称').fill('共享线路')
-  await site.getByText('公益站 · Astra').click()
-  await expect(page.getByRole('button',{name:'添加站点'})).toBeDisabled()
-  async function set(label:string,n:string){
-    const input=page.getByRole('spinbutton',{name:label,exact:true})
-    await input.fill(n)
-    await input.blur()
-  }
-  await set('每分钟最多启动','4')
-  await set('每分钟 5xx 冷却阈值（次）','2')
+  await site.getByText(/站点参数/).click()
+  await site.getByLabel('每分钟最多启动',{exact:true}).fill('4')
+  await site.getByRole('spinbutton',{name:'冷却时间（秒）',exact:true}).fill('0')
+  await site.getByRole('spinbutton',{name:'冷却时间（秒）',exact:true}).blur()
   await expect(save(page)).toBeDisabled()
-  await set('冷却时间（秒）','60')
-  await site.getByText(/不接收/).click()
+  await site.getByRole('spinbutton',{name:'冷却时间（秒）',exact:true}).fill('60')
+  await site.getByRole('spinbutton',{name:'冷却时间（秒）',exact:true}).blur()
+  await expect(save(page)).toBeEnabled()
   await page.getByText('公益请求重试与排队').click()
-  await page.getByText('最多重试次数',{exact:true}).click()
-  await set('最多重试次数','0')
-  await page.getByText(/Guardian/).click()
+  await page.getByRole('spinbutton',{name:'最多重试次数',exact:true}).fill('0')
+  await page.getByRole('spinbutton',{name:'最多重试次数',exact:true}).blur()
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
   await save(page).click()
   await expect(page.getByText(/已保存。刷新/)).toBeVisible()
   const limits=await page.evaluate(()=>(window as any).calls[1][1].config.limits)
-  expect(limits).toMatchObject({retries:0,shareGuardianLimit:true,sites:[
-    {name:'共享线路',accounts:['a','b'],perMinute:4,failureThreshold:2,cooldownSeconds:60,noFailover:true}
+  expect(limits).toMatchObject({retries:0,rotations:1,recoverySeconds:10,shareGuardianLimit:true,sites:[
+    {name:'共享线路',accounts:['b','a'],perMinute:4,failureThreshold:3,cooldownSeconds:60,noFailover:true}
   ]})
-  expect(limits.rotations==null).toBe(true)
   await page.getByText('刷新列表').click()
   await expect(site.getByLabel('每分钟最多启动',{exact:true})).toHaveValue('4')
-  await page.getByRole('region',{name:'公益账号'}).getByText('公益站 · Astra').click()
-  await expect(site.getByRole('checkbox',{name:/公益站/})).toHaveCount(0)
-  await site.getByText('我的主力池').click()
+})
+test('旧设置仅显式应用后启用保护，可独立继承请求策略',async({page})=>{
+  await open(page,'legacy')
+  await expect(page.getByText(/尚无站点保护/)).toBeVisible()
   await expect(save(page)).toBeDisabled()
-  await site.getByRole('button',{name:'删除站点规则'}).click()
-  await expect(save(page)).toBeEnabled()
+  await page.getByRole('button',{name:'低并发保护'}).click()
+  await expect(page.getByText(/重试 0/)).toBeVisible()
+  await page.getByRole('article').getByText('宽松公益').click()
+  await expect(page.getByText(/每分钟 20/)).toBeVisible()
+  await page.getByText('重试与排队继承 CPR').click()
+  await expect(page.getByText(/当前沿用 CPR/)).toBeVisible()
+  await save(page).click()
+  await expect(page.getByText(/设置已保存/)).toBeVisible()
+  const limits=await page.evaluate(()=>(window as any).calls[1][1].config.limits)
+  expect(limits.retries).toBeUndefined()
+  expect(limits.sites[0].perMinute).toBe(20)
 })

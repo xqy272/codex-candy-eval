@@ -267,7 +267,9 @@ impl Router {
                     if !self.permitted(&h.request_id, account, true) {
                         return Err(denied());
                     }
-                    if !self.config.limits.sites.is_empty() {
+                    if !self.config.limits.sites.is_empty()
+                        || self.config.limits.recovery_seconds.is_some()
+                    {
                         self.active.attempts.mark(&h.request_id, account, index)?;
                     }
                 }

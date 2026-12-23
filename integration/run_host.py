@@ -269,7 +269,7 @@ try:
     control={'root':str(RUNTIME),'username':'eval-admin','password':password,'base':'http://127.0.0.1:18380'}
     if args.pool_quota_fixture:control['pool_quota_fixture']=True
     if args.cache_fixture:control['cache_fixture']=True
-    if args.astra_fixture:control.update(astra_fixture=True, catalog_padding=args.catalog_padding)
+    if args.astra_fixture:control.update(astra_fixture=True, catalog_padding=args.catalog_padding, fixture_pid=app.pid)
     (WORK/'control.json').write_text(json.dumps(control));(WORK/'control.json').chmod(0o600)
     control_written=True
     print('Isolated CPR host ready on 127.0.0.1:18380',flush=True)

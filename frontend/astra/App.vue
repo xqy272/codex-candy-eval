@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ZButton, ZInput, ZTag } from '@codex-proxy/ui'
 import { RefreshCw, Save } from '@lucide/vue'
+import { addSite, standard, inherited } from './presets'
 import Protection from './Protection.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import Picker from './Picker.vue'
@@ -24,6 +25,7 @@ const state=computed(()=>{
 })
 function accept(s:Snapshot){
   s.config.limits ??= {sites:[]}
+  if(!s.config.accountIds.length && s.version==null && inherited(s.config.limits))Object.assign(s.config.limits,standard.request)
   saved.value=s
   form.value=JSON.parse(JSON.stringify(s.config))
   confirmReload.value=false
@@ -45,10 +47,15 @@ async function save(){
   }catch(e){error.value=(e as Error).message}
   finally{busy.value=false}
 }
-watch(()=>form.value?.accountIds.slice(),ids=>{
-  if(!ids || !form.value?.limits)return
-  for(const site of form.value.limits.sites)site.accounts=site.accounts.filter(id=>ids.includes(id))
-})
+function selectAccounts(ids:string[]){
+  const c=form.value, s=saved.value
+  if(!c?.limits || !s)return
+  const limits=c.limits
+  for(const site of limits.sites)site.accounts=site.accounts.filter(id=>ids.includes(id))
+  limits.sites=limits.sites.filter(site=>site.accounts.length)
+  for(const id of ids)if(!c.accountIds.includes(id))addSite(limits,s,id)
+  c.accountIds=ids
+}
 watch(form,()=>{error.value='';confirmReload.value=false},{deep:true,flush:'sync'})
 onMounted(()=>load())
 </script>
@@ -81,7 +88,7 @@ onMounted(()=>load())
       </details>
     </section>
     <div class="pair">
-      <Picker title="公益账号" kind="account" :items="saved.accounts" v-model="form.accountIds"/>
+      <Picker title="公益账号" kind="account" :items="saved.accounts" :model-value="form.accountIds" @update:model-value="selectAccounts"/>
       <Picker title="客户端密钥" kind="key" :items="saved.keys" v-model="form.clientKeyIds"/>
     </div>
     <Protection :form="form" :snapshot="saved"/>

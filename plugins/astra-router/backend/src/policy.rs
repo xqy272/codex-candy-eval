@@ -10,6 +10,8 @@ use std::{
 #[derive(Default, Deserialize, Serialize, Clone, PartialEq, Eq, Debug)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct Limits {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery_seconds: Option<u32>,
     pub retries: Option<u32>,
     pub rotations: Option<u32>,
     pub queue_seconds: Option<u32>,
@@ -34,6 +36,9 @@ impl Limits {
         self == &Self::default()
     }
     pub fn validate(&self, accounts: &HashSet<String>) -> Result<(), &'static str> {
+        if self.recovery_seconds.is_some_and(|n| n > 120) {
+            return Err("恢复时限为 0–120 秒");
+        }
         if self.retries.is_some_and(|n| n > 31)
             || self.rotations.is_some_and(|n| n > 31)
             || self.queue_seconds.is_some_and(|n| !(1..=120).contains(&n))
@@ -267,6 +272,7 @@ struct Attempt {
     account: String,
     index: u32,
     reported: bool,
+    failed_at: Option<Instant>,
 }
 impl Attempts {
     pub fn clear(&self, id: &str) {
@@ -287,13 +293,41 @@ impl Attempts {
         attempt.reported = true;
         Some(attempt.account.clone())
     }
+    // The host owns waits. Check elapsed time again after queueing and before dispatch.
+    pub(super) fn within_window(
+        &self,
+        id: &str,
+        seconds: Option<u32>,
+        failure: Option<u32>,
+        now: Instant,
+    ) -> bool {
+        let Some(cap) = seconds else { return true };
+        let Ok(mut attempts) = self.0.lock() else {
+            return false;
+        };
+        let Some(attempt) = attempts.get_mut(id) else {
+            return failure.is_none();
+        };
+        if let Some(index) = failure {
+            if index != attempt.index {
+                return false;
+            }
+            attempt.failed_at.get_or_insert(now);
+        }
+        attempt.failed_at.is_none_or(|start| {
+            now.saturating_duration_since(start) < Duration::from_secs(cap.into())
+        })
+    }
     pub fn mark(&self, id: &str, account: &str, index: u32) -> Result<(), PluginFault> {
-        self.0.lock().map_err(|_| denied())?.insert(
+        let mut attempts = self.0.lock().map_err(|_| denied())?;
+        let failed_at = attempts.get(id).and_then(|a| a.failed_at);
+        attempts.insert(
             id.into(),
             Attempt {
                 account: account.into(),
                 index,
                 reported: false,
+                failed_at,
             },
         );
         Ok(())
@@ -301,6 +335,14 @@ impl Attempts {
 }
 impl Router {
     pub fn permitted(&self, id: &str, account: &str, charge: bool) -> bool {
+        if !self.active.attempts.within_window(
+            id,
+            self.config.limits.recovery_seconds,
+            None,
+            Instant::now(),
+        ) {
+            return false;
+        }
         let Some(site) = self.config.limits.site(account) else {
             return true;
         };
@@ -329,7 +371,17 @@ impl Router {
         if let Some(status) = r.upstream_status {
             self.record_status(&r.request_id, r.attempt_index, status);
         }
-        if r.send_state == SendState::Ambiguous
+        let window = self.config.limits.recovery_seconds;
+        if !self.active.attempts.within_window(
+            &r.request_id,
+            window,
+            Some(r.attempt_index),
+            Instant::now(),
+        ) || (window.is_some()
+            && (matches!(r.upstream_status, Some(400..=404 | 413 | 422))
+                || r.remaining_deadline_ms == 0
+                || r.remaining_routing_attempts == 0))
+            || r.send_state == SendState::Ambiguous
             || (r.send_state == SendState::Sent && !matches!(r.upstream_status, Some(400..=599)))
             || self.active.stations.blocked_for(&self.config).is_some()
             || self

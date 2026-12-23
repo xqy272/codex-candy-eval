@@ -65,3 +65,10 @@ footer>div{flex:1}
 @media(max-width:460px){
   footer.line{display:grid;grid-template-columns:1fr}
 }
+
+.policy h2{font-size:15px;margin:0}
+.policy [aria-pressed=true]{color:var(--z-color-primary);outline:1px solid currentColor}
+.policy p{margin:8px 0}
+.policy select{display:block;max-width:100%;font:inherit;color:inherit;background:var(--z-color-bg-container);border:1px solid var(--edge);border-radius:6px;padding:6px}
+.policy label{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.policy article>.line{grid-template-columns:minmax(0,1fr) auto}

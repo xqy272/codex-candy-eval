@@ -413,3 +413,41 @@ fn server_error_threshold_uses_only_recent_reports() {
     assert!(!w.permit(s, false, at(90)));
     assert!(w.permit(s, false, at(91)));
 }
+
+#[test]
+fn recovery_deadline_survives_rotation_and_stops_before_dispatch() {
+    let attempts = policy::Attempts::default();
+    let now = Instant::now();
+    attempts.mark("req", "one", 1).unwrap();
+    assert!(attempts.within_window("req", Some(10), Some(1), now));
+    attempts.mark("req", "two", 2).unwrap();
+    assert!(!attempts.within_window("req", Some(10), Some(1), now));
+    assert!(attempts.within_window("req", Some(10), Some(2), now + Duration::from_secs(9)));
+    assert!(!attempts.within_window("req", Some(10), None, now + Duration::from_secs(10)));
+    attempts.clear("req");
+    assert!(attempts.within_window("req", Some(0), None, now));
+}
+
+#[test]
+fn protected_requests_stop_on_permanent_rejections_and_zero_budget() {
+    for (seconds, status, expected) in [
+        (10, 403, RetryDecision::Stop),
+        (0, 503, RetryDecision::Stop),
+        (10, 503, RetryDecision::Delegate),
+    ] {
+        let mut r = protected();
+        Arc::make_mut(&mut r.config).limits.recovery_seconds = Some(seconds);
+        let _ticket = r
+            .active
+            .enter("id", Pool::Charity, r.config.clone())
+            .unwrap();
+        r.active.attempts.mark("id", "community1", 1).unwrap();
+        assert_eq!(
+            r.retry(&RetryDecisionRequest {
+                upstream_status: Some(status),
+                ..error(1)
+            }),
+            expected
+        );
+    }
+}

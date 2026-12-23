@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { ZButton, ZCheckbox, ZInput, ZInputNumber, ZTag } from '@codex-proxy/ui'
 import { Plus, Trash2 } from '@lucide/vue'
+import { addSite, currentPreset, inherited, presets, sitePreset, standard } from './presets'
 import type { Config, Snapshot, Site } from './data'
 const props=defineProps<{form:Config;snapshot:Snapshot}>()
 const limits=computed(()=>props.form.limits!)
@@ -10,6 +11,7 @@ const caps=[
   ['retries','最多重试次数',0,31,1],
   ['rotations','最多换号次数',0,31,1],
   ['queueSeconds','账号排队上限（秒）',1,120,15],
+  ['recoverySeconds','首次失败后恢复时限（秒）',0,120,10],
   ['retryAfterSeconds','单次 Retry-After 上限（秒）',0,4294967295,30],
 ] as const
 const fields=[
@@ -18,20 +20,51 @@ const fields=[
   ['cooldownSeconds','冷却时间（秒）',86400],
   ['failureThreshold','每分钟 5xx 冷却阈值（次）',100]
 ] as const
-function add(){
-  const first=selected.value.find(a=>!used(a.id))
-  if(!first)return
-  limits.value.sites.push({name:first.name.slice(0,40).trim(),accounts:[first.id],intervalSeconds:0,perMinute:0,noFailover:false,cooldownSeconds:0,failureThreshold:0})
+const free=computed(()=>selected.value.filter(a=>!limits.value.sites.some(s=>s.accounts.includes(a.id))))
+const active=computed(()=>currentPreset(limits.value))
+function apply(p:typeof standard){
+  const l=limits.value
+  Object.assign(l,p.request)
+  for(const site of l.sites)Object.assign(site,p.site)
+  for(const a of free.value)addSite(l,props.snapshot,a.id)
 }
-function used(id:string){return limits.value.sites.some(s=>s.accounts.includes(id))}
-function assign(s:Site,id:string,v:boolean){
-  s.accounts=v?[...s.accounts,id]:s.accounts.filter(a=>a!==id)
+function inherit(){
+  props.form.limits={sites:limits.value.sites}
+}
+function transfer(id:string,value:string){
+  if(value==='new')addSite(limits.value,props.snapshot,id)
+  const sites=limits.value.sites
+  move(id,sites[value==='new'?sites.length-1:Number(value)])
+}
+function move(id:string,to:Site){
+  for(const s of limits.value.sites)s.accounts=s.accounts.filter(a=>a!==id)
+  to.accounts.push(id)
+  limits.value.sites=limits.value.sites.filter(s=>s.accounts.length)
+}
+function reason(status:number){
+  if(status===429)return '限流'
+  if(status===401||status===403)return '认证或权限受限'
+  if(status===402)return '支付或额度受限'
+  if(status>=500)return '上游服务异常'
+  return '请求被拒绝'
 }
 function activity(s:Site){return props.snapshot.activity?.find(a=>a.name===s.name)}
 </script>
 <template>
   <section class="policy">
-    <details :open="!!snapshot.config.limits?.sites.length">
+    <h2>公益保护策略</h2>
+    <div class="choices">
+      <ZButton v-for="p in presets" :key="p.name" size="small"
+        :aria-pressed="active===p && !free.length && limits.sites.every(s=>sitePreset(s)===p)"
+        @click="apply(p)">{{p.name}}</ZButton>
+      <ZButton size="small" :aria-pressed="inherited(limits)" @click="inherit">重试与排队继承 CPR</ZButton>
+    </div>
+    <p>预设会更新全部站点及重试参数，保留分组。保存后生效。</p>
+    <p v-if="free.length" class="warn">{{free.length}} 个账号尚无站点保护。选择预设可补齐。</p>
+    <p v-if="selected.length && inherited(limits)">当前沿用 CPR 的重试与排队设置。</p>
+    <p v-else-if="!selected.length && inherited(limits)">已选择继承 CPR，新站点仍使用标准保护。</p>
+    <p v-else>{{active?.name || '自定义'}} · 重试 {{limits.retries??'继承'}} · 换号 {{limits.rotations??'继承'}} · 排队 {{limits.queueSeconds==null?'继承':limits.queueSeconds+' 秒'}} · 恢复时限 {{limits.recoverySeconds==null?'未设置':limits.recoverySeconds+' 秒'}}</p>
+    <details :open="!!limits.sites.length">
       <summary>站点保护 · {{limits.sites.length}} 个站点</summary>
       <article v-for="(site,i) in limits.sites" :key="i">
         <div class="line">
@@ -41,14 +74,26 @@ function activity(s:Site){return props.snapshot.activity?.find(a=>a.name===s.nam
         <div v-if="activity(site)" class="choices">
           <ZTag size="small">近一分钟 {{activity(site)?.count}} 次</ZTag>
           <ZTag v-if="activity(site)?.wait" size="small">{{activity(site)?.cooling?'冷却':'间隔或次数限制'}} · 剩余 {{activity(site)?.wait}} 秒</ZTag>
-          <span v-if="activity(site)?.status">最近错误 {{activity(site)?.status}}</span>
+          <span v-if="activity(site)?.status">最近错误 {{activity(site)?.status}} · {{reason(activity(site)!.status!)}}</span>
         </div>
         <div class="choices">
-          <ZCheckbox v-for="a in selected" :key="a.id" :model-value="site.accounts.includes(a.id)"
-            :disabled="used(a.id)&&!site.accounts.includes(a.id)" @update:model-value="assign(site,a.id,$event)">
-            <template #label>{{a.name}}<span v-if="selected.filter(b=>a.name===b.name).length>1"> · {{a.id.slice(-8)}}</span></template>
-          </ZCheckbox>
+          <template v-for="id in site.accounts" :key="id">
+            <label>{{snapshot.accounts.find(a=>a.id===id)?.name || '已失效'}}
+              <select v-if="limits.sites.length>1 || site.accounts.length>1" aria-label="账号所属站点" :value="i"
+                @change="transfer(id,($event.target as HTMLSelectElement).value)">
+                <option v-for="(target,n) in limits.sites" :key="n" :value="n">{{target.name}}</option>
+                <option v-if="site.accounts.length>1" value="new">拆分为独立站点</option>
+              </select>
+            </label>
+          </template>
         </div>
+        <div class="choices">
+          <ZButton v-for="p in presets" :key="p.name" size="small" :aria-pressed="sitePreset(site)===p"
+            @click="Object.assign(site,p.site)">{{p.name}}</ZButton>
+          <span v-if="!sitePreset(site)">自定义</span>
+        </div>
+        <details>
+          <summary>站点参数 · 间隔 {{site.intervalSeconds}} 秒 · 每分钟 {{site.perMinute || '不限'}} · 冷却 {{site.cooldownSeconds}} 秒</summary>
         <div class="fields">
           <div class="field" v-for="[key,label,max] in fields" :key="key">
             {{label}}
@@ -59,8 +104,9 @@ function activity(s:Site){return props.snapshot.activity?.find(a=>a.name===s.nam
           <ZCheckbox v-model="site.noFailover"><template #label>不接收其他账号的失败转移</template></ZCheckbox>
           <span>0 表示关闭该项</span>
         </div>
+        </details>
       </article>
-      <ZButton :disabled="!selected.some(a=>!used(a.id))" @click="add"><Plus :size="16"/>添加站点</ZButton>
+      <ZButton :disabled="!free.length" @click="addSite(limits,snapshot,free[0].id)"><Plus :size="16"/>添加站点</ZButton>
     </details>
     <details>
       <summary>公益请求重试与排队</summary>
