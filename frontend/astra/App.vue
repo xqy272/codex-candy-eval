@@ -3,6 +3,8 @@ import { ZButton, ZInput, ZTag } from '@codex-proxy/ui'
 import { RefreshCw, Save } from '@lucide/vue'
 import { addSite, standard, inherited } from './presets'
 import Protection from './Protection.vue'
+import Models from './Models.vue'
+import Quotas from './Quotas.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import Picker from './Picker.vue'
 import { issue, post, type Snapshot, type Config } from './data'
@@ -59,6 +61,8 @@ function selectAccounts(ids:string[]){
   for(const site of limits.sites)site.accounts=site.accounts.filter(id=>ids.includes(id))
   limits.sites=limits.sites.filter(site=>site.accounts.length)
   for(const id of ids)if(!c.accountIds.includes(id))addSite(limits,s,id)
+  if(c.primaryAccountIds)c.primaryAccountIds=c.primaryAccountIds.filter(id=>ids.includes(id))
+  for(const model of c.extraModels??[])model.accountIds=model.accountIds.filter(id=>ids.includes(id))
   c.accountIds=ids
 }
 watch(form,()=>{error.value='';confirmReload.value=false},{deep:true,flush:'sync'})
@@ -96,6 +100,8 @@ onMounted(()=>load())
       <Picker title="公益账号" kind="account" :items="saved.accounts" :model-value="form.accountIds" @update:model-value="selectAccounts"/>
       <Picker title="客户端密钥" kind="key" :items="saved.keys" v-model="form.clientKeyIds"/>
     </div>
+    <Models :form="form" :snapshot="saved"/>
+    <Quotas v-if="saved.config.accountIds.length" :key="saved.version??0" :snapshot="saved"/>
     <Protection :form="form" :snapshot="saved"/>
    </fieldset>
    <footer class="line">

@@ -1,8 +1,12 @@
 export type Item = {id: string; name: string; enabled: boolean}
 export type Site = {paused?:boolean;name:string;accounts:string[];intervalSeconds:number;perMinute:number;noFailover:boolean;cooldownSeconds:number;failureThreshold:number}
 export type Limits = {recoverySeconds?:number|null;retries?:number|null;rotations?:number|null;queueSeconds?:number|null;retryAfterSeconds?:number|null;shareGuardianLimit?:boolean;noQueueSwitch?:boolean;sites:Site[]}
-export type Activity = {name:string;count:number;wait:number;cooling:boolean;status:number|null;reason?:string|null}
+export type Activity = {name:string;count:number;wait:number;cooling:boolean;status:number|null;reason?:string|null;errorAge?:number|null}
+export type ModelRoute = {alias:string;upstreamModel:string;displayName:string;accountIds:string[]}
+export type Quota = {observed:number|null;limited?:boolean;balance?:string|null;unlimited?:boolean;windows?:{seconds:number|null;used:number|null;reset:number|null;limited:boolean}[]}
 export type Config = {
+  primaryAccountIds?:string[]
+  extraModels?:ModelRoute[]
   alias: string
   displayName: string
   upstreamModel: string
@@ -12,7 +16,11 @@ export type Config = {
 }
 export type Snapshot = {version: number | null; config: Config; accounts: Item[]; keys: Item[]; activity?: Activity[]}
 
-export async function post(path: 'snapshot' | 'save', data: unknown = {}): Promise<Snapshot> {
+export type Outcomes={end:number;complete:boolean;success:number;failed:number;incomplete:number;cancelled:number;running:number;lastIssue:number|null}
+export function post(path:'outcomes',data:{accountId:string}):Promise<Outcomes>
+export function post(path:'quota',data:{accountId:string}):Promise<Quota>
+export function post(path:'snapshot'|'save',data?:unknown):Promise<Snapshot>
+export async function post(path: 'snapshot' | 'save' | 'quota' | 'outcomes', data: unknown = {}): Promise<Snapshot|Quota|Outcomes> {
   const bridge = (window as unknown as {
     codexProxyPlugin?: {request: (input: unknown) => Promise<{status:number;body:ArrayBuffer}>}
   }).codexProxyPlugin
@@ -20,7 +28,7 @@ export async function post(path: 'snapshot' | 'save', data: unknown = {}): Promi
   const res = await bridge.request({
     method:'POST', path:'api/'+path, contentType:'application/json',
     body:new TextEncoder().encode(JSON.stringify(data)).buffer,
-  }).catch(() => { throw Error('连接中断，请重新读取设置，核对是否已保存。') })
+  }).catch(() => { throw Error(path==='quota'||path==='outcomes'?'读取失败，请稍后重试。':'连接中断，请重新读取设置，核对是否已保存。') })
   const value = JSON.parse(new TextDecoder().decode(res.body))
   if (res.status!==200) throw Error(value.error || '未能读取分流设置，请稍后重试。')
   return value
@@ -39,6 +47,14 @@ export function issue(c: Config, s: Snapshot): string {
   if (c.clientKeyIds.some(id => !s.keys.some(k=>k.id===id && k.enabled))) return '请移除已停用或找不到的密钥，再选择可用密钥。'
   if (!c.clientKeyIds.length) return '请选择至少一把可用的客户端密钥。'
   if (Math.max(c.clientKeyIds.length,c.accountIds.length)>128) return '账号和密钥分别最多选择 128 项。'
+  const routes=[{...c,accountIds:c.primaryAccountIds??c.accountIds},...(c.extraModels??[])]
+  const aliases=new Set<string>()
+  for(const route of routes){
+    if(!route.displayName.trim()||!valid.test(route.alias)||!valid.test(route.upstreamModel))return '请补齐模型名称、公益别名和上游模型 ID。'
+    if(aliases.has(route.alias.toLowerCase())||routes.some(r=>r.upstreamModel.toLowerCase()===route.alias.toLowerCase()))return '公益别名不能重复或与任一上游模型 ID 相同。'
+    aliases.add(route.alias.toLowerCase())
+    if(!route.accountIds.length || route.accountIds.some(id=>!c.accountIds.includes(id)))return '请为每个模型选择至少一个公益账号。'
+  }
   const names = new Set<string>()
   for(const site of c.limits?.sites??[]){
     if (!site.name.trim() || names.has(site.name.trim())) return '请填写不重复的站点名称。'

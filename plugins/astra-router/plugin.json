@@ -3,7 +3,7 @@
   "name": "codex-astra-router",
   "publisher": "cloudops",
   "displayName": "Astra 公益分流",
-  "version": "1.4.44",
+  "version": "1.4.45",
   "description": "打开「分流设置」，勾选公益账号和可用密钥，设置 Codex 中的模型名称。",
   "license": "MIT",
   "engines": {

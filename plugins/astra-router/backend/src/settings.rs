@@ -2,7 +2,7 @@
 use super::*;
 use gateway_plugin_sdk::{
     call::{
-        data::AccessQuery,
+        data::{AccessQuery, QuotaDetails, QuotaFactsQuery},
         host::{
             self, AuthListRequest, AuthListResult, KeyListRequest, StateGetRequest, StateGetResult,
             StatePutRequest, StatePutResult,
@@ -16,7 +16,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 pub fn registration() -> ManagementRegistration {
     ManagementRegistration {
-        routes: ["snapshot", "save"]
+        routes: ["snapshot", "save", "quota", "outcomes"]
             .map(|path| ManagementRoute {
                 method: "POST".into(),
                 path: format!("api/{path}"),
@@ -72,6 +72,8 @@ pub(super) fn legacy(v: &Value) -> Config {
     };
     let mut config = Config {
         limits: Default::default(),
+        extra_models: vec![],
+        primary_account_ids: None,
         alias: id("alias", "gpt-6.3-astra-free"),
         upstream_model: id("upstreamModel", "gpt-6.3-astra"),
         display_name: v["displayName"]
@@ -173,6 +175,104 @@ struct Update {
     config: Config,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AccountQuery {
+    account_id: String,
+}
+
+fn quota_view(id: &str, details: QuotaDetails) -> Result<Value, PluginFault> {
+    if details.account_id != id || details.schema_version != 1 {
+        return Err(denied());
+    }
+    let Some(observed) = details.observed_at_ms else {
+        return Ok(json!({"observed":null}));
+    };
+    let windows:Vec<_>=details.windows.iter().take(12).map(|w|json!({
+        "seconds":w.window_seconds,"used":w.used_percent,"reset":w.reset_at_ms,"limited":w.limit_reached
+    })).collect();
+    Ok(
+        json!({"observed":observed,"limited":details.limit_reached,"windows":windows,
+        "balance":details.credits.as_ref().and_then(|c|c.balance.as_deref()).filter(|x| !x.is_empty() && x.len()<=48 && x.bytes().all(|b| b.is_ascii_digit() || b==b'.' || b==b'-')),
+        "unlimited":details.credits.is_some_and(|c|c.unlimited)}),
+    )
+}
+
+// 只在管理页主动查询时读取单账号窄事实，避免在请求链上扫描账本
+async fn outcomes(host: &HostClient, account: &str) -> Result<Value, PluginFault> {
+    use gateway_plugin_sdk::call::services::usage::{
+        ScanUsageRecords, UsageOutcome, UsageReadFilter, UsageReadItem, UsageRecordFilter,
+    };
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let end = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| denied())?
+            .as_millis(),
+    )
+    .map_err(|_| denied())?;
+    let range = end - 3_600_000..end;
+    let filter = UsageReadFilter {
+        routing_group_ref: None,
+        records: UsageRecordFilter {
+            start_ms: range.start,
+            end_ms: end,
+            provider: Some("openai".into()),
+            account_ref: Some(account.to_owned()),
+            model: None,
+            client_key_ref: None,
+        },
+    };
+    let mut reader = host
+        .scan_usage_records(ScanUsageRecords {
+            filter,
+            batch_size: Some(128),
+        })
+        .await?;
+    let mut counts = [0u32; 5];
+    let mut complete = false;
+    let mut last_issue = None;
+    let result = async {
+        for _ in 0..16 {
+            let Some(batch) = reader.next_batch().await? else {
+                complete = true;
+                break;
+            };
+            for item in batch.items {
+                let UsageReadItem::Record(r) = item else {
+                    return Err(denied());
+                };
+                let d = &r.data;
+                if d.account_ref.as_deref() != Some(account)
+                    || d.provider.as_deref() != Some("openai")
+                    || !range.contains(&d.started_at_ms)
+                {
+                    return Err(denied());
+                }
+                let index = match d.outcome {
+                    UsageOutcome::Succeeded => 0,
+                    UsageOutcome::Failed => 1,
+                    UsageOutcome::Incomplete => 2,
+                    UsageOutcome::Cancelled => 3,
+                    UsageOutcome::Running => 4,
+                };
+                counts[index] += 1;
+                if matches!(index, 1..=3) {
+                    last_issue = Some(d.started_at_ms);
+                }
+            }
+        }
+        Ok(())
+    }
+    .await;
+    reader.close().await?;
+    result?;
+    let [success, failed, incomplete, cancelled, running] = counts;
+    Ok(
+        json!({"end":end,"complete":complete,"success":success,"failed":failed,"incomplete":incomplete,"cancelled":cancelled,"running":running,"lastIssue":last_issue}),
+    )
+}
+
 struct Snapshot {
     config: Arc<Config>,
     version: Option<u64>,
@@ -271,6 +371,26 @@ impl Settings {
         })
     }
     async fn dispatch(&self, call: &TypedCall<ManagementRequest>) -> Result<Value, PluginFault> {
+        if call.request.method == "POST"
+            && matches!(call.request.path.as_str(), "api/quota" | "api/outcomes")
+        {
+            let q: AccountQuery = serde_json::from_slice(&call.payload)
+                .map_err(|_| bad("请选择已保存的公益账号。"))?;
+            let config = self.read(&call.host).await?.config;
+            if !config.account_ids.contains(&q.account_id) {
+                return Err(bad("只能查询已保存的公益账号。"));
+            }
+            if call.request.path == "api/outcomes" {
+                return outcomes(&call.host, &q.account_id).await;
+            }
+            let result = call
+                .host
+                .quota_details(QuotaFactsQuery {
+                    account_id: q.account_id.clone(),
+                })
+                .await?;
+            return quota_view(&q.account_id, result);
+        }
         if call.request.method != "POST"
             || !matches!(call.request.path.as_str(), "api/snapshot" | "api/save")
         {
@@ -300,24 +420,26 @@ impl Settings {
             }
             let cfg = &update.config;
             validate_selection(cfg, &before.config, &accounts, &keys)?;
-            for id in &cfg.client_key_ids {
-                let result = client
-                    .check_access(AccessQuery {
-                        client_key_id: id.clone(),
-                        account_ids: cfg.account_ids.iter().cloned().collect(),
-                        upstream_model: Some(cfg.upstream_model.clone()),
-                    })
-                    .await
-                    .map_err(|_| bad("无法核对密钥权限，请检查密钥是否启用及其账号分组。"))?;
-                if result.client_key_id != *id
-                    || !result
-                        .accounts
-                        .iter()
-                        .any(|a| a.allowed && cfg.account_ids.contains(&a.account_id))
-                {
-                    return Err(bad(
-                        "有密钥无权使用所选账号或上游模型。请检查 CPR 密钥的分组和模型白名单。",
-                    ));
+            for route in cfg.routes() {
+                for id in &cfg.client_key_ids {
+                    let result = client
+                        .check_access(AccessQuery {
+                            client_key_id: id.clone(),
+                            account_ids: route.accounts.iter().cloned().collect(),
+                            upstream_model: Some(route.upstream.into()),
+                        })
+                        .await
+                        .map_err(|_| bad("无法核对密钥权限，请检查密钥是否启用及其账号分组。"))?;
+                    if result.client_key_id != *id
+                        || !result
+                            .accounts
+                            .iter()
+                            .any(|a| a.allowed && route.accounts.contains(&a.account_id))
+                    {
+                        return Err(bad(
+                            "有密钥无权使用所选账号或上游模型。请检查 CPR 密钥的分组和模型白名单。",
+                        ));
+                    }
                 }
             }
         }
@@ -359,6 +481,12 @@ impl Settings {
             Ok(data) => (200, data),
             Err(e) if e.code == ErrorCode::Conflict => (409, json!({"error":conflict().message})),
             Err(e) if e.code == ErrorCode::InvalidInput => (400, json!({"error":e.message})),
+            Err(_) if call.request.path == "api/outcomes" => {
+                (502, json!({"error":"暂时无法读取 CPR 请求记录。"}))
+            }
+            Err(_) if call.request.path == "api/quota" => {
+                (502, json!({"error":"无法读取 CPR 额度快照，请稍后再试。"}))
+            }
             Err(_) => (
                 502,
                 json!({"error":"无法确认宿主设置，请重新读取并核对保存结果。"}),
@@ -370,5 +498,21 @@ impl Settings {
             headers: vec![],
         })
         .with_payload(serde_json::to_vec(&body).map_err(|_| denied())?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn quota_requires_matching_observation_and_preserves_decimal_text() {
+        let mut facts:QuotaDetails=serde_json::from_value(json!({"schema_version":1,"account_id":"x","observed_at_ms":null,"limit_reached":false,"windows":[],"credits":{"has_credits":true,"unlimited":false,"balance":"0.000001"}})).unwrap();
+        assert!(quota_view("other", facts.clone()).is_err());
+        assert_eq!(
+            quota_view("x", facts.clone()).unwrap(),
+            json!({"observed":null})
+        );
+        facts.observed_at_ms = Some(1000);
+        assert_eq!(quota_view("x", facts).unwrap()["balance"], "0.000001");
     }
 }

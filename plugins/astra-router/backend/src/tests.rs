@@ -23,7 +23,7 @@ fn old_configuration_and_inflight_selection_survive_changes() {
     assert_eq!(&migrated, r.config.as_ref());
     let _ticket = r
         .active
-        .enter("active", Pool::Charity, r.config.clone())
+        .enter("active", Pool::Charity(0), r.config.clone())
         .unwrap();
     let mut edited = migrated;
     edited.alias = "different".into();
@@ -82,9 +82,9 @@ fn config_defaults_and_registration() {
     r.config.validate().unwrap();
     let _ticket = r
         .active
-        .enter("1", Pool::Charity, r.config.clone())
+        .enter("1", Pool::Charity(0), r.config.clone())
         .unwrap();
-    assert_eq!(r.active.lookup("1"), Some(Pool::Charity));
+    assert_eq!(r.active.lookup("1"), Some(Pool::Charity(0)));
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn concurrent_scopes_are_disjoint_and_cancellation_cleans_up() {
     let r = router();
     let ticket = r
         .active
-        .enter("1", Pool::Charity, r.config.clone())
+        .enter("1", Pool::Charity(0), r.config.clone())
         .unwrap();
     let _normal = r.active.enter("2", Pool::Normal, r.config.clone()).unwrap();
     assert!(r.active.enter("1", Pool::Normal, r.config.clone()).is_err());
@@ -165,14 +165,14 @@ fn pinned_or_retry_cannot_escape_the_pool() {
     let r = router();
     let _ticket = r
         .active
-        .enter("1", Pool::Charity, r.config.clone())
+        .enter("1", Pool::Charity(0), r.config.clone())
         .unwrap();
     let mut req = request("1", &["own"]);
     req.candidates[0].role = gateway_plugin_sdk::call::policy::AccountScheduleRole::Pinned;
     req.attempt_index = 2;
     assert_eq!(r.schedule(&req), Decision::Reject);
     assert_eq!(r.schedule(&request("1", &[])), Decision::Reject);
-    assert!(!r.matches(Pool::Charity, "own"));
+    assert!(!r.matches(Pool::Charity(0), "own"));
     assert!(!r.matches(Pool::Normal, "community2"));
 }
 
@@ -181,7 +181,7 @@ fn host_keeps_queue_and_load_balancing() {
     let r = router();
     let _ticket = r
         .active
-        .enter("1", Pool::Charity, r.config.clone())
+        .enter("1", Pool::Charity(0), r.config.clone())
         .unwrap();
     let mut req = request("1", &["community1", "community2"]);
     req.candidates[0].available = false;
@@ -195,7 +195,7 @@ fn reject_target_changes_and_exclude_public_accounts_on_other_models() {
     let r = router();
     let _ticket = r
         .active
-        .enter("1", Pool::Charity, r.config.clone())
+        .enter("1", Pool::Charity(0), r.config.clone())
         .unwrap();
     for (provider, model) in [
         ("openai", None),
@@ -239,9 +239,9 @@ fn narrow_request_settings_without_changing_catalog_or_global_policy() {
         "max_account_rotations":3,"max_retry_after_seconds":30,"openai_guardian_reserved_concurrency":5,
         "switch_account_on_queue_failure":true}});
     let mut catalog = settings.clone();
-    r.config.apply(&mut catalog, true).unwrap();
+    r.config.apply(&mut catalog, None).unwrap();
     assert_eq!(catalog["runtime"]["max_account_rotations"], 3);
-    r.config.apply(&mut settings, false).unwrap();
+    r.config.apply(&mut settings, Some(0)).unwrap();
     assert_eq!(
         settings["runtime"],
         json!({"model_mappings":{"other":"x","astra-public":"astra"},
@@ -249,7 +249,7 @@ fn narrow_request_settings_without_changing_catalog_or_global_policy() {
         "openai_guardian_reserved_concurrency":0,"switch_account_on_queue_failure":false})
     );
     settings["runtime"]["model_mappings"]["astra-public"] = json!("conflict");
-    assert!(r.config.apply(&mut settings, false).is_err());
+    assert!(r.config.apply(&mut settings, Some(0)).is_err());
 }
 
 #[test]
@@ -272,7 +272,7 @@ fn scheduling_is_free_and_simultaneous_accounts_share_one_start() {
     let r = protected();
     let _ticket = r
         .active
-        .enter("id", Pool::Charity, r.config.clone())
+        .enter("id", Pool::Charity(0), r.config.clone())
         .unwrap();
     let req = request("id", &["community1", "community2"]);
     assert_eq!(r.schedule(&req), Decision::Delegate);
@@ -301,10 +301,10 @@ fn scheduling_is_free_and_simultaneous_accounts_share_one_start() {
     });
     assert_eq!(winners, 1);
     assert_eq!(r.schedule(&req), Decision::Reject);
-    assert!(r.active.stations.blocked_for(&r.config).is_some());
+    assert!(r.active.stations.blocked_for(&r.config, 0).is_some());
     let mut partial = (*r.config).clone();
     partial.limits.sites[0].accounts.pop();
-    assert!(r.active.stations.blocked_for(&partial).is_none());
+    assert!(r.active.stations.blocked_for(&partial, 0).is_none());
 }
 
 #[test]
@@ -319,8 +319,8 @@ fn rolling_window_expires_per_start_and_cooldown_survives_late_success() {
     assert!(w.permit(s, true, at(2)));
     assert!(!w.permit(s, true, at(59)));
     assert!(w.permit(s, true, at(60)));
-    w.feedback(s, 429, "unavailable", at(61));
-    w.feedback(s, 200, "unavailable", at(62));
+    w.feedback(s, Some(429), "unavailable", at(61));
+    w.feedback(s, Some(200), "unavailable", at(62));
     assert!(!w.permit(s, true, at(90)));
     assert!(w.permit(s, true, at(91)));
 }
@@ -346,7 +346,7 @@ fn stop_ambiguous_or_exhausted_charity_retries_but_delegate_normal() {
     assert_eq!(r.retry(&error(2)), RetryDecision::Delegate);
     let t = r
         .active
-        .enter("id", Pool::Charity, r.config.clone())
+        .enter("id", Pool::Charity(0), r.config.clone())
         .unwrap();
     assert_eq!(r.retry(&error(1)), RetryDecision::Delegate);
     assert_eq!(r.retry(&error(2)), RetryDecision::Stop);
@@ -370,7 +370,7 @@ fn stop_ambiguous_or_exhausted_charity_retries_but_delegate_normal() {
     Arc::make_mut(&mut r.config).limits.retries = Some(0);
     let _t = r
         .active
-        .enter("id", Pool::Charity, r.config.clone())
+        .enter("id", Pool::Charity(0), r.config.clone())
         .unwrap();
     assert_eq!(r.retry(&error(1)), RetryDecision::Stop);
 }
@@ -383,12 +383,12 @@ fn no_failover_and_duplicate_callbacks_do_not_charge_a_failure_twice() {
     site.interval_seconds = 0;
     let ticket = r
         .active
-        .enter("id", Pool::Charity, r.config.clone())
+        .enter("id", Pool::Charity(0), r.config.clone())
         .unwrap();
     assert!(r.permitted("id", "community1", true));
     r.active.attempts.mark("id", "community1", 1).unwrap();
     assert!(!r.permitted("id", "community2", false));
-    r.record_status("id", 1, 503, "unavailable");
+    r.record_status("id", 1, Some(503), "unavailable");
     assert_eq!(r.retry(&error(1)), RetryDecision::Delegate);
     assert!(r.permitted("id", "community1", true));
     r.active.attempts.mark("id", "community1", 2).unwrap();
@@ -406,10 +406,10 @@ fn server_error_threshold_uses_only_recent_reports() {
     let now = Instant::now();
     let at = |n| now + Duration::from_secs(n);
     assert!(w.permit(s, true, now));
-    w.feedback(s, 503, "unavailable", now);
-    w.feedback(s, 503, "unavailable", at(60));
+    w.feedback(s, Some(503), "unavailable", now);
+    w.feedback(s, Some(503), "unavailable", at(60));
     assert!(w.permit(s, false, at(60)));
-    w.feedback(s, 502, "unavailable", at(61));
+    w.feedback(s, Some(502), "unavailable", at(61));
     assert!(!w.permit(s, false, at(90)));
     assert!(w.permit(s, false, at(91)));
 }
@@ -439,7 +439,7 @@ fn protected_requests_stop_on_permanent_rejections_and_zero_budget() {
         Arc::make_mut(&mut r.config).limits.recovery_seconds = Some(seconds);
         let _ticket = r
             .active
-            .enter("id", Pool::Charity, r.config.clone())
+            .enter("id", Pool::Charity(0), r.config.clone())
             .unwrap();
         r.active.attempts.mark("id", "community1", 1).unwrap();
         assert_eq!(
@@ -466,16 +466,16 @@ fn pause_keeps_accounts_in_their_pool_and_preserves_cooldown() {
     sites[0].paused = true;
     sites.push(second);
     assert_eq!(
-        r.active.stations.blocked_for(&r.config),
+        r.active.stations.blocked_for(&r.config, 0),
         Some(policy::Block::Paused)
     );
     assert!(!r.permitted("id", "community1", true));
     assert!(!r.matches(Pool::Normal, "community1"));
     Arc::make_mut(&mut r.config).limits.sites[0].paused = false;
-    assert_eq!(r.active.stations.blocked_for(&r.config), None);
+    assert_eq!(r.active.stations.blocked_for(&r.config, 0), None);
     let _t = r
         .active
-        .enter("id", Pool::Charity, r.config.clone())
+        .enter("id", Pool::Charity(0), r.config.clone())
         .unwrap();
     assert_eq!(
         r.schedule(&request("id", &["community2", "own"])),
@@ -494,7 +494,7 @@ fn pause_keeps_accounts_in_their_pool_and_preserves_cooldown() {
     };
     assert_eq!(r.retry(&req), RetryDecision::Stop);
     assert!(matches!(
-        r.active.stations.blocked_for(&r.config),
+        r.active.stations.blocked_for(&r.config, 0),
         Some(policy::Block::Wait(1..))
     ));
     assert_eq!(
@@ -504,7 +504,7 @@ fn pause_keeps_accounts_in_their_pool_and_preserves_cooldown() {
     let mut paused = (*r.config).clone();
     paused.limits.sites[0].paused = true;
     assert_eq!(
-        r.active.stations.blocked_for(&paused),
+        r.active.stations.blocked_for(&paused, 0),
         Some(policy::Block::Paused)
     );
     assert!(!r.permitted("id", "community1", false));
@@ -515,7 +515,7 @@ fn cpr_permanent_failures_stop_even_with_inherited_budget() {
     let r = router();
     let _t = r
         .active
-        .enter("id", Pool::Charity, r.config.clone())
+        .enter("id", Pool::Charity(0), r.config.clone())
         .unwrap();
     for kind in [
         "quota_exhausted",
@@ -547,4 +547,84 @@ fn cpr_permanent_failures_stop_even_with_inherited_budget() {
         }),
         RetryDecision::Stop
     );
+}
+
+#[test]
+fn model_selection_binds_target_account_and_station_scope() {
+    let mut r = router();
+    let mut cfg = json!(&*r.config);
+    cfg["primaryAccountIds"] = json!(["community1"]);
+    cfg["extraModels"] = json!([{"alias":"sol-public","upstreamModel":"sol","displayName":"Sol 公益","accountIds":["community2"]}]);
+    cfg["limits"] = json!({"sites":[{"name":"A","accounts":["community1"],"paused":true},{"name":"B","accounts":["community2"],"perMinute":1}]});
+    r.config = Arc::new(serde_json::from_value(cfg.clone()).unwrap());
+    r.config.validate().unwrap();
+    let _a = r
+        .active
+        .enter("a", Pool::Charity(0), r.config.clone())
+        .unwrap();
+    let _b = r
+        .active
+        .enter("b", Pool::Charity(1), r.config.clone())
+        .unwrap();
+    assert_eq!(
+        r.active.stations.blocked_for(&r.config, 0),
+        Some(policy::Block::Paused)
+    );
+    assert_eq!(r.active.stations.blocked_for(&r.config, 1), None);
+    let mut req = request("b", &["community1", "own", "community2"]);
+    assert_eq!(r.schedule(&req), Decision::Reject);
+    req.model = Some("sol".into());
+    assert_eq!(
+        r.schedule(&req),
+        Decision::DelegateFiltered {
+            exclude_account_ids: vec!["community1".into(), "own".into()]
+        }
+    );
+    req.request_id = "a".into();
+    assert_eq!(r.schedule(&req), Decision::Reject);
+    assert!(!r.matches(Pool::Normal, "community2"));
+    for (key, value) in [
+        ("alias", json!("ASTRA")),
+        ("alias", json!("ASTRA-PUBLIC")),
+        ("accountIds", json!(["own"])),
+        ("accountIds", json!([])),
+        ("displayName", json!("sk-example")),
+    ] {
+        let mut bad = cfg.clone();
+        bad["extraModels"][0][key] = value;
+        assert!(
+            serde_json::from_value::<Config>(bad)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+    }
+    let mut bytes =
+        serde_json::to_vec(&json!({"models":[{"slug":"sol","context_window":42}]})).unwrap();
+    r.config.label(&mut bytes, true).unwrap();
+    let doc: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(doc["models"].as_array().unwrap().len(), 2);
+    assert_eq!(doc["models"][1]["slug"], "sol-public");
+    assert_eq!(doc["models"][1]["context_window"], 42);
+}
+
+#[test]
+fn sent_transport_failure_is_recorded_without_inventing_a_status_or_replaying() {
+    let r = protected();
+    let _ticket = r
+        .active
+        .enter("id", Pool::Charity(0), r.config.clone())
+        .unwrap();
+    assert!(r.permitted("id", "community1", true));
+    r.active.attempts.mark("id", "community1", 1).unwrap();
+    let failed = RetryDecisionRequest {
+        upstream_status: None,
+        error_kind: "transport".into(),
+        ..error(1)
+    };
+    assert_eq!(r.retry(&failed), RetryDecision::Stop);
+    let activity = r.active.stations.view(&r.config.limits);
+    assert_eq!(activity[0]["reason"], "transport");
+    assert!(activity[0]["status"].is_null());
+    assert_eq!(activity[0]["cooling"], false);
 }

@@ -19,13 +19,14 @@ for package in ["candy-eval-1.4.8", "pool-insights-1.4.18"]:
 archive = ROOT / "dist/cloudops.codex-astra-router-1.4.14-x86_64-unknown-linux-gnu.tar.gz"
 incomplete = "--incomplete" in sys.argv
 upgrade = "--upgrade" in sys.argv or incomplete
-current = ROOT / "dist/cloudops.codex-astra-router-1.4.44-x86_64-unknown-linux-gnu.tar.gz"
+current = ROOT / "dist/cloudops.codex-astra-router-1.4.45-x86_64-unknown-linux-gnu.tar.gz"
 from15 = "--from15" in sys.argv
 from16 = "--from16" in sys.argv
+from44 = "--from44" in sys.argv
 from43 = "--from43" in sys.argv
 from18 = "--from18" in sys.argv
-from17 = "--from17" in sys.argv or from18 or from43
-prior = "1.4.43" if from43 else "1.4.18" if from18 else "1.4.17" if from17 else "1.4.15" if from15 else "1.4.16"
+from17 = "--from17" in sys.argv or from18 or from43 or from44
+prior = "1.4.44" if from44 else "1.4.43" if from43 else "1.4.18" if from18 else "1.4.17" if from17 else "1.4.15" if from15 else "1.4.16"
 previous = ROOT / f"dist/cloudops.codex-astra-router-{prior}-x86_64-unknown-linux-gnu.tar.gz"
 installed, digest = c.install(previous if from15 or from16 or from17 else archive if upgrade else current)
 c.page_id = "codex-astra-router"
@@ -299,6 +300,75 @@ assert request(alias)[0] == 200 and ledger()[-1] == ("B", real)
 assert snapshot()["config"] == configuration
 assert handshake(alias) == 426 and handshake(real + "-free") == 101
 print("PASS three running plugins, updated alias and label, guest denied")
+
+if "--multi" in sys.argv:
+    sol = "gpt-6.2-sol"
+    extra_alias = "sol-public"
+    prior_rows = ledger()
+    own = next(a["id"] for a in accounts if a["id"] != account)
+    assert c.route("api/quota", {"accountId": own})[0] == 400
+    assert c.route("api/outcomes", {"accountId": own})[0] == 400
+    code, facts = c.route("api/quota", {"accountId": account})
+    assert code == 200 and facts == {"observed": None}, (code, list(facts))
+    print("PASS quota snapshot has no fabricated balance, own pool excluded", flush=True)
+    cid, = c.api("/api/admin/accounts/import", {"provider":"openai", "data":{
+        "authentication_kind":"api_key", "name":"Fixture C", "transport":"http",
+        "base_url":"http://127.0.0.1:18381/v1", "api_key":"fixture-upstream-c"}})["accountIds"]
+    route = dict(upstreamModel=sol, alias=extra_alias, displayName="Sol 公益", accountIds=[cid])
+    sites = [dict(name="Astra", accounts=[account], paused=True), dict(name="Sol", accounts=[cid])]
+    config = dict(configuration, accountIds=[account,cid],primaryAccountIds=[account],extraModels=[route],
+                  limits=dict(sites=sites,retries=1,recoverySeconds=10))
+    revision = snapshot()["version"]
+    for changes in [dict(alias=real),dict(accountIds=[own]),dict(accountIds=[account])]:
+        save(dict(config,extraModels=[dict(route,**changes)]),revision,expected=400)
+    save(config,revision)
+    assert snapshot()["config"]["extraModels"]==[route]
+    assert handshake(extra_alias)==426 and handshake(sol)==101
+    assert request(extra_alias,guest)[0]>=400
+    assert request(alias)[0]==403
+    for path in ("/v1/models", "/v1/models?client_version=0.178.0"):
+        status, body=request(catalog=path)
+        assert status==200 and extra_alias.encode() in body and alias.encode() in body, (status,len(body))
+        assert extra_alias.encode() not in request(key=guest,catalog=path)[1]
+    assert ledger()==prior_rows
+    status,body=request(extra_alias,stream=True)
+    assert status==200 and b"response.completed" in body, status
+    assert request(sol)[0]==200
+    assert ledger()==prior_rows+[("C",sol),("A",sol)]
+    print("PASS multi-model access, catalogs, 426, pause scope and SSE destination",flush=True)
+    cut=WORK/"astra-cut"
+    for attempt,kind in enumerate(("missing_terminal","truncate"),1):
+        try:
+            cut.write_text(kind)
+            try:
+                status,body=request(extra_alias,stream=True)
+            except http.client.IncompleteRead as e:
+                status,body=200,e.partial
+            print(kind,status,"delta",b"response.output_text.delta" in body,"completed",b"response.completed" in body,flush=True)
+            assert b"response.output_text.delta" in body and b"response.completed" not in body
+            assert ledger()==prior_rows+[("C",sol),("A",sol)]+[("C",sol)]*attempt
+        finally:
+            cut.unlink(missing_ok=True)
+        for _ in range(20):
+            code, out = c.route("api/outcomes", {"accountId": cid})
+            assert code == 200 and out["complete"], (code, out)
+            if out["success"] + out["failed"] + out["incomplete"] + out["cancelled"] >= 1+attempt:
+                break
+            time.sleep(.25)
+        print("C ledger", out, flush=True)
+        if kind=="missing_terminal":
+            # CPR 3.65.0 counts clean EOF as success despite the absent terminal event.
+            assert out["success"]==2 and out["lastIssue"] is None
+        else:
+            assert out["success"]==2 and out["failed"]+out["incomplete"]+out["cancelled"]==1 and out["lastIssue"]
+    sites[0].pop("paused")
+    config["limits"]["sites"]=[dict(name="combined",accounts=[account,cid],perMinute=1)]
+    save(config,snapshot()["version"])
+    assert request(alias)[0]==200
+    assert request(extra_alias)[0]==429
+    assert ledger()==prior_rows+[("C",sol),("A",sol),("C",sol),("C",sol),("B",real)]
+    print("PASS partial stream not replayed and shared site cap across models",flush=True)
+    sys.exit(0)
 
 if "--limits" in sys.argv:
     # Keep A available throughout. No failure may escape to it.

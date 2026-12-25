@@ -209,11 +209,20 @@ class Mock(http.server.BaseHTTPRequestHandler):
                 'primary':{'used_percent':quota['short'],'window_minutes':300,'reset_at':quota['shortReset']},
                 'secondary':{'used_percent':quota['weekly'],'window_minutes':10080,'reset_at':quota['weeklyReset']}}}))
         if model not in ['eval-incomplete','eval-ciallo-incomplete'] and not(model=='eval-pelican-resume' and same_model_count==1):events.append(('response.completed',{'response':response}))
+        truncate=False
+        if args.astra_fixture and self.observation['account']=='C' and (WORK/'astra-cut').exists():
+            truncate=(WORK/'astra-cut').read_text()=='truncate'
+            events=events[:4]  # End after a delivered delta without a terminal event.
         if model=='eval-large':
             large=[('response.output_text.delta',{'item_id':mid,'output_index':0,'content_index':0,'delta':'','fixture_padding':'r'*8192}) for _ in range(800)]
             events=events[:3]+large+events[3:]
         data=''.join('event: '+kind+'\ndata: '+json.dumps(dict(type=kind,**payload))+'\n\n'for kind,payload in events).encode()
-        self.send_response(200);self.send_header('Content-Type','text/event-stream');self.send_header('Content-Length',len(data));self.end_headers()
+        self.send_response(200);self.send_header('Content-Type','text/event-stream');self.send_header('Content-Length',len(data)+(100 if truncate else 0));self.end_headers()
+        if truncate:
+            self.wfile.write(data);self.wfile.flush()
+            time.sleep(.4)
+            self.close_connection=True
+            return
         try:
             if model=='eval-pelican-slow' or (model=='eval-pelican-resume' and same_model_count>1):
                 first=data.index(b'\n\n')+2

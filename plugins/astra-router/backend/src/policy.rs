@@ -84,7 +84,7 @@ impl Limits {
 }
 
 impl Config {
-    pub fn apply(&self, settings: &mut Value, catalog: bool) -> Result<(), PluginFault> {
+    pub fn apply(&self, settings: &mut Value, selected: Option<usize>) -> Result<(), PluginFault> {
         let runtime = settings
             .get_mut("runtime")
             .and_then(Value::as_object_mut)
@@ -93,18 +93,20 @@ impl Config {
             .get_mut("model_mappings")
             .and_then(Value::as_object_mut)
             .ok_or_else(denied)?;
-        if mappings.contains_key(&self.upstream_model)
-            || mappings
-                .get(&self.alias)
-                .is_some_and(|m| m != &self.upstream_model)
-        {
-            return Err(denied());
+        for (i, route) in self.routes().enumerate() {
+            if selected.is_some_and(|index| index != i) {
+                continue;
+            }
+            if mappings.contains_key(route.upstream)
+                || mappings
+                    .get(route.alias)
+                    .is_some_and(|m| m != route.upstream)
+            {
+                return Err(denied());
+            }
+            mappings.insert(route.alias.into(), Value::String(route.upstream.into()));
         }
-        mappings.insert(
-            self.alias.clone(),
-            Value::String(self.upstream_model.clone()),
-        );
-        if catalog {
+        if selected.is_none() {
             return Ok(());
         }
         let limits = &self.limits;
@@ -139,6 +141,7 @@ struct Window {
     failures: VecDeque<Instant>,
     status: Option<u16>,
     reason: Option<&'static str>,
+    failed_at: Option<Instant>,
 }
 impl Window {
     fn wait(&mut self, s: &Site, now: Instant) -> Duration {
@@ -179,6 +182,9 @@ fn failure_reason(kind: &str) -> Option<&'static str> {
         "upstream_capacity_unavailable",
         "timeout",
         "transport",
+        "protocol",
+        "cancelled",
+        "continuation_recovery_required",
         "unavailable",
     ]
     .into_iter()
@@ -194,22 +200,20 @@ pub enum Block {
 #[derive(Default)]
 pub struct Stations(Mutex<HashMap<String, Window>>);
 impl Stations {
-    pub fn blocked_for(&self, cfg: &Config) -> Option<Block> {
-        if cfg.limits.sites.is_empty()
-            || cfg
-                .limits
-                .sites
-                .iter()
-                .map(|s| s.accounts.len())
-                .sum::<usize>()
-                != cfg.account_ids.len()
-        {
+    pub fn blocked_for(&self, cfg: &Config, index: usize) -> Option<Block> {
+        let accounts = cfg.routes().nth(index)?.accounts;
+        if accounts.is_empty() || accounts.iter().any(|a| cfg.limits.site(a).is_none()) {
             return None;
         }
         let mut windows = self.0.lock().ok()?;
         let now = Instant::now();
         let mut wait = Duration::MAX;
-        for s in cfg.limits.sites.iter().filter(|s| !s.paused) {
+        for s in cfg
+            .limits
+            .sites
+            .iter()
+            .filter(|s| !s.paused && s.accounts.iter().any(|a| accounts.contains(a)))
+        {
             wait = wait.min(windows.get_mut(&s.name)?.wait(s, now));
             if wait.is_zero() {
                 return None;
@@ -253,16 +257,17 @@ impl Stations {
         }
         true
     }
-    pub fn feedback(&self, s: &Site, status: u16, kind: &str, now: Instant) {
+    pub fn feedback(&self, s: &Site, status: Option<u16>, kind: &str, now: Instant) {
         let Ok(mut windows) = self.0.lock() else {
             return;
         };
         let Some(w) = windows.get_mut(&s.name) else {
             return;
         };
-        w.status = Some(status);
+        w.status = status;
+        w.failed_at = Some(now);
         w.reason = failure_reason(kind);
-        let server_error = (500..600).contains(&status) && s.failure_threshold > 0;
+        let server_error = matches!(status, Some(500..=599)) && s.failure_threshold > 0;
         if server_error {
             while w
                 .failures
@@ -274,7 +279,8 @@ impl Stations {
             w.failures.push_back(now);
         }
         if s.cooldown_seconds > 0
-            && (status == 429 || (server_error && w.failures.len() >= s.failure_threshold as usize))
+            && (status == Some(429)
+                || (server_error && w.failures.len() >= s.failure_threshold as usize))
         {
             let end = now + Duration::from_secs(s.cooldown_seconds.into());
             w.until = Some(w.until.map_or(end, |old| old.max(end)));
@@ -293,7 +299,7 @@ impl Stations {
                 let w = windows.get_mut(&s.name)?;
                 let wait = w.wait(s, now).as_nanos().div_ceil(1_000_000_000) as u64;
                 Some(serde_json::json!({
-                    "name": s.name, "wait": wait, "count": w.starts.len(), "status": w.status, "reason": w.reason,
+                    "name": s.name, "wait": wait, "count": w.starts.len(), "status": w.status, "reason": w.reason, "errorAge": w.failed_at.map(|at|now.saturating_duration_since(at).as_secs()),
                     "cooling": w.until.is_some_and(|end| end > now)
                 }))
             })
@@ -392,7 +398,7 @@ impl Router {
         }
         self.active.stations.permit(site, charge, Instant::now())
     }
-    pub fn record_status(&self, id: &str, index: u32, status: u16, kind: &str) {
+    pub fn record_status(&self, id: &str, index: u32, status: Option<u16>, kind: &str) {
         if let Some(a) = self.active.attempts.report_once(id, index)
             && let Some(site) = self.config.limits.site(&a)
         {
@@ -402,11 +408,25 @@ impl Router {
         }
     }
     pub fn retry(&self, r: &RetryDecisionRequest) -> RetryDecision {
-        if self.active.lookup(&r.request_id) != Some(Pool::Charity) {
+        let Some(Pool::Charity(index)) = self.active.lookup(&r.request_id) else {
             return RetryDecision::Delegate;
-        }
-        if let Some(status) = r.upstream_status {
-            self.record_status(&r.request_id, r.attempt_index, status, &r.error_kind);
+        };
+        if r.upstream_status.is_some()
+            || matches!(
+                r.error_kind.as_str(),
+                "transport"
+                    | "timeout"
+                    | "protocol"
+                    | "cancelled"
+                    | "continuation_recovery_required"
+            )
+        {
+            self.record_status(
+                &r.request_id,
+                r.attempt_index,
+                r.upstream_status,
+                &r.error_kind,
+            );
         }
         let window = self.config.limits.recovery_seconds;
         if !self.active.attempts.within_window(
@@ -431,7 +451,11 @@ impl Router {
             || r.remaining_routing_attempts == 0
             || r.send_state == SendState::Ambiguous
             || (r.send_state == SendState::Sent && !matches!(r.upstream_status, Some(400..=599)))
-            || self.active.stations.blocked_for(&self.config).is_some()
+            || self
+                .active
+                .stations
+                .blocked_for(&self.config, index)
+                .is_some()
             || self
                 .config
                 .limits

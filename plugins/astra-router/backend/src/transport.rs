@@ -49,7 +49,10 @@ pub async fn http(
         return Ok(response);
     }
     let config = settings.current(&call.host).await?;
-    if config.account_ids.is_empty() || config.client_key_ids.is_empty() || model != config.alias {
+    if config.account_ids.is_empty()
+        || config.client_key_ids.is_empty()
+        || config.route_index(&model).is_none()
+    {
         return Ok(response);
     }
     // Codex interprets 426 during the handshake as a signal to use HTTP.

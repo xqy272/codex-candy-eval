@@ -45,6 +45,7 @@ const reasons:Record<string,string>={
   quota_exhausted:'额度耗尽',rate_limited:'请求频率受限',unauthorized:'凭据无效',
   permission_denied:'访问受限',invalid_request:'请求参数错误',unsupported:'不支持所需能力',
   message_too_big:'请求过大',upstream_capacity_unavailable:'上游容量不足',
+  protocol:'上游协议异常',cancelled:'请求取消',continuation_recovery_required:'需重建续接',
   timeout:'请求超时',transport:'连接失败',unavailable:'服务暂不可用'
 }
 function reason(event:Activity){
@@ -60,6 +61,11 @@ function activity(s:Site){
   const saved=props.snapshot.config.limits?.sites.find(site=>site.name===s.name)
   if(!saved || saved.accounts.length!==s.accounts.length || !s.accounts.every(id=>saved.accounts.includes(id)))return
   return props.snapshot.activity?.find(a=>a.name===s.name)
+}
+function failure(event?:Activity){
+  if(!event?.status && !event?.reason)return ''
+  const status=event.status && event.status>=400?' '+event.status:''
+  return '最近错误'+status+' · '+reason(event)
 }
 function enabledCount(s:Site){return selected.value.filter(a=>a.enabled && s.accounts.includes(a.id)).length}
 </script>
@@ -92,7 +98,8 @@ function enabledCount(s:Site){return selected.value.filter(a=>a.enabled && s.acc
         <div v-if="activity(site)" class="choices">
           <ZTag size="small">近一分钟 {{activity(site)?.count}} 次</ZTag>
           <ZTag v-if="activity(site)?.wait" size="small">{{activity(site)?.cooling?'冷却':'间隔或次数限制'}} · 剩余 {{activity(site)?.wait}} 秒</ZTag>
-          <span v-if="activity(site)?.status">最近错误 {{activity(site)?.status}} · {{reason(activity(site)!)}}</span>
+          <span v-if="failure(activity(site))">{{failure(activity(site))}}</span>
+          <span v-if="activity(site)?.errorAge!=null">读取时距上次错误 {{activity(site)?.errorAge}} 秒</span>
         </div>
         <div class="choices">
           <template v-for="id in site.accounts" :key="id">

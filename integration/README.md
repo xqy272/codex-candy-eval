@@ -1,6 +1,6 @@
-# 1.4.44 Astra 公益分流
+# 1.4.45 Astra 公益分流
 
-准备 v1.4.44 的分流包及摘要，另备 v1.4.18 三个发行包及摘要，另备 1.4.17、1.4.16、1.4.15 和 1.4.14 的分流安装包到 dist。每种场景启动一次全新的隔离宿主。以下命令从仓库根目录运行，工具路径按本机调整。
+准备 v1.4.45 的分流包及摘要，另备 v1.4.18 三个发行包及摘要，另备 1.4.17、1.4.16、1.4.15 和 1.4.14 的分流安装包到 dist。每种场景启动一次全新的隔离宿主。以下命令从仓库根目录运行，工具路径按本机调整。
 
 ```bash
 python3 integration/run_host.py --astra-fixture --catalog-padding 50000 \
@@ -15,7 +15,8 @@ python3 integration/run_host.py --astra-fixture --catalog-padding 50000 \
 - `python3 integration/astra.py` 验证新安装、无效输入、保存、过期版本拒绝、模型目录、权限、并发、流式转发、模拟拒绝和重启恢复。
 - `python3 integration/astra.py --incomplete` 从未填完配置的 1.4.14 升级后启用，重复分流检查。
 - `python3 integration/astra.py --upgrade` 从已设置的 1.4.14 升级，先验证原配置再重复分流检查。
-- `python3 integration/astra.py --browser` 后运行 `node integration/astra-browser.mjs`。通过真实 CPR 管理页保存、重载并核对窄屏显示和空账本。
+- `python3 integration/astra.py --browser` 后运行 `node integration/astra-browser.mjs`。通过真实 CPR 管理页核对暂停与恢复、额度空值、请求统计、附加模型保存重载、窄屏显示和零模型调用。
+- `python3 integration/astra.py --from44 --multi` 另备 1.4.44 分流包和摘要。启动夹具时使用 `--catalog-padding 160000`，检查双模型分流、授权、共享站点限额和单账号结果统计。分别模拟缺少结束事件和传输截断，核对客户端事件、出站次数与账本结果。
 - `python3 integration/astra.py --from18 --limits` 核对升级、暂停与恢复、临时限流、503 重试和并发拒绝码及出站次数。
 - `python3 integration/astra.py --from43 --limits --quota` 另备 1.4.43 分流包和摘要，核对上版升级、暂停与恢复、额度耗尽的 429 分类、单次出站和冷却。
 - `python3 integration/astra.py --isolation` 仅在全新 Linux 隔离宿主中运行。移除 HTTP，限制其余四个阶段的密钥范围。仅对本轮宿主下与新包二进制摘要一致的唯一插件子进程发送 SIGTERM，核对管理与纯自有密钥持续可用、双池请求短暂失败及自动恢复。不要与 --limits 合用。
@@ -30,7 +31,7 @@ python3 integration/run_host.py --astra-fixture --catalog-padding 50000 \
 
 ### 大目录回归
 
-给上面的 `run_host.py` 添加 `--catalog-padding 160000`，让每个模拟模型包含 160,000 字节的合成说明。执行 `python3 integration/astra.py --from15`，检查同一宿主、同一组账号和 Key 下，旧版普通目录成功而 Codex 目录出现 502，切换到 1.4.44 后两种目录均恢复，并验证授权隔离、原始字段和分流。仅轮询目录就绪。可改用 55000 测试加入别名后刚超过窗口的情况。使用 320000 与不带 `--from15` 的新安装路径检查更大目录。
+给上面的 `run_host.py` 添加 `--catalog-padding 160000`，让每个模拟模型包含 160,000 字节的合成说明。执行 `python3 integration/astra.py --from15`，检查同一宿主、同一组账号和 Key 下，旧版普通目录成功而 Codex 目录出现 502，切换到 1.4.45 后两种目录均恢复，并验证授权隔离、原始字段和分流。仅轮询目录就绪。可改用 55000 测试加入别名后刚超过窗口的情况。使用 320000 与不带 `--from15` 的新安装路径检查更大目录。
 
 对上一步落在忽略目录内的合成响应，运行 `python -X utf8 integration/astra-codex.py /path/to/codex --padding 160000`。该脚本启动临时回环目录，使用独立 CODEX_HOME 启动本地 app-server，仅调用初始化与可见的 model/list，断言原模型、别名及中文名。它不会使用真实服务的凭据或发送推理请求。
 
