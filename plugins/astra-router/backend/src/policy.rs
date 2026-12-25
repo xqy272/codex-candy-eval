@@ -28,6 +28,8 @@ pub struct Site {
     pub interval_seconds: u32,
     pub per_minute: u32,
     pub no_failover: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
     pub cooldown_seconds: u32,
     pub failure_threshold: u32,
 }
@@ -136,6 +138,7 @@ struct Window {
     until: Option<Instant>,
     failures: VecDeque<Instant>,
     status: Option<u16>,
+    reason: Option<&'static str>,
 }
 impl Window {
     fn wait(&mut self, s: &Site, now: Instant) -> Duration {
@@ -163,10 +166,35 @@ impl Window {
     }
 }
 
+// 仅保留 CPR 已归类的错误，不保存上游原文或推断账号余额
+fn failure_reason(kind: &str) -> Option<&'static str> {
+    [
+        "quota_exhausted",
+        "rate_limited",
+        "unauthorized",
+        "permission_denied",
+        "invalid_request",
+        "unsupported",
+        "message_too_big",
+        "upstream_capacity_unavailable",
+        "timeout",
+        "transport",
+        "unavailable",
+    ]
+    .into_iter()
+    .find(|&known| known == kind)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Block {
+    Paused,
+    Wait(u64),
+}
+
 #[derive(Default)]
 pub struct Stations(Mutex<HashMap<String, Window>>);
 impl Stations {
-    pub fn blocked_for(&self, cfg: &Config) -> Option<u64> {
+    pub fn blocked_for(&self, cfg: &Config) -> Option<Block> {
         if cfg.limits.sites.is_empty()
             || cfg
                 .limits
@@ -181,15 +209,21 @@ impl Stations {
         let mut windows = self.0.lock().ok()?;
         let now = Instant::now();
         let mut wait = Duration::MAX;
-        for s in &cfg.limits.sites {
+        for s in cfg.limits.sites.iter().filter(|s| !s.paused) {
             wait = wait.min(windows.get_mut(&s.name)?.wait(s, now));
             if wait.is_zero() {
                 return None;
             }
         }
-        Some(wait.as_nanos().div_ceil(1_000_000_000) as u64)
+        if wait == Duration::MAX {
+            return Some(Block::Paused);
+        }
+        Some(Block::Wait(wait.as_nanos().div_ceil(1_000_000_000) as u64))
     }
     pub fn permit(&self, s: &Site, charge: bool, now: Instant) -> bool {
+        if s.paused {
+            return false;
+        }
         let Ok(mut windows) = self.0.lock() else {
             return false;
         };
@@ -219,7 +253,7 @@ impl Stations {
         }
         true
     }
-    pub fn feedback(&self, s: &Site, status: u16, now: Instant) {
+    pub fn feedback(&self, s: &Site, status: u16, kind: &str, now: Instant) {
         let Ok(mut windows) = self.0.lock() else {
             return;
         };
@@ -227,6 +261,7 @@ impl Stations {
             return;
         };
         w.status = Some(status);
+        w.reason = failure_reason(kind);
         let server_error = (500..600).contains(&status) && s.failure_threshold > 0;
         if server_error {
             while w
@@ -258,7 +293,7 @@ impl Stations {
                 let w = windows.get_mut(&s.name)?;
                 let wait = w.wait(s, now).as_nanos().div_ceil(1_000_000_000) as u64;
                 Some(serde_json::json!({
-                    "name": s.name, "wait": wait, "count": w.starts.len(), "status": w.status,
+                    "name": s.name, "wait": wait, "count": w.starts.len(), "status": w.status, "reason": w.reason,
                     "cooling": w.until.is_some_and(|end| end > now)
                 }))
             })
@@ -357,11 +392,13 @@ impl Router {
         }
         self.active.stations.permit(site, charge, Instant::now())
     }
-    pub fn record_status(&self, id: &str, index: u32, status: u16) {
+    pub fn record_status(&self, id: &str, index: u32, status: u16, kind: &str) {
         if let Some(a) = self.active.attempts.report_once(id, index)
             && let Some(site) = self.config.limits.site(&a)
         {
-            self.active.stations.feedback(site, status, Instant::now());
+            self.active
+                .stations
+                .feedback(site, status, kind, Instant::now());
         }
     }
     pub fn retry(&self, r: &RetryDecisionRequest) -> RetryDecision {
@@ -369,7 +406,7 @@ impl Router {
             return RetryDecision::Delegate;
         }
         if let Some(status) = r.upstream_status {
-            self.record_status(&r.request_id, r.attempt_index, status);
+            self.record_status(&r.request_id, r.attempt_index, status, &r.error_kind);
         }
         let window = self.config.limits.recovery_seconds;
         if !self.active.attempts.within_window(
@@ -377,10 +414,21 @@ impl Router {
             window,
             Some(r.attempt_index),
             Instant::now(),
-        ) || (window.is_some()
-            && (matches!(r.upstream_status, Some(400..=404 | 413 | 422))
-                || r.remaining_deadline_ms == 0
-                || r.remaining_routing_attempts == 0))
+        ) || matches!(
+            r.error_kind.as_str(),
+            "quota_exhausted"
+                | "account_pool_quota_exhausted"
+                | "unauthorized"
+                | "permission_denied"
+                | "invalid_request"
+                | "unsupported"
+                | "message_too_big"
+                | "cancelled"
+                | "request_policy_denied"
+                | "session_policy_restricted"
+        ) || matches!(r.upstream_status, Some(400..=404 | 413 | 422))
+            || r.remaining_deadline_ms == 0
+            || r.remaining_routing_attempts == 0
             || r.send_state == SendState::Ambiguous
             || (r.send_state == SendState::Sent && !matches!(r.upstream_status, Some(400..=599)))
             || self.active.stations.blocked_for(&self.config).is_some()

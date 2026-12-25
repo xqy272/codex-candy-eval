@@ -215,14 +215,18 @@ impl Router {
                         return Err(denied());
                     }
                     self.config.apply(&mut h.settings, false)?;
-                    if let Some(seconds) = self.active.stations.blocked_for(&self.config) {
+                    if let Some(block) = self.active.stations.blocked_for(&self.config) {
                         use gateway_plugin_sdk::{
                             call::middleware::{
                                 MiddlewareBodyFrame, MiddlewareBodyFraming, MiddlewareTransport,
                             },
                             client::{MiddlewareBody, MiddlewareResponse},
                         };
-                        let payload = br#"{"error":{"message":"All configured community sites are rate limited.","type":"rate_limit_error","code":"community_rate_limited"}}"#;
+                        let (status, payload): (u16, &[u8]) = if block == policy::Block::Paused {
+                            (403, br#"{"error":{"message":"All community sites are paused.","type":"permission_error","code":"community_sites_paused"}}"#)
+                        } else {
+                            (429, br#"{"error":{"message":"All active community sites are rate limited.","type":"rate_limit_error","code":"community_rate_limited"}}"#)
+                        };
                         // CPR 3.65 requires RawBytes for non-2xx HTTP responses,
                         // even when the payload is JSON and the request uses SSE.
                         let framing = match h.transport {
@@ -234,8 +238,10 @@ impl Router {
                             vec![MiddlewareBodyFrame::new(payload.to_vec(), true)],
                         );
                         let mut response =
-                            MiddlewareResponse::direct(h.protocol.clone(), 429, vec![], body);
-                        response.append_header("retry-after", seconds.to_string().into_bytes());
+                            MiddlewareResponse::direct(h.protocol.clone(), status, vec![], body);
+                        if let policy::Block::Wait(seconds) = block {
+                            response.append_header("retry-after", seconds.to_string().into_bytes());
+                        }
                         response.append_header("content-type", b"application/json".to_vec());
                         return Ok(response);
                     }

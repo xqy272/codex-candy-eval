@@ -319,8 +319,8 @@ fn rolling_window_expires_per_start_and_cooldown_survives_late_success() {
     assert!(w.permit(s, true, at(2)));
     assert!(!w.permit(s, true, at(59)));
     assert!(w.permit(s, true, at(60)));
-    w.feedback(s, 429, at(61));
-    w.feedback(s, 200, at(62));
+    w.feedback(s, 429, "unavailable", at(61));
+    w.feedback(s, 200, "unavailable", at(62));
     assert!(!w.permit(s, true, at(90)));
     assert!(w.permit(s, true, at(91)));
 }
@@ -388,7 +388,7 @@ fn no_failover_and_duplicate_callbacks_do_not_charge_a_failure_twice() {
     assert!(r.permitted("id", "community1", true));
     r.active.attempts.mark("id", "community1", 1).unwrap();
     assert!(!r.permitted("id", "community2", false));
-    r.record_status("id", 1, 503);
+    r.record_status("id", 1, 503, "unavailable");
     assert_eq!(r.retry(&error(1)), RetryDecision::Delegate);
     assert!(r.permitted("id", "community1", true));
     r.active.attempts.mark("id", "community1", 2).unwrap();
@@ -406,10 +406,10 @@ fn server_error_threshold_uses_only_recent_reports() {
     let now = Instant::now();
     let at = |n| now + Duration::from_secs(n);
     assert!(w.permit(s, true, now));
-    w.feedback(s, 503, now);
-    w.feedback(s, 503, at(60));
+    w.feedback(s, 503, "unavailable", now);
+    w.feedback(s, 503, "unavailable", at(60));
     assert!(w.permit(s, false, at(60)));
-    w.feedback(s, 502, at(61));
+    w.feedback(s, 502, "unavailable", at(61));
     assert!(!w.permit(s, false, at(90)));
     assert!(w.permit(s, false, at(91)));
 }
@@ -450,4 +450,101 @@ fn protected_requests_stop_on_permanent_rejections_and_zero_budget() {
             expected
         );
     }
+}
+
+#[test]
+fn pause_keeps_accounts_in_their_pool_and_preserves_cooldown() {
+    let mut r = protected();
+    let second = policy::Site {
+        name: "other".into(),
+        accounts: vec!["community2".into()],
+        paused: true,
+        ..Default::default()
+    };
+    let sites = &mut Arc::make_mut(&mut r.config).limits.sites;
+    sites[0].accounts.pop();
+    sites[0].paused = true;
+    sites.push(second);
+    assert_eq!(
+        r.active.stations.blocked_for(&r.config),
+        Some(policy::Block::Paused)
+    );
+    assert!(!r.permitted("id", "community1", true));
+    assert!(!r.matches(Pool::Normal, "community1"));
+    Arc::make_mut(&mut r.config).limits.sites[0].paused = false;
+    assert_eq!(r.active.stations.blocked_for(&r.config), None);
+    let _t = r
+        .active
+        .enter("id", Pool::Charity, r.config.clone())
+        .unwrap();
+    assert_eq!(
+        r.schedule(&request("id", &["community2", "own"])),
+        Decision::Reject
+    );
+    assert_eq!(
+        r.schedule(&request("id", &["community1"])),
+        Decision::Delegate
+    );
+    assert!(r.permitted("id", "community1", true));
+    r.active.attempts.mark("id", "community1", 1).unwrap();
+    let req = RetryDecisionRequest {
+        upstream_status: Some(429),
+        error_kind: "quota_exhausted".into(),
+        ..error(1)
+    };
+    assert_eq!(r.retry(&req), RetryDecision::Stop);
+    assert!(matches!(
+        r.active.stations.blocked_for(&r.config),
+        Some(policy::Block::Wait(1..))
+    ));
+    assert_eq!(
+        r.active.stations.view(&r.config.limits)[0]["reason"],
+        "quota_exhausted"
+    );
+    let mut paused = (*r.config).clone();
+    paused.limits.sites[0].paused = true;
+    assert_eq!(
+        r.active.stations.blocked_for(&paused),
+        Some(policy::Block::Paused)
+    );
+    assert!(!r.permitted("id", "community1", false));
+}
+
+#[test]
+fn cpr_permanent_failures_stop_even_with_inherited_budget() {
+    let r = router();
+    let _t = r
+        .active
+        .enter("id", Pool::Charity, r.config.clone())
+        .unwrap();
+    for kind in [
+        "quota_exhausted",
+        "permission_denied",
+        "unauthorized",
+        "unsupported",
+        "invalid_request",
+        "cancelled",
+        "message_too_big",
+    ] {
+        let req = RetryDecisionRequest {
+            error_kind: kind.into(),
+            ..error(1)
+        };
+        assert_eq!(r.retry(&req), RetryDecision::Stop, "{kind}");
+    }
+    assert_eq!(r.retry(&error(1)), RetryDecision::Delegate);
+    assert_eq!(
+        r.retry(&RetryDecisionRequest {
+            upstream_status: Some(403),
+            ..error(1)
+        }),
+        RetryDecision::Stop
+    );
+    assert_eq!(
+        r.retry(&RetryDecisionRequest {
+            remaining_deadline_ms: 0,
+            ..error(1)
+        }),
+        RetryDecision::Stop
+    );
 }

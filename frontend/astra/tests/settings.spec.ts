@@ -12,6 +12,13 @@ async function open(page:Page, mode='new') {
       keys:[{id:'personal',name:'我的 Codex',enabled:true},{id:'paused',name:'暂停使用',enabled:false}]
     }
     if(mode==='legacy'){state.version=2;config.accountIds=['b'];config.clientKeyIds=['personal']}
+    if(mode==='quota'||mode==='rate'){
+      state.version=3
+      state.config={...config,accountIds:['b'],clientKeyIds:['personal'],limits:{sites:[{
+        name:'站点甲',accounts:['b'],intervalSeconds:2,perMinute:8,noFailover:true,cooldownSeconds:60,failureThreshold:3
+      }]}}
+      state.activity=[{name:'站点甲',count:1,wait:30,cooling:true,status:429,reason:mode==='quota'?'quota_exhausted':'rate_limited'}]
+    }
     if(mode==='many') for(let i=0;i<100;i++)state.accounts.push({id:'acct'+i,name:'测试线路 '+i,enabled:true})
     if(mode==='empty')state.accounts=[]
     if(mode==='dark'){
@@ -45,6 +52,33 @@ const choose=async(page:Page)=>{
   await page.getByText('公益站 · Astra',{exact:true}).click()
   await page.getByRole('checkbox',{name:/我的 Codex/}).press('Space')
 }
+test('站点保留账号、冷却和额度原因，暂停保存后可恢复',async({page})=>{
+  await page.setViewportSize({width:320,height:760})
+  await open(page,'quota')
+  const site=page.getByRole('article')
+  await expect(site.getByText('最近错误 429 · 额度耗尽')).toBeVisible()
+  await expect(site.getByText('CPR 已启用 0 / 1 个账号')).toBeVisible()
+  await site.getByText('暂停站点').click()
+  await site.getByText('低并发保护').click()
+  await expect(site.getByLabel('删除站点规则')).toBeDisabled()
+  await save(page).click()
+  await expect(page.getByText('全部站点已暂停',{exact:true})).toBeVisible()
+  await page.getByText('刷新列表').click()
+  await expect(site.getByText(/冷却 · 剩余 30 秒/)).toBeVisible()
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
+  await site.getByText('恢复站点').click()
+  await save(page).click()
+  await expect(site.getByText('暂停站点')).toBeVisible()
+  const saves=await page.evaluate(()=>(window as any).calls.filter(([path]:string[])=>path==='api/save').map(([,v]:any)=>v.config))
+  expect(saves.map((c:any)=>c.limits.sites[0].paused)).toEqual([true,false])
+  expect(saves.every((c:any)=>c.accountIds.join()==='b')).toBe(true)
+})
+test('临时限流和额度耗尽分开显示',async({page})=>{
+  await open(page,'rate')
+  await expect(page.getByText('最近错误 429 · 请求频率受限')).toBeVisible()
+  await page.getByLabel('站点名称').fill('新站点')
+  await expect(page.getByText(/最近错误/)).toHaveCount(0)
+})
 test('首次配置只提交内部 ID，停用账号可预配置',async({page})=>{
   await open(page)
   await expect(page.locator('textarea')).toHaveCount(0)

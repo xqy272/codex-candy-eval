@@ -19,12 +19,13 @@ for package in ["candy-eval-1.4.8", "pool-insights-1.4.18"]:
 archive = ROOT / "dist/cloudops.codex-astra-router-1.4.14-x86_64-unknown-linux-gnu.tar.gz"
 incomplete = "--incomplete" in sys.argv
 upgrade = "--upgrade" in sys.argv or incomplete
-current = ROOT / "dist/cloudops.codex-astra-router-1.4.43-x86_64-unknown-linux-gnu.tar.gz"
+current = ROOT / "dist/cloudops.codex-astra-router-1.4.44-x86_64-unknown-linux-gnu.tar.gz"
 from15 = "--from15" in sys.argv
 from16 = "--from16" in sys.argv
+from43 = "--from43" in sys.argv
 from18 = "--from18" in sys.argv
-from17 = "--from17" in sys.argv or from18
-prior = "1.4.18" if from18 else "1.4.17" if from17 else "1.4.15" if from15 else "1.4.16"
+from17 = "--from17" in sys.argv or from18 or from43
+prior = "1.4.43" if from43 else "1.4.18" if from18 else "1.4.17" if from17 else "1.4.15" if from15 else "1.4.16"
 previous = ROOT / f"dist/cloudops.codex-astra-router-{prior}-x86_64-unknown-linux-gnu.tar.gz"
 installed, digest = c.install(previous if from15 or from16 or from17 else archive if upgrade else current)
 c.page_id = "codex-astra-router"
@@ -309,8 +310,37 @@ if "--limits" in sys.argv:
         save(dict(configuration, limits=limits), snapshot()["version"])
         assert snapshot()["config"]["limits"]["retries"] == limits["retries"]
 
+    limits["sites"][0]["paused"] = True
+    protect()
+    assert snapshot()["config"]["limits"]["sites"][0]["paused"]
+    before = ledger()
+    for stream in (False, True):
+        status, body = request(alias, stream=stream)
+        assert status == 403 and b"community_sites_paused" in body, (status, body[:100])
+    assert ledger() == before
+    assert request(real)[0] == 200 and ledger() == before + [("A", real)]
+    limits["sites"][0].pop("paused")
+    protect()
+    assert request(alias)[0] == 200 and ledger() == before + [("A", real), ("B", real)]
+    print("PASS pause rejects HTTP and SSE locally, own pool stays live, resume dispatches to B", flush=True)
+    limits["sites"][0]["name"] = "errors"
     protect()
     before = ledger()
+    if "--quota" in sys.argv:
+        try:
+            marker.write_text("quota")
+            status, _ = request(alias)
+            activity = snapshot()["activity"][0]
+            print("Quota response", status, activity, flush=True)
+            assert ledger() == before + [("B", real)]
+            assert activity["status"] == 429 and activity["cooling"]
+            assert activity.get("reason") == "quota_exhausted"
+            assert request(alias)[0] == 429 and ledger() == before + [("B", real)]
+            assert request(real)[0] == 200 and ledger()[-1] == ("A", real)
+            print("PASS quota rejection, no replay, cooldown and separate own pool", flush=True)
+        finally:
+            marker.unlink(missing_ok=True)
+        sys.exit(0)
     try:
         marker.write_text("503")
         status, body = request(alias)
@@ -333,6 +363,7 @@ if "--limits" in sys.argv:
         status, body = request(alias)
         print("429 result", status, snapshot()["activity"], flush=True)
         assert status == 429 and snapshot()["activity"][0]["cooling"]
+        assert snapshot()["activity"][0]["reason"] == "rate_limited"
         assert ledger() == before + [("B", real)] * 2
     finally:
         marker.unlink(missing_ok=True)
@@ -353,7 +384,9 @@ if "--limits" in sys.argv:
     with ThreadPoolExecutor(8) as executor:
         wave = list(executor.map(request, [alias]*16))
     added = ledger()[len(before):]
-    print("Wave", [code for code, _ in wave], added, snapshot()["activity"], flush=True)
+    failures = [(status, json.loads(body)["error"]["code"]) for status, body in wave if status != 200]
+    print("Wave failures", failures, "starts", added, flush=True)
+    assert set(failures) <= {(403, "policy_denied"), (429, "community_rate_limited")}, failures
     assert len(added) == 2 and all(a in "CD" and m == real for a, m in added)
     assert sum(code == 200 for code, _ in wave) == 2
     status, body = request(alias)

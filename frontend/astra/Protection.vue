@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { ZButton, ZCheckbox, ZInput, ZInputNumber, ZTag } from '@codex-proxy/ui'
 import { Plus, Trash2 } from '@lucide/vue'
 import { addSite, currentPreset, inherited, presets, sitePreset, standard } from './presets'
-import type { Config, Snapshot, Site } from './data'
+import type { Activity, Config, Snapshot, Site } from './data'
 const props=defineProps<{form:Config;snapshot:Snapshot}>()
 const limits=computed(()=>props.form.limits!)
 const selected=computed(()=>props.snapshot.accounts.filter(a=>props.form.accountIds.includes(a.id)))
@@ -41,14 +41,27 @@ function move(id:string,to:Site){
   to.accounts.push(id)
   limits.value.sites=limits.value.sites.filter(s=>s.accounts.length)
 }
-function reason(status:number){
-  if(status===429)return '限流'
+const reasons:Record<string,string>={
+  quota_exhausted:'额度耗尽',rate_limited:'请求频率受限',unauthorized:'凭据无效',
+  permission_denied:'访问受限',invalid_request:'请求参数错误',unsupported:'不支持所需能力',
+  message_too_big:'请求过大',upstream_capacity_unavailable:'上游容量不足',
+  timeout:'请求超时',transport:'连接失败',unavailable:'服务暂不可用'
+}
+function reason(event:Activity){
+  if(event.reason && Object.hasOwn(reasons,event.reason))return reasons[event.reason]
+  const status=event.status??0
+  if(status===429)return '请求受限，原因未确认'
   if(status===401||status===403)return '认证或权限受限'
   if(status===402)return '支付或额度受限'
   if(status>=500)return '上游服务异常'
   return '请求被拒绝'
 }
-function activity(s:Site){return props.snapshot.activity?.find(a=>a.name===s.name)}
+function activity(s:Site){
+  const saved=props.snapshot.config.limits?.sites.find(site=>site.name===s.name)
+  if(!saved || saved.accounts.length!==s.accounts.length || !s.accounts.every(id=>saved.accounts.includes(id)))return
+  return props.snapshot.activity?.find(a=>a.name===s.name)
+}
+function enabledCount(s:Site){return selected.value.filter(a=>a.enabled && s.accounts.includes(a.id)).length}
 </script>
 <template>
   <section class="policy">
@@ -69,17 +82,22 @@ function activity(s:Site){return props.snapshot.activity?.find(a=>a.name===s.nam
       <article v-for="(site,i) in limits.sites" :key="i">
         <div class="line">
           <ZInput v-model.trim="site.name" aria-label="站点名称" maxlength="40" placeholder="站点名称" />
-          <ZButton size="small" variant="text" title="删除站点规则" aria-label="删除站点规则" @click="limits.sites.splice(i,1)"><Trash2 :size="16"/></ZButton>
+          <ZButton :disabled="site.paused" size="small" variant="text" title="删除站点规则" aria-label="删除站点规则" @click="limits.sites.splice(i,1)"><Trash2 :size="16"/></ZButton>
+        </div>
+        <div class="choices">
+          <ZButton size="small" @click="site.paused=!site.paused">{{site.paused?'恢复站点':'暂停站点'}}</ZButton>
+          <ZTag size="small">CPR 已启用 {{enabledCount(site)}} / {{site.accounts.length}} 个账号</ZTag>
+          <span v-if="site.paused" class="warn">暂停后保留公益分组，保存时对新请求生效。</span>
         </div>
         <div v-if="activity(site)" class="choices">
           <ZTag size="small">近一分钟 {{activity(site)?.count}} 次</ZTag>
           <ZTag v-if="activity(site)?.wait" size="small">{{activity(site)?.cooling?'冷却':'间隔或次数限制'}} · 剩余 {{activity(site)?.wait}} 秒</ZTag>
-          <span v-if="activity(site)?.status">最近错误 {{activity(site)?.status}} · {{reason(activity(site)!.status!)}}</span>
+          <span v-if="activity(site)?.status">最近错误 {{activity(site)?.status}} · {{reason(activity(site)!)}}</span>
         </div>
         <div class="choices">
           <template v-for="id in site.accounts" :key="id">
             <label>{{snapshot.accounts.find(a=>a.id===id)?.name || '已失效'}}
-              <select v-if="limits.sites.length>1 || site.accounts.length>1" aria-label="账号所属站点" :value="i"
+              <select v-if="limits.sites.length>1 || site.accounts.length>1" :disabled="site.paused" aria-label="账号所属站点" :value="i"
                 @change="transfer(id,($event.target as HTMLSelectElement).value)">
                 <option v-for="(target,n) in limits.sites" :key="n" :value="n">{{target.name}}</option>
                 <option v-if="site.accounts.length>1" value="new">拆分为独立站点</option>

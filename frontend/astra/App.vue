@@ -17,10 +17,15 @@ const advanced=ref(false)
 const dirty=computed(()=>JSON.stringify(form.value)!==JSON.stringify(saved.value?.config))
 const problem=computed(()=>form.value&&saved.value?issue(form.value,saved.value):'')
 const inactive=computed(()=>!saved.value?.accounts.some(a=>a.enabled&&form.value?.accountIds.includes(a.id)))
+const allPaused=computed(()=>{
+  const c=form.value
+  return !!c?.accountIds.length && c.accountIds.every(id=>c.limits?.sites.some(s=>s.paused&&s.accounts.includes(id)))
+})
 const state=computed(()=>{
   if (!saved.value) return '正在读取'
   if (dirty.value) return '尚未保存'
   if (problem.value) return '待配置'
+  if(allPaused.value)return '全部站点已暂停'
   return inactive.value?'等待启用账号':'已配置'
 })
 function accept(s:Snapshot){
@@ -43,7 +48,7 @@ async function save(){
   busy.value=true;error.value='';receipt.value=''
   try{
     accept(await post('save',{version:saved.value.version,config:form.value}))
-    receipt.value=inactive.value?'设置已保存。请在 CPR 启用公益账号。':'已保存。刷新 Codex 模型列表后即可选择。'
+    receipt.value=allPaused.value?'已保存。全部站点已暂停，公益请求将被拒绝。':inactive.value?'设置已保存。请在 CPR 启用公益账号。':'已保存。刷新 Codex 模型列表后即可选择。'
   }catch(e){error.value=(e as Error).message}
   finally{busy.value=false}
 }

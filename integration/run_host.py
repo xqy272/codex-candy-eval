@@ -150,9 +150,12 @@ class Mock(http.server.BaseHTTPRequestHandler):
             self.observation.update({'model':model,'body':body,'effort':(body.get('reasoning') or {}).get('effort')});self.calls.append(self.observation);index=len(self.calls)
             same_model_count=sum(c['model']==model for c in self.calls)
         if args.astra_fixture and self.observation['account'] == 'B' and (WORK/'astra-error').exists():
-            status = int((WORK/'astra-error').read_text())
-            assert status in (429, 503)
-            code = 'rate_limit_exceeded' if status == 429 else 'server_error'
+            scenario = (WORK/'astra-error').read_text()
+            status, code = {
+                '429': (429, 'rate_limit_exceeded'),
+                'quota': (429, 'usage_limit_reached'),
+                '503': (503, 'server_error'),
+            }[scenario]
             data = json.dumps({'error': {'message': 'local fixture', 'type': code, 'code': code}}).encode()
             self.send_response(status)
             self.send_header('Content-Type', 'application/json')
