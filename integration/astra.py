@@ -20,20 +20,23 @@ def package(directory):
 
 
 print("CPR", c.api("/api/admin/system/version")["version"], flush=True)
-for directory in [".", "plugins/pool-insights"]:
+# Older sibling releases have their own host ceilings. Keep the combined test on supported hosts.
+siblings = [] if "--standalone" in sys.argv else [".", "plugins/pool-insights"]
+for directory in siblings:
     c.install(package(directory))
 archive = ROOT / "dist/cloudops.codex-astra-router-1.4.14-x86_64-unknown-linux-gnu.tar.gz"
 incomplete = "--incomplete" in sys.argv
 upgrade = "--upgrade" in sys.argv or incomplete
 current = package("plugins/astra-router")
+from46 = "--from46" in sys.argv
 from45 = "--from45" in sys.argv
 from15 = "--from15" in sys.argv
 from16 = "--from16" in sys.argv
 from44 = "--from44" in sys.argv
 from43 = "--from43" in sys.argv
 from18 = "--from18" in sys.argv
-from17 = "--from17" in sys.argv or from18 or from43 or from44 or from45
-prior = "1.4.45" if from45 else "1.4.44" if from44 else "1.4.43" if from43 else "1.4.18" if from18 else "1.4.17" if from17 else "1.4.15" if from15 else "1.4.16"
+from17 = "--from17" in sys.argv or from18 or from43 or from44 or from45 or from46
+prior = "1.4.46" if from46 else "1.4.45" if from45 else "1.4.44" if from44 else "1.4.43" if from43 else "1.4.18" if from18 else "1.4.17" if from17 else "1.4.15" if from15 else "1.4.16"
 previous = ROOT / f"dist/cloudops.codex-astra-router-{prior}-x86_64-unknown-linux-gnu.tar.gz"
 installed, digest = c.install(previous if from15 or from16 or from17 else archive if upgrade else current)
 c.page_id = "codex-astra-router"
@@ -116,7 +119,7 @@ if not upgrade or incomplete:
     print("PASS fresh installation and invalid selections", flush=True)
 running=instance()
 assert running["running"], running.get("loadError")
-assert sum(i["running"] for i in c.api(instances)) == 3
+assert sum(i["running"] for i in c.api(instances)) == 1 + len(siblings)
 def check_bindings():
     assert {b["stage"] for b in instance()["bindings"]} == {
         "http", "request", "attempt", "scheduling", "retry"}
@@ -245,7 +248,7 @@ if "--matrix" in sys.argv:
         c = Client()
         c.page_id = "codex-astra-router"
         check_bindings()
-        assert instance()["running"] and sum(i["running"] for i in c.api(instances)) == 3
+        assert instance()["running"] and sum(i["running"] for i in c.api(instances)) == 1 + len(siblings)
         after = snapshot()
         assert after["config"] == configuration and after["version"] == stored["version"]
         assert checkins()["tracked"] == confirmed["tracked"]
@@ -344,7 +347,7 @@ assert ledger() == rows
 assert request(alias)[0] == 200 and ledger()[-1] == ("B", real)
 assert snapshot()["config"] == configuration
 assert handshake(alias) == 426 and handshake(real + "-free") == 101
-print("PASS three running plugins, updated alias and label, guest denied")
+print("PASS", 1 + len(siblings), "running plugins, updated alias and label, guest denied")
 
 if "--multi" in sys.argv:
     sol = "gpt-6.2-sol"

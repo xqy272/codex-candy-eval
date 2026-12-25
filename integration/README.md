@@ -1,4 +1,4 @@
-# 1.4.46 公益站管理
+# 1.4.47 公益站管理
 
 在 dist 准备三个插件当前清单对应的安装包与摘要，升级场景另备对应的旧版分流包。每种场景启动一次全新的隔离宿主。以下命令从仓库根目录运行，工具路径按本机调整。
 
@@ -10,7 +10,7 @@ python3 integration/run_host.py --astra-fixture --catalog-padding 50000 \
   --library-dir .runtime/integration-deps/tools/usr/lib/x86_64-linux-gnu
 ```
 
-连续升级测试在上面的命令中追加 --matrix-cpr-dir .runtime/hosts/3.66.0/codex-proxy-rs 和 --matrix-cpr-dir .runtime/hosts/3.67.0/codex-proxy-rs 两项。待宿主就绪后执行 python3 integration/astra.py --from45 --multi --matrix 3.66.0 3.67.0。按注册顺序在同一数据库上检查宿主版本、实例绑定、分流配置、签到状态与握手。单独全新安装时直接更换 --cpr-dir，不传 --matrix。
+连续升级测试按顺序追加四次 --matrix-cpr-dir .runtime/hosts/VERSION/codex-proxy-rs，VERSION 依次填 3.66.0、3.67.0、3.68.0、3.69.0。待宿主就绪后执行 python3 integration/astra.py --standalone --from46 --multi --matrix 3.66.0 3.67.0 3.68.0 3.69.0。按注册顺序在同一数据库上检查宿主版本、实例绑定、分流配置、签到状态与握手。全新安装时直接更换 --cpr-dir，不传 --matrix。3.68.0 和 3.69.0 运行 astra.py 时加 --standalone，只安装公益站管理。旧版 1.4.46 升级测试从 3.65.0 至 3.67.0 任选其一启动。
 
 看到 ready 后在另一终端选择下面一项。夹具仅用于本机空白测试环境，创建两个模拟 API Key 账号和两把临时客户端 Key。每轮结束后执行 `touch .runtime/integration/stop`，等待宿主确认清理。
 
@@ -18,9 +18,9 @@ python3 integration/run_host.py --astra-fixture --catalog-padding 50000 \
 - `python3 integration/astra.py --incomplete` 从未填完配置的 1.4.14 升级后启用，重复分流检查。
 - `python3 integration/astra.py --upgrade` 从已设置的 1.4.14 升级，先验证原配置再重复分流检查。
 - `python3 integration/astra.py --browser` 后运行 `node integration/astra-browser.mjs`。通过真实 CPR 管理页核对外链取消、手动确认重载、撤销、暂停与恢复、额度空值、请求统计、附加模型保存重载、窄屏显示和零模型调用。
-- `python3 integration/astra.py --from44 --multi` 另备 1.4.44 分流包和摘要。启动夹具时使用 `--catalog-padding 160000`，检查双模型分流、授权、共享站点限额和单账号结果统计。分别模拟缺少结束事件和传输截断，核对客户端事件、出站次数与账本结果。
-- `python3 integration/astra.py --from18 --limits` 核对升级、暂停与恢复、临时限流、503 重试和并发拒绝码及出站次数。
-- `python3 integration/astra.py --from43 --limits --quota` 另备 1.4.43 分流包和摘要，核对上版升级、暂停与恢复、额度耗尽的 429 分类、单次出站和冷却。
+- `python3 integration/astra.py --from46 --multi` 另备 1.4.46 分流包和摘要。启动夹具时使用 `--catalog-padding 160000`，检查双模型分流、授权、共享站点限额和单账号结果统计。分别模拟缺少结束事件和传输截断，核对客户端事件、出站次数与账本结果。
+- `python3 integration/astra.py --standalone --limits` 核对暂停与恢复、临时限流、503 重试和并发拒绝码及出站次数。
+- `python3 integration/astra.py --standalone --limits --quota` 核对暂停与恢复、额度耗尽的 429 分类、单次出站和冷却。
 - `python3 integration/astra.py --isolation` 仅在全新 Linux 隔离宿主中运行。移除 HTTP，限制其余四个阶段的密钥范围。仅对本轮宿主下与新包二进制摘要一致的唯一插件子进程发送 SIGTERM，核对管理与纯自有密钥持续可用、双池请求短暂失败及自动恢复。不要与 --limits 合用。
 - `python3 integration/astra.py --from17 --limits` 核对从路由绑定切换至重试绑定，模拟 503、429、同站两账号滚动限额及并发请求。选用空白夹具，确保工作目录无遗留的 astra-error 和 astra-reject 标记。
 - `python3 integration/astra.py --no-http` 在隔离实例移除 HTTP 绑定，检查目录、握手和显式 HTTP/SSE 分流。
@@ -33,7 +33,7 @@ python3 integration/run_host.py --astra-fixture --catalog-padding 50000 \
 
 ### 大目录回归
 
-给上面的 `run_host.py` 添加 `--catalog-padding 160000`，让每个模拟模型包含 160,000 字节的合成说明。执行 `python3 integration/astra.py --from15`，检查同一宿主、同一组账号和 Key 下，旧版普通目录成功而 Codex 目录出现 502，切换到 1.4.46 后两种目录均恢复，并验证授权隔离、原始字段和分流。仅轮询目录就绪。可改用 55000 测试加入别名后刚超过窗口的情况。使用 320000 与不带 `--from15` 的新安装路径检查更大目录。
+给上面的 `run_host.py` 添加 `--catalog-padding 160000`，让每个模拟模型包含 160,000 字节的合成说明。执行 `python3 integration/astra.py --from15`，检查同一宿主、同一组账号和 Key 下，旧版普通目录成功而 Codex 目录出现 502，切换到 1.4.47 后两种目录均恢复，并验证授权隔离、原始字段和分流。仅轮询目录就绪。可改用 55000 测试加入别名后刚超过窗口的情况。使用 320000 与不带 `--from15` 的新安装路径检查更大目录。
 
 对上一步落在忽略目录内的合成响应，运行 `python -X utf8 integration/astra-codex.py /path/to/codex --padding 160000`。该脚本启动临时回环目录，使用独立 CODEX_HOME 启动本地 app-server，仅调用初始化与可见的 model/list，断言原模型、别名及中文名。它不会使用真实服务的凭据或发送推理请求。
 
@@ -302,7 +302,7 @@ python3 integration/run_host.py --cpr-dir /path/to/3.36.0/codex-proxy-rs \
   --matrix-cpr-dir /path/to/3.39.0/codex-proxy-rs
 ```
 
-连续升级测试在上面的命令中追加 --matrix-cpr-dir .runtime/hosts/3.66.0/codex-proxy-rs 和 --matrix-cpr-dir .runtime/hosts/3.67.0/codex-proxy-rs 两项。待宿主就绪后执行 python3 integration/astra.py --from45 --multi --matrix 3.66.0 3.67.0。按注册顺序在同一数据库上检查宿主版本、实例绑定、分流配置、签到状态与握手。单独全新安装时直接更换 --cpr-dir，不传 --matrix。
+连续升级测试按顺序追加四次 --matrix-cpr-dir .runtime/hosts/VERSION/codex-proxy-rs，VERSION 依次填 3.66.0、3.67.0、3.68.0、3.69.0。待宿主就绪后执行 python3 integration/astra.py --standalone --from46 --multi --matrix 3.66.0 3.67.0 3.68.0 3.69.0。按注册顺序在同一数据库上检查宿主版本、实例绑定、分流配置、签到状态与握手。全新安装时直接更换 --cpr-dir，不传 --matrix。3.68.0 和 3.69.0 运行 astra.py 时加 --standalone，只安装公益站管理。旧版 1.4.46 升级测试从 3.65.0 至 3.67.0 任选其一启动。
 
 看到 ready 后，在另一个终端运行。准备原始 1.2.1 发布包与当前 1.3.0 最终包到 dist，并将 workbench-matrix.py 的 hosts 目录设置为上述实际注册目录。脚本中自带目录对应本项目已有的本机发布缓存；换机器须修改它们。
 

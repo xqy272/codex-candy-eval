@@ -3,11 +3,11 @@
   "name": "codex-astra-router",
   "publisher": "cloudops",
   "displayName": "公益站管理",
-  "version": "1.4.46",
+  "version": "1.4.47",
   "description": "管理公益账号、星驰签到提醒、额度与请求记录，按模型分流并设置站点保护。",
   "license": "MIT",
   "engines": {
-    "codex-proxy-rs": ">=3.65.0, <=3.67.0"
+    "codex-proxy-rs": ">=3.65.0, <=3.69.0"
   },
   "main": "bin/plugin",
   "runtime": "trustedProcess",

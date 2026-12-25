@@ -74,3 +74,27 @@ footer>div{flex:1}
 .policy select{display:block;max-width:100%;font:inherit;color:inherit;background:var(--z-color-bg-container);border:1px solid var(--edge);border-radius:6px;padding:6px}
 .policy label{min-width:0;max-width:100%;overflow-wrap:anywhere}
 .policy article>.line{grid-template-columns:minmax(0,1fr) auto}
+
+header{border-bottom:1px solid var(--edge);padding-bottom:12px}
+nav{display:flex;gap:4px;flex-wrap:wrap}
+nav button,.filters button,.link{background:none;border:0;color:var(--muted);font:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+nav button{font-weight:600;padding:9px 14px;border-radius:8px}
+nav button[aria-pressed=true],.filters button[aria-pressed=true]{color:var(--brand);background:var(--tint);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--brand) 25%,transparent)}
+.link{padding:4px 0;color:var(--brand);font-size:13px}
+.link:hover{text-decoration:underline}
+nav button:hover,.filters button:hover{background:var(--tint)}
+.picker,.policy article{border:1px solid var(--edge);border-radius:10px;padding:14px;background:var(--panel);margin:12px 0}
+.picker h2{font-size:14px}
+.policy article{margin-bottom:14px}
+.model{margin:0}
+footer{z-index:1}
+footer .save-actions{flex:0 1 auto;justify-content:flex-end}
+.policy article:focus{outline:2px solid var(--brand);outline-offset:2px}
+.link,nav button[aria-pressed=true],.filters button[aria-pressed=true]{color:color-mix(in srgb,var(--brand) 65%,var(--fg))}
+@media(max-width:600px){
+  nav{width:100%;display:grid;grid-template-columns:repeat(3,1fr)}
+  nav button{padding:9px 0;font-size:13px}
+  nav button svg{display:none}
+  header>.heading{width:100%;justify-content:space-between}
+  .picker,.policy article{padding:10px;margin:5px 0}
+}

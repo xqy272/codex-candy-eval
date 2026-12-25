@@ -1,16 +1,21 @@
 <script setup lang="ts">
 import { ZButton, ZInput, ZTag } from '@codex-proxy/ui'
-import { RefreshCw, Save } from '@lucide/vue'
+import { RefreshCw, Save, LayoutList, SlidersHorizontal, ShieldCheck } from '@lucide/vue'
 import { addSite, standard, inherited } from './presets'
 import Protection from './Protection.vue'
 import Models from './Models.vue'
-import Checkins from './Checkins.vue'
-import Quotas from './Quotas.vue'
-import { computed, onMounted, ref, watch } from 'vue'
+import Overview from './Overview.vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import Picker from './Picker.vue'
 import { issue, post, type Snapshot, type Config } from './data'
 
 const embedded=window.parent!==window
+const pages=[
+  {key:'overview',name:'站点概览',icon:LayoutList},
+  {key:'routing',name:'分流设置',icon:SlidersHorizontal},
+  {key:'limits',name:'保护策略',icon:ShieldCheck},
+] as const
+const page=ref<typeof pages[number]['key']>('routing')
 const saved=ref<Snapshot>()
 const form=ref<Config>()
 const busy=ref(false)
@@ -18,6 +23,18 @@ const error=ref('')
 const receipt=ref('')
 const confirmReload=ref(false)
 const advanced=ref(false)
+const confirmDiscard=ref(false)
+const protection=ref<InstanceType<typeof Protection>>()
+async function showSite(id?:string){
+  page.value='limits'
+  await nextTick()
+  if(id)protection.value?.focusSite(id)
+}
+function discard(){
+  if(!saved.value||busy.value)return
+  form.value=JSON.parse(JSON.stringify(saved.value.config))
+  confirmDiscard.value=false
+}
 const dirty=computed(()=>JSON.stringify(form.value)!==JSON.stringify(saved.value?.config))
 const problem=computed(()=>form.value&&saved.value?issue(form.value,saved.value):'')
 const inactive=computed(()=>!saved.value?.accounts.some(a=>a.enabled&&form.value?.accountIds.includes(a.id)))
@@ -35,6 +52,7 @@ const state=computed(()=>{
 function accept(s:Snapshot){
   s.config.limits ??= {sites:[]}
   if(!s.config.accountIds.length && s.version==null && inherited(s.config.limits))Object.assign(s.config.limits,standard.request)
+  if(!saved.value && s.config.accountIds.length && !issue(s.config,s))page.value='overview'
   saved.value=s
   form.value=JSON.parse(JSON.stringify(s.config))
   confirmReload.value=false
@@ -42,13 +60,13 @@ function accept(s:Snapshot){
 }
 async function load(force=false){
   if(busy.value)return
-  if (dirty.value && !force) {confirmReload.value=true;return}
+  if (dirty.value && !force) {confirmDiscard.value=false;confirmReload.value=true;return}
   busy.value=true;error.value='';receipt.value=''
   try{accept(await post('snapshot'))}catch(e){error.value=(e as Error).message}
   finally{busy.value=false}
 }
 async function save(){
-  if(busy.value || !form.value || !saved.value || problem.value)return
+  if(busy.value || confirmDiscard.value || !form.value || !saved.value || problem.value)return
   busy.value=true;error.value='';receipt.value=''
   try{
     accept(await post('save',{version:saved.value.version,config:form.value}))
@@ -67,24 +85,36 @@ function selectAccounts(ids:string[]){
   for(const model of c.extraModels??[])model.accountIds=model.accountIds.filter(id=>ids.includes(id))
   c.accountIds=ids
 }
-watch(form,()=>{error.value='';confirmReload.value=false},{deep:true,flush:'sync'})
+watch(form,()=>{confirmDiscard.value=false;error.value='';receipt.value='';confirmReload.value=false},{deep:true,flush:'sync'})
 onMounted(()=>load())
 </script>
 <template>
  <main :class="{embedded}">
   <header class="line">
+    <nav aria-label="公益站管理">
+      <button v-for="tab in pages" :key="tab.key" type="button" :aria-pressed="page===tab.key" @click="page=tab.key">
+        <component :is="tab.icon" :size="16"/>{{tab.name}}
+      </button>
+    </nav>
     <div class="heading">
-      <h1>分流状态</h1><ZTag v-if="saved" size="small">{{state}}</ZTag>
-    </div>
-    <ZButton :disabled="busy" @click="load()"><RefreshCw :size="15"/>刷新列表</ZButton>
+    <ZTag v-if="saved" size="small">{{state}}</ZTag>
+    <ZButton :disabled="busy" @click="load()"><RefreshCw :size="15"/>刷新列表</ZButton></div>
   </header>
   <div v-if="confirmReload" class="notice line" role="alert">刷新将丢弃未保存的修改。
     <div><ZButton @click="confirmReload=false">继续编辑</ZButton> <ZButton @click="load(true)">放弃并刷新</ZButton></div>
   </div>
   <p v-if="!saved" role="status">{{error || '正在读取 CPR 账号和密钥…'}}</p>
-  <form v-if="form&&saved" @submit.prevent="save" @input="error='';receipt='';confirmReload=false">
+  <template v-if="form&&saved">
+   <Overview v-show="page==='overview'" :snapshot="saved" :dirty="dirty" @configure="page='routing'" @protect="showSite"/>
+   <form @submit.prevent="save">
    <fieldset :disabled="busy">
-    <Checkins :key="saved.version??0" :snapshot="saved"/>
+    <div v-show="page==='routing'">
+      <h2>账号与访问权限</h2>
+      <p>选中公益账号并指定可用的客户端密钥。新账号建议先在 CPR 停用，保存后再启用。</p>
+      <div class="pair">
+        <Picker title="公益账号" kind="account" :items="saved.accounts" :model-value="form.accountIds" @update:model-value="selectAccounts"/>
+        <Picker title="客户端密钥" kind="key" :items="saved.keys" v-model="form.clientKeyIds"/>
+      </div>
     <section class="model">
       <label class="field">模型显示名称<ZInput v-model.trim="form.displayName" maxlength="80" placeholder="例如 GPT-6.3 Astra · 公益" /></label>
       <div class="preview">
@@ -99,21 +129,26 @@ onMounted(()=>load())
         </div>
       </details>
     </section>
-    <div class="pair">
-      <Picker title="公益账号" kind="account" :items="saved.accounts" :model-value="form.accountIds" @update:model-value="selectAccounts"/>
-      <Picker title="客户端密钥" kind="key" :items="saved.keys" v-model="form.clientKeyIds"/>
-    </div>
     <Models :form="form" :snapshot="saved"/>
-    <Quotas v-if="saved.config.accountIds.length" :key="saved.version??0" :snapshot="saved"/>
-    <Protection :form="form" :snapshot="saved"/>
+    </div>
+    <Protection ref="protection" v-show="page==='limits'" :form="form" :snapshot="saved"/>
    </fieldset>
-   <footer class="line">
+   <footer v-if="page!=='overview'||dirty||error||receipt" class="line">
      <div aria-live="polite"><p v-if="error" role="alert" class="warn">{{error}}</p>
        <p v-else-if="problem" class="warn">{{problem}}</p>
-       <p v-else>{{receipt || (inactive?'所选账号已停用，可以先保存设置。':'')}}</p>
+       <p v-else>{{receipt || (dirty?'修改待保存，分流和保护策略将一起生效。':inactive?'所选账号已停用，可以先保存设置。':'')}}</p>
      </div>
-     <ZButton type="primary" native-type="submit" :disabled="busy||!!problem||(!dirty&&saved.version!==null)"><Save :size="16"/>{{busy?'处理中…':'保存分流设置'}}</ZButton>
+     <div class="heading save-actions">
+      <template v-if="dirty && confirmDiscard">
+        <span>放弃分流和保护策略草稿？</span>
+        <ZButton :disabled="busy" @click="confirmDiscard=false">取消放弃</ZButton>
+        <ZButton :disabled="busy" @click="discard">确认放弃</ZButton>
+      </template>
+      <ZButton v-else-if="dirty" :disabled="busy" @click="confirmDiscard=true;confirmReload=false">放弃修改</ZButton>
+      <ZButton v-if="!confirmDiscard" type="primary" native-type="submit" :disabled="busy||!!problem||(!dirty&&saved.version!==null)"><Save :size="16"/>{{busy?'处理中…':'保存分流设置'}}</ZButton>
+     </div>
    </footer>
   </form>
+  </template>
  </main>
 </template>
