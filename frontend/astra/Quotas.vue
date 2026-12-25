@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ZButton } from '@codex-proxy/ui'
-import { post, type Snapshot, type Quota, type Outcomes } from './data'
+import { accountLabel, credentialLabel, post, type Snapshot, type Quota, type Outcomes } from './data'
 const props=defineProps<{snapshot:Snapshot}>()
 const accounts=computed(()=>props.snapshot.accounts.filter(a=>props.snapshot.config.accountIds.includes(a.id)))
 const selected=ref('')
@@ -44,11 +44,12 @@ function duration(seconds:number|null){
       <summary>账号额度 · CPR 快照与请求结果</summary>
       <div class="choices">
         <select v-model="selected" aria-label="查看额度的账号" :disabled="pending" @change="value=undefined;outcomes=undefined;error=''">
-          <option v-for="a in accounts" :key="a.id" :value="a.id">{{a.name}} · {{a.id.slice(-6)}}</option>
+          <option v-for="a in accounts" :key="a.id" :value="a.id">{{accountLabel(a,accounts)}}</option>
         </select>
         <ZButton size="small" :disabled="pending" @click="read()">{{pending?'读取中…':'读取额度'}}</ZButton>
         <ZButton size="small" :disabled="pending" @click="read(true)">近一小时请求</ZButton>
       </div>
+      <p v-for="a in accounts.filter(a=>a.id===selected)" :key="a.id">CPR {{a.enabled?'已启用':'已停用'}} · {{credentialLabel(a)}}</p>
       <p>只读已保存公益账号的历史观测，不会向站点发起请求。</p>
       <div aria-live="polite">
         <p v-if="error" class="warn">{{error}}</p>

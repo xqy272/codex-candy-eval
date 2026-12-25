@@ -2,12 +2,12 @@
   "manifestVersion": 2,
   "name": "codex-astra-router",
   "publisher": "cloudops",
-  "displayName": "Astra 公益分流",
-  "version": "1.4.45",
-  "description": "打开「分流设置」，勾选公益账号和可用密钥，设置 Codex 中的模型名称。",
+  "displayName": "公益站管理",
+  "version": "1.4.46",
+  "description": "管理公益账号、星驰签到提醒、额度与请求记录，按模型分流并设置站点保护。",
   "license": "MIT",
   "engines": {
-    "codex-proxy-rs": "=3.65.0"
+    "codex-proxy-rs": ">=3.65.0, <=3.67.0"
   },
   "main": "bin/plugin",
   "runtime": "trustedProcess",
@@ -70,6 +70,15 @@
       "schema": {
         "type": "object"
       },
+      "maximumRecords": 1,
+      "maximumBytes": 65536,
+      "maximumValueBytes": 65536,
+      "migratesFrom": []
+    },
+    {
+      "namespace": "checkins",
+      "schemaVersion": 1,
+      "schema": { "type": "object" },
       "maximumRecords": 1,
       "maximumBytes": 65536,
       "maximumValueBytes": 65536,

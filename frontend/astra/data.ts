@@ -1,4 +1,12 @@
-export type Item = {id: string; name: string; enabled: boolean}
+export type Item = {id: string; name: string; enabled: boolean; credential?:'ready'|'invalid'|'expired'|'banned'|'unknown'}
+export function credentialLabel(a:Item){
+  return ({ready:'凭据就绪',invalid:'凭据失效',expired:'凭据过期',banned:'账号被封禁',unknown:'凭据待验证'})[a.credential??'unknown']
+}
+export function accountLabel(a:Item,all:Item[]){
+  const short=a.id.slice(-6)
+  const ambiguous=all.some(other=>other.id!==a.id && other.name===a.name && other.id.endsWith(short))
+  return a.name+' · '+(ambiguous?a.id:short)
+}
 export type Site = {paused?:boolean;name:string;accounts:string[];intervalSeconds:number;perMinute:number;noFailover:boolean;cooldownSeconds:number;failureThreshold:number}
 export type Limits = {recoverySeconds?:number|null;retries?:number|null;rotations?:number|null;queueSeconds?:number|null;retryAfterSeconds?:number|null;shareGuardianLimit?:boolean;noQueueSwitch?:boolean;sites:Site[]}
 export type Activity = {name:string;count:number;wait:number;cooling:boolean;status:number|null;reason?:string|null;errorAge?:number|null}
@@ -17,18 +25,21 @@ export type Config = {
 export type Snapshot = {version: number | null; config: Config; accounts: Item[]; keys: Item[]; activity?: Activity[]}
 
 export type Outcomes={end:number;complete:boolean;success:number;failed:number;incomplete:number;cancelled:number;running:number;lastIssue:number|null}
+export type Checkins={day:number;remaining:number;version:number|null;tracked:{id:string;confirmed:boolean}[]}
+export type CheckinAction='track'|'confirm'|'undo'|'remove'
+export function post(path:'checkins',data?:{action:CheckinAction;accountId:string;day:number;version:number|null}):Promise<Checkins>
 export function post(path:'outcomes',data:{accountId:string}):Promise<Outcomes>
 export function post(path:'quota',data:{accountId:string}):Promise<Quota>
 export function post(path:'snapshot'|'save',data?:unknown):Promise<Snapshot>
-export async function post(path: 'snapshot' | 'save' | 'quota' | 'outcomes', data: unknown = {}): Promise<Snapshot|Quota|Outcomes> {
+export async function post(path: 'snapshot' | 'save' | 'quota' | 'outcomes' | 'checkins', data: unknown = {}): Promise<Snapshot|Quota|Outcomes|Checkins> {
   const bridge = (window as unknown as {
     codexProxyPlugin?: {request: (input: unknown) => Promise<{status:number;body:ArrayBuffer}>}
   }).codexProxyPlugin
-  if (!bridge) throw Error('请从 CPR 插件管理打开「分流设置」。')
+  if (!bridge) throw Error('请从 CPR 插件管理打开「公益站管理」。')
   const res = await bridge.request({
     method:'POST', path:'api/'+path, contentType:'application/json',
     body:new TextEncoder().encode(JSON.stringify(data)).buffer,
-  }).catch(() => { throw Error(path==='quota'||path==='outcomes'?'读取失败，请稍后重试。':'连接中断，请重新读取设置，核对是否已保存。') })
+  }).catch(() => { throw Error(path==='checkins'?'连接中断，请刷新签到记录后核对。':path==='quota'||path==='outcomes'?'读取失败，请稍后重试。':'连接中断，请重新读取设置，核对是否已保存。') })
   const value = JSON.parse(new TextDecoder().decode(res.body))
   if (res.status!==200) throw Error(value.error || '未能读取分流设置，请稍后重试。')
   return value

@@ -1,4 +1,5 @@
 //! The settings page receives public account/key projections only.
+mod checkins;
 use super::*;
 use gateway_plugin_sdk::{
     call::{
@@ -16,7 +17,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 pub fn registration() -> ManagementRegistration {
     ManagementRegistration {
-        routes: ["snapshot", "save", "quota", "outcomes"]
+        routes: ["snapshot", "save", "quota", "outcomes", "checkins"]
             .map(|path| ManagementRoute {
                 method: "POST".into(),
                 path: format!("api/{path}"),
@@ -32,8 +33,8 @@ pub fn registration() -> ManagementRegistration {
             .into(),
         pages: vec![ManagementPage {
             id: "codex-astra-router".into(),
-            title: "分流设置".into(),
-            description: Some("公益账号、可用密钥与模型名称".into()),
+            title: "公益站管理".into(),
+            description: Some("账号、签到提醒、额度、模型分流与站点保护".into()),
             entry: "web/index.html".into(),
             icon: None,
         }],
@@ -107,6 +108,8 @@ struct Choice {
     id: String,
     name: String,
     enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential: Option<&'static str>,
 }
 fn choice(id: String, name: String, enabled: bool) -> Choice {
     let name = if name.trim().is_empty() || name.contains("sk-") || name.contains("sk_") {
@@ -114,7 +117,21 @@ fn choice(id: String, name: String, enabled: bool) -> Choice {
     } else {
         name
     };
-    Choice { id, name, enabled }
+    Choice {
+        id,
+        name,
+        enabled,
+        credential: None,
+    }
+}
+fn public_credential(state: &str) -> &'static str {
+    match state {
+        "ready" => "ready",
+        "invalid" => "invalid",
+        "expired" => "expired",
+        "banned" => "banned",
+        _ => "unknown",
+    }
 }
 
 async fn directory(client: &HostClient) -> Result<(Vec<Choice>, Vec<Choice>), PluginFault> {
@@ -144,7 +161,10 @@ async fn directory(client: &HostClient) -> Result<(Vec<Choice>, Vec<Choice>), Pl
                     page.accounts
                         .into_iter()
                         .filter(|a| a.provider_id == "openai" && a.authentication_kind == "api_key")
-                        .map(|a| choice(a.account_id, a.name, a.enabled)),
+                        .map(|a| Choice {
+                            credential: Some(public_credential(&a.credential_state)),
+                            ..choice(a.account_id, a.name, a.enabled)
+                        }),
                 );
                 page.next_cursor
             } else {
@@ -371,6 +391,10 @@ impl Settings {
         })
     }
     async fn dispatch(&self, call: &TypedCall<ManagementRequest>) -> Result<Value, PluginFault> {
+        if call.request.method == "POST" && call.request.path == "api/checkins" {
+            let config = self.read(&call.host).await?.config;
+            return checkins::handle(&call.host, &call.payload, &config.account_ids).await;
+        }
         if call.request.method == "POST"
             && matches!(call.request.path.as_str(), "api/quota" | "api/outcomes")
         {
@@ -479,8 +503,16 @@ impl Settings {
     ) -> Result<TypedReply<ManagementResponse>, PluginFault> {
         let (status, body) = match self.dispatch(&call).await {
             Ok(data) => (200, data),
+            Err(e) if e.code == ErrorCode::Conflict && call.request.path == "api/checkins" => (
+                409,
+                json!({"error":"日期或签到记录已更新，请刷新签到记录。"}),
+            ),
             Err(e) if e.code == ErrorCode::Conflict => (409, json!({"error":conflict().message})),
             Err(e) if e.code == ErrorCode::InvalidInput => (400, json!({"error":e.message})),
+            Err(_) if call.request.path == "api/checkins" => (
+                502,
+                json!({"error":"无法确认签到记录，请刷新签到记录后核对。"}),
+            ),
             Err(_) if call.request.path == "api/outcomes" => {
                 (502, json!({"error":"暂时无法读取 CPR 请求记录。"}))
             }
@@ -504,6 +536,18 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_known_public_credential_labels_are_exposed() {
+        for label in ["ready", "expired", "invalid", "banned"] {
+            assert_eq!(public_credential(label), label);
+        }
+        assert_eq!(public_credential("unexpected host detail"), "unknown");
+        assert!(
+            json!(choice("id".into(), "key".into(), true))
+                .get("credential")
+                .is_none()
+        );
+    }
     #[test]
     fn quota_requires_matching_observation_and_preserves_decimal_text() {
         let mut facts:QuotaDetails=serde_json::from_value(json!({"schema_version":1,"account_id":"x","observed_at_ms":null,"limit_reached":false,"windows":[],"credits":{"has_credits":true,"unlimited":false,"balance":"0.000001"}})).unwrap();

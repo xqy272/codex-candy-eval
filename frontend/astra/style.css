@@ -53,7 +53,9 @@ footer{background:var(--bg);border-top:1px solid var(--edge);padding:14px 0;posi
 footer>div{flex:1}
 .notice{margin-bottom:12px}
 .notice>div{display:flex;gap:6px}
+/* CPR overlays the left edge of the management frame with its floating menu. */
 @media(max-width:700px){
+  main.embedded{padding-left:48px}
   .model,.pair{grid-template-columns:minmax(0,1fr);gap:12px}
   section{padding:10px 0}
   .items{max-height:192px}

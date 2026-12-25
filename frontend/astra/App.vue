@@ -4,11 +4,13 @@ import { RefreshCw, Save } from '@lucide/vue'
 import { addSite, standard, inherited } from './presets'
 import Protection from './Protection.vue'
 import Models from './Models.vue'
+import Checkins from './Checkins.vue'
 import Quotas from './Quotas.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import Picker from './Picker.vue'
 import { issue, post, type Snapshot, type Config } from './data'
 
+const embedded=window.parent!==window
 const saved=ref<Snapshot>()
 const form=ref<Config>()
 const busy=ref(false)
@@ -69,10 +71,10 @@ watch(form,()=>{error.value='';confirmReload.value=false},{deep:true,flush:'sync
 onMounted(()=>load())
 </script>
 <template>
- <main>
+ <main :class="{embedded}">
   <header class="line">
     <div class="heading">
-      <h1>Astra 公益分流</h1><ZTag v-if="saved" size="small">{{state}}</ZTag>
+      <h1>分流状态</h1><ZTag v-if="saved" size="small">{{state}}</ZTag>
     </div>
     <ZButton :disabled="busy" @click="load()"><RefreshCw :size="15"/>刷新列表</ZButton>
   </header>
@@ -82,6 +84,7 @@ onMounted(()=>load())
   <p v-if="!saved" role="status">{{error || '正在读取 CPR 账号和密钥…'}}</p>
   <form v-if="form&&saved" @submit.prevent="save" @input="error='';receipt='';confirmReload=false">
    <fieldset :disabled="busy">
+    <Checkins :key="saved.version??0" :snapshot="saved"/>
     <section class="model">
       <label class="field">模型显示名称<ZInput v-model.trim="form.displayName" maxlength="80" placeholder="例如 GPT-6.3 Astra · 公益" /></label>
       <div class="preview">

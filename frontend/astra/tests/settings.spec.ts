@@ -19,6 +19,12 @@ async function open(page:Page, mode='new') {
       }]}}
       state.activity=[{name:'站点甲',count:1,wait:30,cooling:true,status:429,reason:mode==='quota'?'quota_exhausted':'rate_limited'}]
     }
+    if(mode==='twins'){
+      state.accounts=['one-123456','two-123456'].map((id,i)=>({id,name:'同名账号',enabled:true,credential:i?'expired':'ready'}))
+      state.config.accountIds=state.accounts.map((a:any)=>a.id)
+      state.config.clientKeyIds=['personal']
+      state.version=1
+    }
     if(mode==='many') for(let i=0;i<100;i++)state.accounts.push({id:'acct'+i,name:'测试线路 '+i,enabled:true})
     if(mode==='empty')state.accounts=[]
     if(mode==='dark'){
@@ -31,12 +37,22 @@ async function open(page:Page, mode='new') {
       }
       document.addEventListener('DOMContentLoaded',apply)
     }
+    const daily:any={version:null,day:10,remaining:86400,tracked:[]}
+    ;(window as any).external=[]
     ;(window as any).calls=[]
-    ;(window as any).codexProxyPlugin={request:async(req:any)=>{
+    ;(window as any).codexProxyPlugin={openExternal:mode==='empty'?undefined:async(url:string)=>{(window as any).external.push(url)},request:async(req:any)=>{
       const data=JSON.parse(new TextDecoder().decode(req.body))
       ;(window as any).calls.push([req.path,data])
       const send=(v:any,status=200)=>({status,body:new TextEncoder().encode(JSON.stringify(v)).buffer})
       if(req.path==='api/snapshot')return send(state)
+      if(req.path==='api/checkins'){
+        if(data.action){
+          if(mode==='rate'||data.version!==daily.version||data.day!==10)return send({error:'请刷新签到记录。'},409)
+          daily.version=(daily.version??0)+1
+          daily.tracked=data.action==='remove'?[]:[{id:data.accountId,confirmed:data.action==='confirm'}]
+        }
+        return send(daily)
+      }
       if(req.path==='api/outcomes')return send({success:4,failed:2,incomplete:1,cancelled:0,running:0,complete:false,end:1700000000000,lastIssue:null})
       if(req.path==='api/quota')return send(mode==='legacy'?{observed:null}:{observed:1700000000000,balance:'0.000001',windows:[{seconds:18000,used:0,reset:null}]})
       if(req.path!=='api/save')throw Error()
@@ -92,7 +108,7 @@ test('首次配置只提交内部 ID，停用账号可预配置',async({page})=>
   await page.getByLabel('模型显示名称').fill('Astra-公益')
   await save(page).click()
   await expect(page.getByText(/设置已保存/)).toBeVisible()
-  const calls=await page.evaluate(()=>(window as any).calls)
+  const calls=await page.evaluate(()=>(window as any).calls.filter(([p]:string[])=>p!=='api/checkins'))
   expect(calls).toHaveLength(2)
   expect(calls[1][1].config).toMatchObject({displayName:'Astra-公益',accountIds:['b'],clientKeyIds:['personal']})
   await page.getByText('刷新列表').click()
@@ -116,7 +132,7 @@ test('旧引用可以移除，启用账号从选区移出前提示停用',async(
 test('区分模型 ID 并防止刷新覆盖草稿',async({page})=>{
   await open(page)
   await choose(page)
-  await page.locator('summary').first().click()
+  await page.getByText('高级设置 · 模型 ID').click()
   await page.getByLabel('公益别名').fill('gpt-6.3-astra')
   await expect(save(page)).toBeDisabled()
   await page.getByText('刷新列表').click()
@@ -155,7 +171,7 @@ for (const width of [320,390,1080]) test('窄屏与主题 '+width,async({page})=
   await open(page,width===390?'dark':'new')
   await choose(page)
   await page.screenshot({path:'../.runtime/astra-'+width+'.png',fullPage:true})
-  await page.locator('summary').first().click()
+  await page.getByText('高级设置 · 模型 ID').click()
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
   await expect(save(page)).toBeEnabled()
 })
@@ -187,7 +203,7 @@ test('标准保护自动分站、合并、拆分，零值和自定义参数保�
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
   await save(page).click()
   await expect(page.getByText(/已保存。刷新/)).toBeVisible()
-  const limits=await page.evaluate(()=>(window as any).calls[1][1].config.limits)
+  const limits=await page.evaluate(()=>(window as any).calls.find(([p]:string[])=>p==='api/save')[1].config.limits)
   expect(limits).toMatchObject({retries:0,rotations:1,recoverySeconds:10,shareGuardianLimit:true,sites:[
     {name:'共享线路',accounts:['b','a'],perMinute:4,failureThreshold:3,cooldownSeconds:60,noFailover:true}
   ]})
@@ -206,7 +222,7 @@ test('旧设置仅显式应用后启用保护，可独立继承请求策略',asy
   await expect(page.getByText(/当前沿用 CPR/)).toBeVisible()
   await save(page).click()
   await expect(page.getByText(/设置已保存/)).toBeVisible()
-  const limits=await page.evaluate(()=>(window as any).calls[1][1].config.limits)
+  const limits=await page.evaluate(()=>(window as any).calls.find(([p]:string[])=>p==='api/save')[1].config.limits)
   expect(limits.retries).toBeUndefined()
   expect(limits.sites[0].perMinute).toBe(20)
 })
@@ -241,15 +257,77 @@ test('多模型按账号分配，禁止别名冲突，删除模型后保留主�
 for(const mode of ['legacy','quota'])test('只按需读取账号额度 '+mode,async({page})=>{
   await open(page,mode)
   await page.getByText(/账号额度 · CPR 快照/).click()
-  expect(await page.evaluate(()=>(window as any).calls.length)).toBe(1)
+  expect(await page.evaluate(()=>(window as any).calls.map(([p]:string[])=>p))).toEqual(['api/snapshot','api/checkins'])
   await page.getByText('读取额度').click()
   if(mode==='legacy')await expect(page.getByText(/暂无额度数据/)).toBeVisible()
   else {
     await expect(page.getByText('剩余点数 0.000001')).toBeVisible()
     await expect(page.getByText(/5 小时 · 已用 0%/)).toBeVisible()
   }
-  expect(await page.evaluate(()=>(window as any).calls[1])).toEqual(['api/quota',{accountId:'b'}])
+  expect(await page.evaluate(()=>(window as any).calls.find(([p]:string[])=>p==='api/quota'))).toEqual(['api/quota',{accountId:'b'}])
   await page.getByText('近一小时请求').click()
   await expect(page.getByText('未完成 1')).toBeVisible()
   await expect(page.getByText(/未覆盖全部请求/)).toBeVisible()
+})
+
+test('星驰官网只由点击打开，确认与撤销不提交分流草稿',async({page})=>{
+  await page.setViewportSize({width:320,height:760})
+  await open(page,'quota')
+  await page.getByLabel('模型显示名称').fill('编辑中的名称')
+  await page.getByText(/星驰 · 登录与签到/).click()
+  await page.getByText('加入每日提醒').click()
+  await expect(page.getByText('今日待确认 1 / 1')).toBeVisible()
+  expect(await page.evaluate(()=>(window as any).external)).toEqual([])
+  await page.getByText('官网登录').click()
+  await page.getByText('前往星驰控制台签到').click()
+  expect(await page.evaluate(()=>(window as any).external)).toEqual(['https://xingchiapi.com/login','https://xingchiapi.com/dashboard'])
+  await page.getByRole('button',{name:'我已签到'}).click()
+  await expect(page.getByText('今日已全部手动确认')).toBeVisible()
+  await page.getByText('撤销确认').click()
+  await page.getByText('移除提醒').click()
+  await page.getByRole('button',{name:'取消',exact:true}).click()
+  await page.getByText('移除提醒').click()
+  await page.getByText('确认移除').click()
+  await expect(page.getByText('加入每日提醒')).toBeVisible()
+  await expect(page.getByLabel('模型显示名称')).toHaveValue('编辑中的名称')
+  const calls=await page.evaluate(()=>(window as any).calls)
+  expect(calls.map(([p]:string[])=>p)).toEqual(['api/snapshot',...Array(5).fill('api/checkins')])
+  expect(calls[3][1]).toEqual({accountId:'b',version:1,day:10,action:'confirm'})
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
+})
+test('未配置账号时仍可取得星驰官网地址',async({page})=>{
+  await open(page,'empty')
+  await page.getByText(/星驰 · 登录与签到/).click()
+  await page.getByText('官网登录').click()
+  await expect(page.getByText('https://xingchiapi.com/login')).toBeVisible()
+  await expect(page.getByText('加入每日提醒')).toHaveCount(0)
+})
+test('签到冲突后重新读取，不自动重试变更',async({page})=>{
+  await open(page,'rate')
+  await page.getByText(/星驰 · 登录与签到/).click()
+  await page.getByText('加入每日提醒').click()
+  await expect(page.getByRole('alert')).toContainText('请刷新签到记录')
+  await page.getByRole('button',{name:'刷新签到记录'}).click()
+  await expect(page.getByText('加入每日提醒')).toBeVisible()
+  expect(await page.evaluate(()=>(window as any).calls.filter(([,d]:any)=>d.action))).toHaveLength(1)
+})
+
+test('同名且 ID 尾号相同仍能区分，凭据和签到独立',async({page})=>{
+  await open(page,'twins')
+  await page.getByText(/星驰 · 登录与签到/).click()
+  await page.getByLabel('选择星驰账号').selectOption({label:'同名账号 · two-123456'})
+  await page.getByText('加入每日提醒').click()
+  const row=page.getByRole('group',{name:/two-123456 签到记录/})
+  await row.getByRole('button',{name:'我已签到'}).click()
+  await expect(row).toContainText('今日已手动确认')
+  await expect(row).toContainText('凭据过期')
+  await expect(page.getByRole('checkbox',{name:'同名账号 · one-123456'})).toBeChecked()
+})
+test('冷却按实际经过时间倒计时，到期需重新核对',async({page})=>{
+  await page.clock.install()
+  await open(page,'rate')
+  await expect(page.getByText(/冷却 · 剩余/)).toBeVisible()
+  await page.clock.fastForward(31000)
+  await expect(page.getByText(/预计等待已结束/)).toBeVisible()
+  await expect(page.getByText(/最近错误 429/)).toBeVisible()
 })

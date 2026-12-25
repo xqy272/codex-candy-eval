@@ -14,19 +14,26 @@ from native_client import Client, ROOT, WORK
 
 c = Client()
 assert c.control.get("astra_fixture") and not c.api("/api/admin/accounts")["items"]
-for package in ["candy-eval-1.4.8", "pool-insights-1.4.18"]:
-    c.install(ROOT / f"dist/cloudops.codex-{package}-x86_64-unknown-linux-gnu.tar.gz")
+def package(directory):
+    manifest = json.loads((ROOT / directory / "plugin.json").read_text(encoding="utf-8"))
+    return ROOT / f"dist/{manifest['publisher']}.{manifest['name']}-{manifest['version']}-x86_64-unknown-linux-gnu.tar.gz"
+
+
+print("CPR", c.api("/api/admin/system/version")["version"], flush=True)
+for directory in [".", "plugins/pool-insights"]:
+    c.install(package(directory))
 archive = ROOT / "dist/cloudops.codex-astra-router-1.4.14-x86_64-unknown-linux-gnu.tar.gz"
 incomplete = "--incomplete" in sys.argv
 upgrade = "--upgrade" in sys.argv or incomplete
-current = ROOT / "dist/cloudops.codex-astra-router-1.4.45-x86_64-unknown-linux-gnu.tar.gz"
+current = package("plugins/astra-router")
+from45 = "--from45" in sys.argv
 from15 = "--from15" in sys.argv
 from16 = "--from16" in sys.argv
 from44 = "--from44" in sys.argv
 from43 = "--from43" in sys.argv
 from18 = "--from18" in sys.argv
-from17 = "--from17" in sys.argv or from18 or from43 or from44
-prior = "1.4.44" if from44 else "1.4.43" if from43 else "1.4.18" if from18 else "1.4.17" if from17 else "1.4.15" if from15 else "1.4.16"
+from17 = "--from17" in sys.argv or from18 or from43 or from44 or from45
+prior = "1.4.45" if from45 else "1.4.44" if from44 else "1.4.43" if from43 else "1.4.18" if from18 else "1.4.17" if from17 else "1.4.15" if from15 else "1.4.16"
 previous = ROOT / f"dist/cloudops.codex-astra-router-{prior}-x86_64-unknown-linux-gnu.tar.gz"
 installed, digest = c.install(previous if from15 or from16 or from17 else archive if upgrade else current)
 c.page_id = "codex-astra-router"
@@ -209,6 +216,44 @@ if from15 or from16 or from17:
     assert snapshot()["config"] == configuration and snapshot()["version"] == stored["version"]
     print("PASS", prior, "upgrade, bindings, configuration and private state version", flush=True)
 
+def checkins(body=None, expected=200):
+    code, data = c.route("api/checkins", body or {})
+    assert code == expected, (code, data.get("error"))
+    return data
+
+
+directory = snapshot()
+assert all(a["credential"] in ("ready", "unknown", "expired", "invalid", "banned") for a in directory["accounts"])
+assert all("credential" not in k for k in directory["keys"])
+initial = checkins()
+assert initial["version"] is None and initial["tracked"] == []
+track = dict(accountId=account, action="track", version=None, day=initial["day"])
+checkins({**track, "accountId": next(a["id"] for a in accounts if a["id"] != account)}, 400)
+checkins({**track, "day": initial["day"] - 1}, 409)
+checkins({**track, "unexpected": True}, 400)
+tracked = checkins(track)
+checkins(track, 409)
+confirmed = checkins({**track, "version": tracked["version"], "action": "confirm"})
+assert confirmed["tracked"] == [dict(id=account, confirmed=True)]
+assert snapshot()["version"] == stored["version"]
+print("PASS manual check-in, stale dates, conflicts, scope, independent routing state", flush=True)
+if "--matrix" in sys.argv:
+    versions = sys.argv[sys.argv.index("--matrix")+1:]
+    assert versions, "--matrix requires registered host versions"
+    for index, version in enumerate(versions):
+        subprocess.run([sys.executable, str(ROOT / "integration/switch-host.py"), str(index), version], check=True)
+        c = Client()
+        c.page_id = "codex-astra-router"
+        check_bindings()
+        assert instance()["running"] and sum(i["running"] for i in c.api(instances)) == 3
+        after = snapshot()
+        assert after["config"] == configuration and after["version"] == stored["version"]
+        assert checkins()["tracked"] == confirmed["tracked"]
+        assert handshake(alias) == 426
+        print("PASS", version, "preserved settings, check-ins, bindings and alias fallback", flush=True)
+undone = checkins({**track, "version": confirmed["version"], "action": "undo"})
+assert undone["tracked"] == [dict(id=account, confirmed=False)]
+assert checkins({**track, "version": undone["version"], "action": "remove"})["tracked"] == []
 assert handshake(alias) == 426
 assert handshake(real) == handshake(None) == 101
 assert handshake(alias, {"plaintextKey": "invalid-fixture-key"}) == 401

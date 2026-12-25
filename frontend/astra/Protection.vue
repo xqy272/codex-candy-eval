@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { ZButton, ZCheckbox, ZInput, ZInputNumber, ZTag } from '@codex-proxy/ui'
 import { Plus, Trash2 } from '@lucide/vue'
 import { addSite, currentPreset, inherited, presets, sitePreset, standard } from './presets'
-import type { Activity, Config, Snapshot, Site } from './data'
+import { accountLabel, type Activity, type Config, type Snapshot, type Site } from './data'
 const props=defineProps<{form:Config;snapshot:Snapshot}>()
 const limits=computed(()=>props.form.limits!)
 const selected=computed(()=>props.snapshot.accounts.filter(a=>props.form.accountIds.includes(a.id)))
@@ -57,6 +57,31 @@ function reason(event:Activity){
   if(status>=500)return '上游服务异常'
   return '请求被拒绝'
 }
+const readAt=ref(Date.now())
+const elapsed=ref(0)
+let timer:number|undefined
+watch(()=>props.snapshot,s=>{
+  window.clearInterval(timer)
+  readAt.value=Date.now()
+  elapsed.value=0
+  const maxWait=Math.max(0,...(s.activity??[]).map(a=>a.wait))
+  if(maxWait)timer=window.setInterval(()=>{
+    elapsed.value=Math.max(0,Math.floor((Date.now()-readAt.value)/1000))
+    if(elapsed.value>=maxWait)window.clearInterval(timer)
+  },1000)
+},{immediate:true})
+onUnmounted(()=>window.clearInterval(timer))
+function waitLabel(event?:Activity){
+  if(!event?.wait)return ''
+  const left=event.wait-elapsed.value
+  if(left<=0)return '预计等待已结束，请刷新列表核对状态'
+  const until=new Date(readAt.value+event.wait*1000).toLocaleTimeString()
+  return (event.cooling?'冷却':'间隔或次数限制')+' · 剩余 '+left+' 秒 · 预计 '+until+' 结束'
+}
+function member(id:string){
+  const item=selected.value.find(a=>a.id===id)
+  return item?accountLabel(item,selected.value):'已失效'
+}
 function activity(s:Site){
   const saved=props.snapshot.config.limits?.sites.find(site=>site.name===s.name)
   if(!saved || saved.accounts.length!==s.accounts.length || !s.accounts.every(id=>saved.accounts.includes(id)))return
@@ -96,14 +121,14 @@ function enabledCount(s:Site){return selected.value.filter(a=>a.enabled && s.acc
           <span v-if="site.paused" class="warn">暂停后保留公益分组，保存时对新请求生效。</span>
         </div>
         <div v-if="activity(site)" class="choices">
-          <ZTag size="small">近一分钟 {{activity(site)?.count}} 次</ZTag>
-          <ZTag v-if="activity(site)?.wait" size="small">{{activity(site)?.cooling?'冷却':'间隔或次数限制'}} · 剩余 {{activity(site)?.wait}} 秒</ZTag>
+          <ZTag size="small">读取前一分钟 {{activity(site)?.count}} 次</ZTag>
+          <ZTag v-if="activity(site)?.wait" size="small">{{waitLabel(activity(site))}}</ZTag>
           <span v-if="failure(activity(site))">{{failure(activity(site))}}</span>
           <span v-if="activity(site)?.errorAge!=null">读取时距上次错误 {{activity(site)?.errorAge}} 秒</span>
         </div>
         <div class="choices">
           <template v-for="id in site.accounts" :key="id">
-            <label>{{snapshot.accounts.find(a=>a.id===id)?.name || '已失效'}}
+            <label>{{member(id)}}
               <select v-if="limits.sites.length>1 || site.accounts.length>1" :disabled="site.paused" aria-label="账号所属站点" :value="i"
                 @change="transfer(id,($event.target as HTMLSelectElement).value)">
                 <option v-for="(target,n) in limits.sites" :key="n" :value="n">{{target.name}}</option>
