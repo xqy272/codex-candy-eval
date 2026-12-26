@@ -45,6 +45,7 @@ import {
 import { useCompactTable } from './layout'
 import Paged from './Paged.vue'
 import Capacity from './Capacity.vue'
+import Operations from './Operations.vue'
 import Analysis from './Analysis.vue'
 import Subscription from './Subscription.vue'
 import Pricing from './Pricing.vue'
@@ -59,6 +60,7 @@ import Views from './Views.vue'
 import { profiles, subset, type View } from './portfolio'
 const {
   rows,
+  monitor,
   key,
   keys,
   instance,
@@ -89,6 +91,8 @@ const pages = [
 ]
 const scenarios = [
   { value: 'normal', label: '常态' },
+  { value: 'median', label: '7 天中位数' },
+  { value: 'high', label: '7 天高负载' },
   { value: 'rhythm', label: '按请求分布' },
   { value: 'observed', label: '按观测速率' },
   { value: 'busy', label: '忙时模拟' },
@@ -1083,10 +1087,22 @@ function queryMissing() {
           ><ZButton @click="reset" :disabled="busy">清除条件</ZButton></template
         >
       </ZEmpty>
+      <Operations
+        v-if="!groups.length && end && !key && !narrowed && !error"
+        :rows="accounts"
+        :end="end"
+        @show="show"
+      />
       <Capacity
         v-for="(g, index) in groups"
         :key="g.plan"
         :plan="g.plan"
+        :demand-scope="{
+          history: filtered,
+          plan: g.plan,
+          constrained: !key && !narrowed && monitor?.risks?.includes(g.plan),
+          removed: !key && !narrowed ? monitor?.removed : undefined,
+        }"
         :rows="g.rows"
         :usage="usage"
         :end="end"
@@ -1096,6 +1112,12 @@ function queryMissing() {
         :estimates="estimates"
         @show="show"
       >
+        <Operations
+          v-if="index === 0 && !key && !narrowed && !error"
+          :rows="accounts"
+          :end="end"
+          @show="show"
+        />
         <ZButton
           v-if="index === 0"
           size="small"

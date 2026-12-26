@@ -21,6 +21,7 @@ export const planName = (v: string) =>
         ? 'Pro · 档位未知'
         : v || '套餐未知'
 export type History = {
+  pairs?: [number, number, number]
   observed7d?: number | null
   partial: boolean
   readIncomplete?: boolean
@@ -393,6 +394,11 @@ export function shortPerWeek(a: Account, end: number, allowSparse = false) {
     a.week.history?.omittedIncreases
   )
     return null
+  if (h.pairs) {
+    const [n, s, w] = h.pairs
+    if (h.latest?.plan_type?.trim().toLowerCase() !== a.plan) return null
+    return (n >= 3 || (allowSparse && n > 0 && s >= 5 && w >= 5)) && s > 0 && w > 0 ? s / w : null
+  }
   const bins = new Map<number, number>()
   for (const [at, delta, duration, plan] of a.week.history?.increases ?? []) {
     if (plan !== a.plan || at - duration < end - 24 * hour || at >= end) continue
@@ -465,6 +471,102 @@ type Point = {
   gapAt: number | null
 }
 const eps = 1e-8
+export type Removed = [number, string, string, number][]
+export type DemandScope = {
+  history: Account[]
+  removed?: Removed
+  constrained?: boolean
+  plan: string
+}
+export type Simulation = { extra: number; retire: string[]; after: number }
+
+// The observed load belongs to the historical plan, even when the account has since left.
+export function workload(scope: DemandScope, end: number) {
+  const bins = Array<number>(24).fill(0),
+    daily = Array<number>(7).fill(0),
+    seen = new Set<number>()
+  let samples = 0,
+    sparse = 0,
+    former = 0,
+    rate = 0,
+    partial = !!scope.constrained
+  const ids = new Set<string>()
+  for (const a of scope.history) {
+    const h = a.week.history
+    if (!h || h.readIncomplete || h.omittedIncreases) {
+      if (a.plan === scope.plan) partial = true
+      continue
+    }
+    let count = 0,
+      points = 0,
+      duration = 0
+    for (const [t, d, ms, p, n = 1] of h.increases) {
+      if (p !== scope.plan || t - ms < end - 24 * hour || t >= end) continue
+      bins[24 + Math.floor((t - end) / hour)] += d / 100
+      count += n
+      points += d
+      duration += ms
+    }
+    for (const [i, p, d] of h.daily ?? [])
+      if (p === scope.plan && i >= 0 && i < 7) {
+        daily[i] += d / 100
+        seen.add(i)
+      }
+    if (!count) continue
+    ids.add(a.row.id)
+    if (count >= 3) samples++
+    if (duration < 12 * hour) sparse++
+    if (!a.row.enabled || a.plan !== scope.plan) former += points / 100
+    if (duration >= hour) rate += (points * hour) / duration / 100
+  }
+  for (const [t, id, p, d] of scope.removed ?? []) {
+    if (p !== scope.plan || t < end - 168 * hour || t >= end) continue
+    const day = 7 + Math.floor((t - end) / (24 * hour))
+    daily[day] += d / 100
+    seen.add(day)
+    partial = true
+    if (day === 6) {
+      bins[24 + Math.floor((t - end) / hour)] += d / 100
+      former += d / 100
+      ids.add(id)
+    }
+  }
+  // Walk forward without looking at the target day. Missing days cannot stand for zero demand.
+  const replay = []
+  for (let i = 3; i < 7; i++) {
+    if (!seen.has(i)) continue
+    const past = daily
+      .slice(0, i)
+      .filter((_, j) => seen.has(j))
+      .sort((a, b) => a - b)
+    if (past.length < 3) continue
+    const expected =
+      (past[Math.floor(past.length / 2)] + past[Math.floor((past.length - 1) / 2)]) / 2
+    replay.push({ day: i, expected, observed: daily[i] })
+  }
+  const days = [...seen].map((i) => daily[i]).sort((a, b) => a - b)
+  const total = bins.reduce((n, d) => n + d, 0)
+  const median =
+    days.length >= 3
+      ? (days[Math.floor(days.length / 2)] + days[Math.floor((days.length - 1) / 2)]) / 2
+      : null
+  return {
+    ids,
+    former,
+    samples,
+    sparse,
+    partial,
+    rate,
+    total,
+    peak: Math.max(...bins),
+    daily,
+    replay,
+    days: days.length,
+    median,
+    high: days.length >= 3 ? days[Math.ceil(days.length * 0.9) - 1] : null,
+  }
+}
+
 export function forecast(
   rows: Account[],
   end: number,
@@ -474,13 +576,15 @@ export function forecast(
   requests?: Record<string, { hours: number[] }>,
   estimates?: import('./limits').Limits,
   scenario = '',
+  scope?: DemandScope,
+  simulation?: Simulation,
 ) {
   const enabled = rows.filter((a) => a.row.enabled)
   const eligible = summarize(enabled, 'week', end)
   const recent = mode === 'observed'
   const excluded = new Map<string, string[]>()
   const unmatched: string[] = []
-  const cohort: Account[] = []
+  const demandSource = workload(scope ?? { history: rows, plan: enabled[0]?.plan ?? '' }, end)
   const reserves: string[] = []
   const pool = []
   const rate = pairedRates(enabled, end)
@@ -523,12 +627,13 @@ export function forecast(
       // increments to estimate its own consumption rate.
       if (
         reason &&
-        a.short.reference &&
-        !a.short.deduction &&
-        !a.week.deduction &&
+        ((a.short.reference && !a.short.deduction && !a.week.deduction) ||
+          (a.row.checkedAt === end &&
+            a.row.activity?.week?.unknown === false &&
+            (!relevant || a.row.activity?.short?.unknown === false))) &&
         (reason === '不足 3 段' || reason === '同套餐观测不足 1 小时' || reason === '无历史')
       ) {
-        reserve = true
+        reserve = !demandSource.ids.has(id)
         reason = ''
       }
     }
@@ -550,7 +655,7 @@ export function forecast(
     }
     if (relevant && !shortPerWeek(a, end)) unmatched.push(id)
     if (reserve) reserves.push(id)
-    else cohort.push(a)
+
     pool.push({
       id,
       week: a.week.limited ? 0 : a.week.left! / 100,
@@ -564,22 +669,44 @@ export function forecast(
       simulatedWeek: a.week.basis === '预计重置',
     })
   }
+  const retired = new Set(simulation?.retire)
+  const retireAt = end + (simulation?.after ?? Infinity) * hour
+  if (simulation?.extra && pool.length) {
+    const ref = [...pool].sort((a, b) => a.shortFactor - b.shortFactor)[Math.floor(pool.length / 2)]
+    for (let i = 0; i < Math.min(100, simulation.extra); i++)
+      pool.push({
+        ...ref,
+        id: 'sim-' + i,
+        week: 1,
+        short: 1,
+        blocked: false,
+        wr: end + 168 * hour,
+        sr: ref.shortFactor ? end + 5 * hour : Infinity,
+        initial: null,
+        simulatedWeek: true,
+      })
+  }
   // Allocate work to the account that loses its current week first.
   pool.sort((a, b) => a.wr - b.wr)
   const dualCount = pool.filter((a) => a.shortFactor > 0).length
   const dual = dualCount > 0
-  const w = summarize(cohort, 'week', end)
   const weekly = recent
-    ? cohort.reduce((s, a) => s + observedRate(a)!, 0) / 100
+    ? demandSource.rate
     : mode === 'custom'
       ? custom / 24
-      : mode === 'busy'
-        ? w.busy
-        : w.normal
+      : mode === 'median'
+        ? (demandSource.median ?? 0) / 24
+        : mode === 'high'
+          ? (demandSource.high ?? 0) / 24
+          : !demandSource.samples
+            ? null
+            : mode === 'busy'
+              ? demandSource.peak
+              : demandSource.total / 24
   const hourlyRequests = Array<number>(24).fill(0)
   if (requests)
-    for (const a of cohort) {
-      requests[a.row.id]?.hours.forEach((n, i) => {
+    for (const id of demandSource.ids) {
+      requests[id]?.hours.forEach((n, i) => {
         hourlyRequests[i] += n
       })
     }
@@ -596,7 +723,8 @@ export function forecast(
     included: pool.length,
     total: enabled.length,
     excluded,
-    sparse: w.sparse,
+    sparse: demandSource.sparse,
+    demandSource,
     requestCount,
     weekly,
     gaps,
@@ -621,6 +749,7 @@ export function forecast(
     if (t > end && t <= until)
       events.add(pool.length > 64 ? end + Math.ceil((t - end) / (step / 4)) * (step / 4) : t)
   }
+  if (retireAt > end && retireAt <= until) events.add(retireAt)
   for (const a of pool) {
     schedule(a.wr)
     schedule(a.sr)
@@ -654,6 +783,7 @@ export function forecast(
     const short: string[] = [],
       week: string[] = []
     for (const a of pool) {
+      if (retired.has(a.id) && prev >= retireAt) continue
       const capacity = a.blocked
         ? 0
         : Math.min(a.week / a.weekFactor, a.shortFactor ? a.short / a.shortFactor : Infinity)
@@ -668,6 +798,7 @@ export function forecast(
       const blockedShort = a.blocked || (!!a.shortFactor && a.short <= eps)
       if (blockedWeek) week.push(a.id)
       if (blockedShort) short.push(a.id)
+      if (retired.has(a.id) && t >= retireAt) continue
       if (a.wr <= t) {
         if (a.simulatedWeek) {
           p.inferredWeek.push(a.id)

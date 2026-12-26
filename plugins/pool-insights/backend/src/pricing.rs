@@ -505,6 +505,14 @@ impl Ledger {
     pub fn registered(&self, id: &str) -> bool {
         self.registered.contains_key(id)
     }
+    pub fn members_between(&self, start: i64, end: i64) -> BTreeSet<String> {
+        self.versions
+            .iter()
+            .enumerate()
+            .filter(|(i, v)| v.at < end && self.versions.get(i + 1).is_none_or(|n| n.at > start))
+            .flat_map(|(_, v)| v.members.iter().cloned())
+            .collect()
+    }
     pub fn has_member(&self, d: &UsageRecordData, id: &String) -> bool {
         if let Some(p) = self.registered.get(id) {
             return (p.start..p.end).contains(&d.started_at_ms);
@@ -512,6 +520,7 @@ impl Ledger {
         self.version(d)
             .is_some_and(|v| v.members.binary_search(id).is_ok())
     }
+    #[cfg(test)]
     pub fn costs(&self, ids: &[String], start: i64, end: i64) -> BTreeMap<String, Option<f64>> {
         self.participation(ids, start, end)
             .into_iter()

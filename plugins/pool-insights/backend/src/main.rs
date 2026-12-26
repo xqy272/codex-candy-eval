@@ -6,6 +6,7 @@ mod economics;
 mod history;
 mod journal;
 mod lifespan;
+mod monitor;
 mod pricing;
 mod research;
 mod settlement;
@@ -44,6 +45,7 @@ fn registration() -> ManagementRegistration {
             "research",
             "rates",
             "journal",
+            "operations",
             "purchases",
             "archive-note",
         ]
@@ -138,6 +140,9 @@ async fn dispatch(
     }
     if path == "api/maintenance" {
         return background::settings(host, &call.payload).await;
+    }
+    if path == "api/operations" {
+        return monitor::report(host, &call.payload).await;
     }
     if path == "api/journal" {
         return journal::handle(host, &call.payload).await;
@@ -348,8 +353,8 @@ async fn query(
                     .filter(|f| f.client_key_id == key && f.enabled && f.schema_version == 1)
                     .map(|f| f.group_ids);
             }
-            if let Some(after) = q.after {
-                rows.retain(|a| a.account_id > after)
+            if let Some(ref after) = q.after {
+                rows.retain(|a| a.account_id > *after)
             }
             if rows.len() > 100 {
                 rows.truncate(100);
@@ -410,9 +415,16 @@ async fn query(
     if path == "api/history" {
         Ok(json!({"rows":values}))
     } else {
+        let monitor = if all_keys && next.is_none() && q.after.is_none() && q.end.is_none() {
+            monitor::capture(host, &values, end)
+                .await
+                .unwrap_or_else(|_| json!({"error":true}))
+        } else {
+            Value::Null
+        };
         let identity_warning = all_keys && archive::capture(host, &values).await.is_err();
         Ok(
-            json!({"bindings":bindings,"keys":keys,"rows":values,"next":next,"end":end,"identityWarning":identity_warning}),
+            json!({"monitor":monitor,"bindings":bindings,"keys":keys,"rows":values,"next":next,"end":end,"identityWarning":identity_warning}),
         )
     }
 }

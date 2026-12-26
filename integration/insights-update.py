@@ -1,4 +1,4 @@
-"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.40."""
+"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.41."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 import hashlib
@@ -14,7 +14,7 @@ state = json.loads(state_path.read_text())
 plugin = "cloudops.codex-pool-insights"
 prefix = "/api/admin/plugins/"
 target = "x86_64-unknown-linux-gnu"
-old = ROOT / f"dist/{plugin}-1.4.40-{target}.tar.gz"
+old = ROOT / f"dist/{plugin}-1.4.41-{target}.tar.gz"
 version = json.loads((ROOT / "plugins/pool-insights/plugin.json").read_text())["version"]
 archive = ROOT / f"dist/{plugin}-{version}-{target}.tar.gz"
 payload = archive.read_bytes()
@@ -53,7 +53,7 @@ filters = {"items": [{"name":"Key fixture", "key":scope["clientKeyId"],"plan":"*
                        "group": snapshot["bindings"][0], "ids": [snapshot["rows"][0]["id"]]}], "version": None}
 code, result = client.route("api/views", filters)
 assert code == 200 and result["items"] == filters["items"]
-# Create the original v1.4.40 price record before the same-instance switch.
+# Create the original v1.4.41 price record before the same-instance switch.
 ids = [r["id"] for r in snapshot["rows"]]
 code, usage = client.route("api/usage", scope)
 assert code == 200
@@ -67,7 +67,7 @@ code, saved = client.route("api/rates", price_request)
 assert code == 200 and saved["version"] and saved["versions"][0]["config"] == config, (code, list(saved))
 assert client.route("api/rates", price_request)[0] == 409
 assert client.route("api/rates", {})[1] == saved
-# Register the real 1.4.40 record on G, then compare the same state after switching.
+# Register the real 1.4.41 record on G, then compare the same state after switching.
 legacy_req = dict(id=state["poolAccounts"]["G"],offset=480)
 code, legacy = client.route("api/lifespan",legacy_req)
 assert code==200
@@ -280,6 +280,13 @@ print("PASS daily cache replayed less than two days, identical usage, deferred q
 assert ledger() == (before[0], before[1]+2)
 print('PASS previous version price retained, weighted trends, speed, 35-day service entry, reset fee and conflict')
 
+code, full = client.route("api/snapshot", {})
+assert code == 200 and full["monitor"]["at"] == full["end"]
+assert client.route("api/operations",dict(end=full["end"],days=1,**scope))[0]==409
+code, ops = client.route("api/operations",dict(end=full["end"],days=1))
+assert code==200 and ops["at"]>=full["end"] and ops["bytes"]<=ops["limit"] and ops["sources"] and ops["quality"]
+assert sum(x["traffic"]["requests"] for x in ops["sources"]) >= sum(x["traffic"]["requests"] for x in ops["quality"])
+print("PASS monitor, full-pool source totals, scope isolation and quality")
 # UTC rollups never include today's partial usage. Exercise instance-local state and CAS.
 code, journal = client.route('api/journal', {'action':'sync'})
 assert code == 200 and not journal['data']['enabled'] and journal['bytes']==0

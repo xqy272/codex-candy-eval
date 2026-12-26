@@ -9,6 +9,7 @@ import { Info, ChevronRight } from '@lucide/vue'
 import type { Usage } from './data'
 import { forecast, label, num, planName, summarize, time, windows, type Account } from './metrics'
 const props = defineProps<{
+  demandScope: import('./metrics').DemandScope
   scenario?: string
   estimates: Limits
   usage?: Usage
@@ -43,6 +44,55 @@ function openSelection() {
   if (item) void nextTick(() => emit('show', item.ids, item.title))
 }
 const custom = ref(1)
+const planning = ref(false)
+const retire = ref<string[]>([])
+const after = ref(24),
+  extra = ref(2),
+  price = ref(0)
+watch(planning, (open, _, cleanup) => {
+  if (open) {
+    cleanup(trackDialogViewport())
+    retire.value = []
+  }
+})
+const budget = computed(() => {
+  const rows = props.rows.filter((a) => a.week.reset && a.week.left !== null && !a.anonymous)
+  const reset = Math.min(...rows.map((a) => a.week.reset!))
+  if (!rows.length || reset <= props.end) return null
+  const days = (reset - props.end) / (24 * 3600000)
+  const stock = rows.reduce((n, a) => n + a.week.left! / 100, 0)
+  return { reset, stock, days, daily: stock / days, count: rows.length }
+})
+const comparisons = computed(() =>
+  planning.value
+    ? [...new Set([0, 1, 3, 5, Math.min(100, Math.max(0, Math.round(extra.value || 0)))])]
+        .sort((a, b) => a - b)
+        .map((n) => {
+          const p = forecast(
+            props.rows,
+            props.end,
+            props.horizon,
+            props.mode,
+            custom.value,
+            props.usage?.partial ? undefined : props.usage?.activity,
+            props.estimates,
+            props.scenario,
+            props.demandScope,
+            { extra: n, retire: retire.value, after: Math.min(168, Math.max(0, after.value || 0)) },
+          )
+          return { n, gap: p.gaps[0], missing: p.points.at(-1)?.gap }
+        })
+    : [],
+)
+const bottleneck = (g: NonNullable<(typeof comparisons.value)[number]['gap']>) =>
+  g.short.length && g.week.length
+    ? '双窗'
+    : g.short.length
+      ? '5H'
+      : g.week.length
+        ? '周窗'
+        : '已退役'
+
 const stats = computed(() => windows.map((k) => ({ k, ...summarize(props.rows, k, props.end) })))
 const past = computed(() =>
   windows.map((k) =>
@@ -59,6 +109,7 @@ const project = (horizon: number) =>
     props.usage?.partial ? undefined : props.usage?.activity,
     props.estimates,
     props.scenario,
+    props.demandScope,
   )
 const projection = computed(() => project(props.horizon))
 const shortProjection = computed(() => (props.horizon === 5 ? projection.value : project(5)))
@@ -108,6 +159,7 @@ const limitedEvidence = computed(
   () =>
     recent.value.length ||
     partial.value ||
+    projection.value.demandSource.partial ||
     projection.value.reserves.length ||
     projection.value.unmatched.length ||
     (projection.value.sparse && props.mode !== 'custom'),
@@ -115,6 +167,8 @@ const limitedEvidence = computed(
 const caption = computed(() => {
   const q = projection.value
   if (props.mode === 'rhythm' && !q.requestCount) return '缺少完整的分时请求记录'
+  if (['median', 'high'].includes(props.mode) && q.demandSource.days < 3)
+    return '周消耗记录不足 3 天'
   if (!last.value)
     return props.scenario && !q.included
       ? '缺少该模型的可比样本'
@@ -262,6 +316,25 @@ const next = computed(
           }}</strong>
         </div>
       </div>
+      <div v-if="plan && budget" class="planbar">
+        <span>至 {{ time(budget.reset) }} 首次周重置</span>
+        <span
+          >周窗预算 <b>{{ num(budget.daily) }} 份 / 天</b></span
+        >
+        <span v-if="projection.weekly"
+          >情景需求
+          <b :class="{ warn: projection.weekly * 24 > budget.daily }"
+            >{{ num(projection.weekly * 24) }} 份 / 天</b
+          ></span
+        >
+        <small v-if="budget.count !== rows.length">仅 {{ budget.count }} 个已知周窗</small>
+        <ZButton size="small" variant="link" @click="planning = true"
+          >补号与退役模拟<ChevronRight :size="14"
+        /></ZButton>
+      </div>
+      <small class="warn" v-if="demandScope.constrained"
+        >近 7 天曾观测到本套餐全部启用账号受限。已交付用量可能低于实际需求。</small
+      >
       <div class="pair balances">
         <div class="stat" v-for="(s, index) in stats" :key="s.k">
           <div class="line">
@@ -438,6 +511,12 @@ const next = computed(
         预计需求 {{ shares(projection.demand) }} 周份额，预计可满足
         {{ shares(projection.demand - last.gap) }} 份，期末周余量 {{ shares(last.left) }} 份。
       </p>
+      <p>
+        近 24 小时观测消耗
+        {{ num(projection.demandSource.total) }} 份，其中已停用、转档或移除的账号贡献
+        {{ num(projection.demandSource.former) }} 份。近 7 天有
+        {{ projection.demandSource.days }} 天观测。缺测和额度受限时段可能导致低估。
+      </p>
       <p v-if="projection.dual">
         同时检查两窗 {{ projection.dualCount }} 个账号。{{
           projection.inferred ? '含模拟重置。' : ''
@@ -526,12 +605,12 @@ const next = computed(
       <p>
         常态取过去一天的可观测增量除以 24，忙时用峰值小时，两者及按请求分布至少需要 3
         段有效周增量。按请求分布沿用同组账号过去 24
-        小时的请求占比分配各小时需求，跨天重复。按观测速率至少需要 1
-        小时同套餐增量。自定义输入每天的周份额。
+        小时的请求占比分配各小时需求，跨天重复。按观测速率至少需要 1 小时同套餐增量。7
+        天中位数和高负载取至少 3 个有观测的滚动日的中位数和第 90 百分位数。自定义输入每天的周份额。
       </p>
       <p>
-        一周份额相当于同套餐单号完整周额度。每个账号按近一天两窗同时正增至少 3
-        段的小时数据估算消耗比例。若同套餐都不足 3 段，可参考两窗各消耗至少 5
+        一周份额相当于同套餐单号完整周额度。每个账号按近一天至少 3
+        段起止时间完全相同的双窗正增量估算消耗比例。若同套餐都不足 3 段，可参考两窗各消耗至少 5
         个百分点的配对样本。有效 5H 份数优先用本账号或同套餐的双窗消耗比约束，缺配对时依次参考每点
         Token
         量、满窗美元估值。闲置账号沿用上次读数，有用量时按历史非缓存输入与输出扣减。跨过重置点按新窗估算。推算用于余量、估值与预测，不写入历史。CPR
@@ -543,8 +622,175 @@ const next = computed(
       </p>
     </div>
   </ZDialog>
+  <ZDialog v-model="planning" title="补号与退役模拟" width="46rem" :draggable="false">
+    <div class="stack simulator" v-if="planning && budget">
+      <div class="line">
+        <b>{{ planName(plan) }} · 未来 {{ horizonText }}</b
+        ><small>首个周重置前 {{ num(budget.days) }} 天，周余额 {{ num(budget.stock) }} 份</small>
+      </div>
+      <div class="planstats">
+        <div>
+          <small>近 24 小时</small><b>{{ num(projection.demandSource.total) }} 份</b>
+        </div>
+        <div>
+          <small>7 天中位数</small
+          ><b>{{
+            projection.demandSource.median == null
+              ? '—'
+              : num(projection.demandSource.median) + ' 份 / 天'
+          }}</b>
+        </div>
+        <div>
+          <small>7 天高负载</small
+          ><b>{{
+            projection.demandSource.high == null
+              ? '—'
+              : num(projection.demandSource.high) + ' 份 / 天'
+          }}</b>
+        </div>
+      </div>
+      <div class="controls">
+        <label
+          >另试补号数
+          <ZInputNumber aria-label="另试补号数" v-model="extra" :min="0" :max="100" :step="1"
+        /></label>
+        <label
+          >单号价格（元）
+          <ZInputNumber aria-label="模拟单号价格" v-model="price" :min="0" :max="100000"
+        /></label>
+      </div>
+      <details>
+        <summary>模拟退役 · 已选 {{ retire.length }} 个</summary>
+        <div class="controls">
+          在
+          <ZInputNumber aria-label="退役时间" v-model="after" :min="0" :max="168" /> 小时后停止供给
+        </div>
+        <div class="retiring">
+          <label v-for="a in rows" :key="a.row.id"
+            ><input type="checkbox" v-model="retire" :value="a.row.id" />{{
+              a.row.name || a.row.id.slice(-6)
+            }}</label
+          >
+        </div>
+      </details>
+      <details v-if="projection.demandSource.replay.length">
+        <summary>历史回测 · {{ projection.demandSource.replay.length }} 个滚动日</summary>
+        <small
+          >逐日只取此前至少 3
+          个有读数日的中位数，与当日观测消耗对照。差值为观测减预测，未交付需求不可见。</small
+        >
+        <div class="comp">
+          <div><span>日</span><span>预测份数</span><span>观测</span><span>差值</span></div>
+          <div v-for="r in projection.demandSource.replay" :key="r.day">
+            <b>{{ r.day === 6 ? '最近' : '前' + (6 - r.day) + '日' }}</b
+            ><span>{{ num(r.expected) }}</span
+            ><span>{{ num(r.observed) }}</span
+            ><span :class="{ warn: r.observed > r.expected }">{{
+              num(r.observed - r.expected)
+            }}</span>
+          </div>
+        </div>
+      </details>
+      <small v-if="!projection.points.length" class="warn"
+        >当前情景缺少需求或双窗数据。可在总览切换到自定义需求。</small
+      >
+      <template v-else>
+        <b v-if="comparisons.some((c) => !c.gap)"
+          >已比较方案中，最少补 {{ comparisons.find((c) => !c.gap)?.n }} 个即可覆盖本次模拟需求</b
+        >
+        <b v-else class="warn">已比较的方案均有缺口，可增加补号数再试</b>
+        <div class="comp" role="table" aria-label="补号方案">
+          <div role="row">
+            <span>补号</span><span>首次缺口</span><span>缺口份额</span><span>新增成本</span>
+          </div>
+          <div role="row" v-for="c in comparisons" :key="c.n">
+            <b>+{{ c.n }}</b
+            ><span :class="{ warn: c.gap }">{{
+              c.gap ? time(c.gap.start) + ' · ' + bottleneck(c.gap) : '未见缺口'
+            }}</span
+            ><span>{{ c.missing == null ? '—' : shares(c.missing) }}</span
+            ><span>{{ !c.n ? '¥0' : price > 0 ? '¥' + num(c.n * price) : '—' }}</span>
+          </div>
+        </div>
+        <small v-if="partial || limitedEvidence" class="warn"
+          >观测覆盖有限，结果仅供比较。供给不足期间的实际需求可能更高。</small
+        >
+      </template>
+      <small
+        >预算只看周窗。模拟沿用所选情景，逐号检查双窗，假定补号立即满额，参考已纳入账号的中位短窗消耗系数。退役保留历史需求。未填单价时不估采购费。仅本页推演，不修改调度和账本。</small
+      >
+    </div>
+  </ZDialog>
 </template>
 <style scoped>
+.planbar,
+.planstats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 22px;
+  background: var(--tint);
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.planbar b,
+.planstats b {
+  color: var(--fg);
+}
+.planbar b.warn {
+  color: var(--signal);
+}
+.planbar :deep(button) {
+  margin-left: auto;
+}
+.planstats > div {
+  display: grid;
+  flex: 1 1 115px;
+}
+.planstats b {
+  font-size: 17px;
+}
+.simulator :deep(.z-input-number) {
+  max-width: 9rem;
+}
+.simulator label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.retiring {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 6px;
+  overflow: auto;
+  max-height: 175px;
+  overflow-wrap: anywhere;
+  margin-top: 8px;
+}
+.simulator summary {
+  cursor: pointer;
+  padding: 5px 0;
+}
+.comp > div {
+  display: grid;
+  grid-template-columns: 0.48fr 1.8fr 0.95fr 1fr;
+  align-items: center;
+  padding: 9px 2px;
+  border-bottom: 1px solid var(--edge);
+  gap: 5px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.comp > div:first-child {
+  color: var(--muted);
+}
+.comp > div > :nth-child(n + 3) {
+  text-align: right;
+}
+
 .supply {
   gap: 12px;
 }

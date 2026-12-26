@@ -79,20 +79,30 @@ async fn collect(
         .filter(|(_, v)| pricing::paid(v))
         .map(|(id, _)| id)
         .collect();
-    let members: Vec<_> = paid.iter().cloned().collect();
+    let (_, monitor) = crate::monitor::read(host).await?;
+    let (_, labels) = crate::archive::directory(host).await?;
     let (version, mut ledger) = pricing::read(host).await?;
     ledger.preview(host).await;
     // The billing ledger guarantees seven days. Never project newer prices over older records.
     let boundary = ledger.extend_preview(((today - 7).max(first)) * DAY);
     let mut days = BTreeMap::<i64, Day>::new();
+    let mut observed = BTreeMap::<i64, BTreeSet<String>>::new();
     let partial = trends::scan(host, first * DAY, today * DAY, None, None, |r| {
         let d = &r.data;
-        if !d.account_ref.as_ref().is_some_and(|id| paid.contains(id))
-            || !(r.usage_counted || r.request_counted)
-        {
+        let Some(id) = d.account_ref.as_ref() else {
+            return;
+        };
+        let t = d.started_at_ms;
+        let cutoff = labels.get(id).and_then(|v| v["freeSince"].as_i64());
+        let historical = cutoff.is_none_or(|stop| t < stop)
+            && (ledger.has_member(d, id) || paid.contains(id) || cutoff.is_some());
+        let eligible = monitor.was_paid(id, t, historical);
+        if !eligible || !(r.usage_counted || r.request_counted) {
             return;
         }
-        let day = days.entry(d.started_at_ms.div_euclid(DAY)).or_default();
+        let slot = t.div_euclid(DAY);
+        observed.entry(slot).or_default().insert(id.clone());
+        let day = days.entry(slot).or_default();
         day.records += 1;
         if r.request_counted {
             day.traffic.record(d);
@@ -107,14 +117,25 @@ async fn collect(
     }
     let mut updated = 0;
     for (day, d) in days {
-        let costs = ledger.costs(&members, day * DAY, (day + 1) * DAY);
-        let cost: Option<f64> = costs.values().copied().sum();
+        let start = day * DAY;
+        let end = start + DAY;
+        let mut members = ledger.members_between(start, end);
+        let recorded = observed.remove(&day).unwrap_or_default();
+        let covered = recorded.is_subset(&members) && ledger.covers_start(start);
+        members.extend(recorded);
+        let cost = covered.then(|| {
+            members
+                .iter()
+                .map(|id| ledger.member_cost(id, start, end).0)
+                .sum::<f64>()
+        });
         let mut value = json!(d.amounts);
         value["cost"] = json!(cost);
         value["members"] = json!(members.len());
         value["traffic"] = d.traffic.finish();
         value["records"] = json!(d.records);
-        value["estimated"] = json!(boundary.is_some_and(|at| day * DAY < at));
+        value["estimated"] =
+            json!(monitor.since() > start || boundary.is_some_and(|at| day * DAY < at));
         value["version"] = json!(version);
         if data.merge(day, value) {
             updated += 1;

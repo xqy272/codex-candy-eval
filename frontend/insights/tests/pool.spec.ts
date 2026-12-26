@@ -213,6 +213,43 @@ async function mount(page: Page, n = 9, large = false, realistic = false, suppli
             status: 200,
             body: new TextEncoder().encode(JSON.stringify(data)).buffer,
           })
+          if (input.path === 'api/operations') {
+            const sample = {
+              traffic: { requests: 321, success: 301, cache: 92.3, p50: 380, p95: 4100, speed: 57 },
+              failed: 3,
+              known: 200,
+              delivered: 301,
+              usd: 26.2,
+              prewarm: 7,
+              metered: 285,
+              uncached: 564500,
+              output: 54010,
+            }
+            return response({
+              ...body,
+              at: t,
+              since: t - 86400000,
+              bytes: 24000,
+              limit: 235000,
+              inferred: 2,
+              missing: 1,
+              events: [
+                {
+                  id: rows[0].id,
+                  at: t - 10000,
+                  plan: 'plus',
+                  kind: 'early',
+                  window: 'week',
+                  previous: t + 86400000,
+                  reset: t + 7 * 86400000,
+                  used: 70,
+                  restored: 69,
+                },
+              ],
+              sources: [{ id: 'api_key', ...sample }],
+              quality: [{ id: rows[0].id, ...sample }],
+            })
+          }
           if (input.path === 'api/maintenance') {
             if (typeof body.enabled === 'boolean' && body.version === maintenance.version)
               maintenance = { enabled: body.enabled, version: maintenance.version + 1 }
@@ -674,7 +711,7 @@ test('历史套餐不放宽额度时效、同刻冲突和 Pro 豁免', () => {
   expect(inspect(a, t).classified).toBe(false)
   expect(inspect(fixture[5], t + hour).short.applies).toBeNull()
 })
-test('缺测账号不阻断预测，需求和余量限定到相同账号', () => {
+test('缺测账号不阻断预测，未观测账号不增加常态需求', () => {
   const a = structuredClone(fixture[0])
   a.week!.increases = Array.from({ length: 3 }, (_, i) => [
     t - (9 - i * 4) * hour,
@@ -1774,4 +1811,35 @@ test('首次进入偏好缓存，手动读取绕过缓存，补查需单独开�
       (window as any).calls.some(([path]: string[]) => path === 'api/refresh'),
     ),
   ).toBe(false)
+})
+
+test('复盘按需读取、脱敏、方案与窄屏', async ({ page }) => {
+  await mount(page, 14, false, true)
+  await page.getByRole('button', { name: '运行复盘' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText(/净恢复 69 点/)).toBeVisible()
+  await page.screenshot({ path: '../.runtime/review148.png' })
+  await dialog.getByRole('button', { name: '账号质量' }).click()
+  await expect(dialog.getByText(/321 次/)).toBeVisible()
+  await dialog.getByRole('button', { name: '来源核算' }).click()
+  await expect(dialog.getByText('API Key', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: '生成脱敏复盘摘要' }).click()
+  const s = await dialog.getByLabel('脱敏复盘摘要').inputValue()
+  expect(s).not.toContain('sample-workspace')
+  expect(JSON.parse(s).events[0]).not.toHaveProperty('id')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: '补号与退役模拟' }).click()
+  await expect(dialog.getByText('+5', { exact: true })).toBeVisible()
+  await dialog.locator('summary').filter({ hasText: '模拟退役' }).click()
+  await dialog.getByRole('checkbox').first().check()
+  await expect(dialog.locator('summary').filter({ hasText: '模拟退役' })).toContainText('已选 1 个')
+  await page.screenshot({ path: '../.runtime/plan148.png' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.screenshot({ path: '../.runtime/plan148mobile.png' })
+  await expect
+    .poll(() => dialog.evaluate((e) => e.scrollWidth - e.clientWidth))
+    .toBeLessThanOrEqual(2)
+  expect(
+    await page.evaluate(() => (window as any).calls.filter((x: any) => x[0] === 'api/refresh')),
+  ).toHaveLength(0)
 })

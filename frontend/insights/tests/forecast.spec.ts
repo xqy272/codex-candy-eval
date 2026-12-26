@@ -129,3 +129,72 @@ test('单 Key 一段明确消耗可用于有限样本推演，微小波动仍不
   a.week.history!.increases[0][1] = 1
   expect(forecast([a], now, 24, 'custom', 2.4).included).toBe(0)
 })
+
+test('退役、转档、已移除账号保留历史需求，补号只增加供给', () => {
+  const a = account('a', true, 100, 10),
+    b = account('b', true, 0, 0)
+  b.week.history!.increases.forEach((r) => (r[1] = 4))
+  b.row.enabled = false
+  const base = forecast([a, b], now, 24, 'normal', 1)
+  expect(base.demand).toBeCloseTo(0.15)
+  expect(base.gaps[0].start).toBe(now + 16 * hour)
+  b.plan = 'free'
+  const scope = {
+    history: [a, b],
+    plan: 'plus',
+    removed: [[now - hour, 'gone', 'plus', 5] as [number, string, string, number]],
+  }
+  const more = forecast([a], now, 24, 'normal', 1, undefined, undefined, '', scope, {
+    extra: 1,
+    retire: ['a'],
+    after: 1,
+  })
+  expect(more.demandSource.former).toBeCloseTo(0.17)
+  expect(more.demand).toBeCloseTo(0.2)
+  expect(more.gaps).toHaveLength(0)
+})
+test('7 天情景保留观测零，不把缺测日补零', () => {
+  const a = account('a', true, 100)
+  a.week.history!.daily = [
+    [0, 'plus', 50],
+    [1, 'plus', 0],
+    [4, 'plus', 70],
+    [5, 'free', 99],
+  ]
+  expect(forecast([a], now, 24, 'median', 1).demand).toBeCloseTo(0.5)
+  expect(forecast([a], now, 24, 'high', 1).demand).toBeCloseTo(0.7)
+})
+test('小时内未配对用量不影响换算结果', async () => {
+  const { shortPerWeek } = await import('../metrics')
+  const a = account('a', true, 100)
+  a.short.history!.pairs = [3, 18, 3]
+  a.week.history!.increases[0][1] = 9
+  expect(shortPerWeek(a, now)).toBe(6)
+})
+
+test('滚动回测不读取目标日，已移除用量只进对应时段', async () => {
+  const { workload } = await import('../metrics')
+  const a = account('a', true, 100)
+  a.week.history!.daily = [
+    [0, 'plus', 50],
+    [1, 'plus', 100],
+    [2, 'plus', 100],
+    [3, 'plus', 400],
+  ]
+  const w = workload(
+    { plan: 'plus', history: [a], removed: [[now - 80 * hour, 'retired', 'plus', 50]] },
+    now,
+  )
+  expect(w.replay).toEqual([{ day: 3, expected: 1, observed: 4.5 }])
+  expect(w.total).toBeCloseTo(0.03)
+})
+test('全员立即退役后无供给，历史需求不降低', () => {
+  const rows = [account('a', true, 100)]
+  const w = forecast(rows, now, 24, 'normal', 1, undefined, undefined, '', undefined, {
+    extra: 0,
+    retire: ['a'],
+    after: 0,
+  })
+  expect(w.gaps[0].start).toBe(now)
+  expect(w.points.at(-1)?.gap).toBeCloseTo(0.03)
+})

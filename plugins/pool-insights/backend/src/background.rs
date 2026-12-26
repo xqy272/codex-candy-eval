@@ -15,6 +15,7 @@ const INTERVAL: i64 = 3 * 60_000;
 pub struct Cache {
     data: Mutex<Batch>,
     running: Mutex<()>,
+    last_poll: Mutex<i64>,
 }
 #[derive(Default)]
 struct Batch {
@@ -98,6 +99,21 @@ impl Cache {
             return;
         };
         let now = now_ms();
+        let due = {
+            let mut last = self.last_poll.lock().await;
+            let due = now - *last >= INTERVAL;
+            if due {
+                *last = now;
+            }
+            due
+        };
+        if due {
+            let _ = crate::journal::handle(host, br#"{"action":"sync"}"#).await;
+            if self.data.lock().await.end == 0 {
+                let _ = crate::monitor::poll(host).await;
+                return;
+            }
+        }
         let (generation, keys) = {
             let mut b = self.data.lock().await;
             if b.end == 0 || now - b.end.max(b.attempted) < INTERVAL {

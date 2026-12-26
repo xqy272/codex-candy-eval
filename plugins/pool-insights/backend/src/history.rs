@@ -42,6 +42,8 @@ pub struct History {
     // Last observation, total delta, duration, plan, intervals and exact positive pairs.
     #[serde(rename = "increases")]
     hourly: Vec<(i64, f64, i64, String, usize, usize)>,
+    // Preserve the matched numerator and denominator before hourly aggregation.
+    pub pairs: (usize, f64, f64),
     // Reset timestamp, distance from last observation, upper bound, plan, exclusion reason.
     ends: Vec<(i64, i64, Option<f64>, String, &'static str)>,
 }
@@ -296,20 +298,34 @@ fn consumption_excludes_cross_boundary_and_preserves_measured_zero() {
 pub fn aggregate(week: &mut History, short: &mut History, end: i64) {
     week.daily = consumption(&week.measured, end, 7, DAY);
     week.recent = consumption(&week.measured, end, 5, HOUR);
-    let positive: BTreeSet<_> = week
+    let weekly: BTreeMap<_, _> = week
         .increases
         .iter()
         .filter(|r| r.1 > 0.)
-        .map(|r| (r.0, r.2, r.3.clone()))
+        .map(|r| ((r.0, r.2, r.3.as_str()), r.1))
         .collect();
-    fold(short, end, &positive);
-    fold(week, end, &BTreeSet::new());
+    if let Some(plan) = short.latest.as_ref().and_then(|s| s.plan_type.as_deref()) {
+        let plan = plan.trim().to_lowercase();
+        for (t, delta, duration, p) in &short.increases {
+            if *delta > 0.
+                && p == &plan
+                && let Some(w) = weekly.get(&(*t, *duration, p.as_str()))
+            {
+                short.pairs.0 += 1;
+                short.pairs.1 += delta;
+                short.pairs.2 += w;
+            }
+        }
+    }
+    fold(short, end, &weekly);
+    drop(weekly);
+    fold(week, end, &BTreeMap::new());
 }
 
-fn fold(history: &mut History, end: i64, positive: &BTreeSet<(i64, i64, String)>) {
+fn fold(history: &mut History, end: i64, positive: &BTreeMap<(i64, i64, &str), f64>) {
     let mut bins = BTreeMap::new();
     for (at, delta, duration, plan) in history.increases.drain(..) {
-        let paired = delta > 0. && positive.contains(&(at, duration, plan.clone()));
+        let paired = delta > 0. && positive.contains_key(&(at, duration, plan.as_str()));
         let key = ((at - (end - DAY)) / HOUR, plan.clone());
         let entry = bins.entry(key).or_insert((at, 0., 0, plan, 0, 0));
         entry.0 = at;
@@ -402,6 +418,32 @@ mod tests {
             used_percent: v.into(),
             plan_type: Some("plus".into()),
         }
+    }
+    #[test]
+    fn pair_totals_ignore_unmatched_increases_in_the_same_hour() {
+        let mut w = summarize(
+            vec![
+                point(-55, 100, 0),
+                point(-50, 100, 1),
+                point(-45, 100, 2),
+                point(-40, 100, 3),
+                point(-35, 100, 9),
+            ],
+            END,
+            false,
+        );
+        let mut s = summarize(
+            vec![
+                point(-55, 100, 0),
+                point(-50, 100, 6),
+                point(-45, 100, 12),
+                point(-40, 100, 18),
+            ],
+            END,
+            false,
+        );
+        aggregate(&mut w, &mut s, END);
+        assert_eq!(s.pairs, (3, 18., 3.));
     }
     #[test]
     fn finished_windows_count_only_trustworthy_resets() {

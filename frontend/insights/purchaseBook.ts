@@ -127,7 +127,10 @@ export function resetGroups(rows: LifeReport[]) {
         g.plan === e.plan &&
         e.restored != null &&
         g.events[0].restored != null &&
-        e.at - g.at <= 30 * 60000 &&
+        (e.at - g.at <= 30 * 60000 ||
+          (e.at - g.at <= 24 * 3600000 &&
+            e.next > e.at &&
+            g.events.every((x) => Math.abs(x.next - e.next) <= 120000))) &&
         e.from < g.at &&
         !g.events.some((x) => x.id === e.id),
     )

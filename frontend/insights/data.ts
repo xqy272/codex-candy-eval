@@ -49,6 +49,12 @@ export type Usage = {
   }[]
 }
 type Snapshot = {
+  monitor?: {
+    risks?: string[]
+    removed?: import('./metrics').Removed
+    error?: boolean
+    trimmed?: boolean
+  } | null
   identityWarning?: boolean
   cached?: boolean
   bindings?: string[] | null
@@ -86,6 +92,7 @@ export function usePool() {
     key = ref(''),
     end = ref(0),
     bindings = ref<string[] | null>(null)
+  const monitor = shallowRef<Snapshot['monitor']>()
   const interval = ref('adaptive')
   const background = ref(false)
   const syncNumber = ref(0)
@@ -223,6 +230,10 @@ export function usePool() {
       )
       usage.value = fresh
       usageError.value = ''
+      monitor.value = snapshot.monitor
+      if (snapshot.monitor?.error) warning.value = '本次运行记录未保存，历史可能不完整'
+      else if (snapshot.monitor?.trimmed)
+        warning.value = '运行记录已按容量裁剪，移除账号的历史需求可能不完整'
       rows.value = results
       end.value = at
       syncNumber.value++
@@ -344,6 +355,7 @@ export function usePool() {
   })
   return {
     rows,
+    monitor,
     syncNumber,
     background,
     warning,

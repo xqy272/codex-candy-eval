@@ -824,3 +824,17 @@ test('账号详情按需查找异常原号，保留在册与到期筛选', async
   expect(await page.evaluate(() => (window as any).originReads)).toBe(1)
   await expect(page.getByRole('option', { name: /ea6d82/ })).toHaveCount(0)
 })
+
+test('重置发现相隔七小时，按共同新期限合并，排除不重叠账号', () => {
+  const e = { from: 100, at: 1000, expected: dayMs, next: 7 * dayMs, plan: 'plus', restored: 70 }
+  const groups = resetGroups(
+    [0, 1, 2].map((i) => ({
+      ...base,
+      id: String(i),
+      resets: [
+        { ...e, at: e.at + i * 7 * 3600000, from: i === 2 ? 5000 : 100, next: e.next + i * 30000 },
+      ],
+    })),
+  )
+  expect(groups.map((g) => g.events.length)).toEqual([1, 2])
+})

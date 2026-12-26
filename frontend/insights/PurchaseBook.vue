@@ -396,7 +396,7 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
       <div class="stack">
         <small
           >全部批次包含当前未登记账号。同套餐、观测区间重叠且 30
-          分钟内有多个账号余量上升时标为疑似批量重置。恢复量取读数净增，不算消耗或收入。每号最多保留最近
+          分钟内有多个账号余量上升，或一天内新重置点相差不超过 2 分钟且观测区间重叠时标为疑似批量重置。恢复量取读数净增，不算消耗或收入。每号最多保留最近
           64 次。</small
         >
         <Paged label="提前变化" :items="resets" v-slot="{ rows }">
