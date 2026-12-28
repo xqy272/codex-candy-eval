@@ -21,8 +21,10 @@ def main():
         result = check(archive)
         with tarfile.open(archive, "r:gz") as package:
             actual = json.loads(package.extractfile("plugin.json").read())
-        if any(actual.get(k) != manifest[k] for k in ("publisher", "name", "version", "engines")) or (
-            result["target"] != {"os": "linux", "architecture": "x86_64"}
+        if (
+            result["protocol"] != 9
+            or any(actual.get(k) != manifest[k] for k in ("publisher", "name", "version", "engines"))
+            or result["target"] != {"os": "linux", "architecture": "x86_64"}
         ):
             raise ValueError(f"Release metadata mismatch: {name}")
         assets.extend([archive, DIST / (name + ".sha256")])

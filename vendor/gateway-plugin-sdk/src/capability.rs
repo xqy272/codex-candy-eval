@@ -1,6 +1,9 @@
 //! 插件能力、调用阶段、失败策略与贡献声明的线协议定义
 
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use serde::{Deserialize, Deserializer, Serialize, de};
 
@@ -26,7 +29,7 @@ impl Capability {
     #[must_use]
     pub const fn contract_versions(self) -> &'static [u32] {
         match self {
-            Self::Middleware => &[6],
+            Self::Middleware => &[7],
             Self::FrontendAuthentication
             | Self::ModelRouter
             | Self::ModelCatalog
@@ -126,6 +129,31 @@ pub struct ContributionDeclaration {
     pub input_formats: Vec<String>,
     #[serde(default)]
     pub output_formats: Vec<String>,
+    /// 在指定模型请求阶段省略二进制正文，next 默认沿用宿主原文
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub omit_body_at: BTreeSet<Stage>,
+    /// HTTP 挂载的路径通配规则，省略时接收所有路径
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeSet::is_empty",
+        deserialize_with = "deserialize_http_paths"
+    )]
+    pub http_paths: BTreeSet<String>,
+    /// 仅投递原生 Responses 下行 error 事件中匹配的错误码
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub websocket_error_codes: BTreeSet<String>,
+}
+
+fn deserialize_http_paths<'de, D>(deserializer: D) -> Result<BTreeSet<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let paths = BTreeSet::deserialize(deserializer)?;
+    // 显式声明的空列表不能意外扩大为全局挂载
+    if paths.is_empty() {
+        return Err(de::Error::custom("httpPaths 不能为空"));
+    }
+    Ok(paths)
 }
 
 const fn default_capability_version() -> u32 {

@@ -1,8 +1,10 @@
-"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.41."""
+"""Exercise CPR's remote installer on loopback only, starting with the uploaded pool 1.4.48."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 import hashlib
 import json
+import subprocess
+import sys
 import time
 from native_client import Client, WORK, ROOT
 
@@ -14,7 +16,7 @@ state = json.loads(state_path.read_text())
 plugin = "cloudops.codex-pool-insights"
 prefix = "/api/admin/plugins/"
 target = "x86_64-unknown-linux-gnu"
-old = ROOT / f"dist/{plugin}-1.4.41-{target}.tar.gz"
+old = ROOT / f"dist/{plugin}-1.4.48-{target}.tar.gz"
 version = json.loads((ROOT / "plugins/pool-insights/plugin.json").read_text())["version"]
 archive = ROOT / f"dist/{plugin}-{version}-{target}.tar.gz"
 payload = archive.read_bytes()
@@ -53,7 +55,7 @@ filters = {"items": [{"name":"Key fixture", "key":scope["clientKeyId"],"plan":"*
                        "group": snapshot["bindings"][0], "ids": [snapshot["rows"][0]["id"]]}], "version": None}
 code, result = client.route("api/views", filters)
 assert code == 200 and result["items"] == filters["items"]
-# Create the original v1.4.41 price record before the same-instance switch.
+# Create the original v1.4.48 price record before the same-instance switch.
 ids = [r["id"] for r in snapshot["rows"]]
 code, usage = client.route("api/usage", scope)
 assert code == 200
@@ -67,13 +69,16 @@ code, saved = client.route("api/rates", price_request)
 assert code == 200 and saved["version"] and saved["versions"][0]["config"] == config, (code, list(saved))
 assert client.route("api/rates", price_request)[0] == 409
 assert client.route("api/rates", {})[1] == saved
-# Register the real 1.4.41 record on G, then compare the same state after switching.
+# Register the real 1.4.48 record on G, then compare the same state after switching.
 legacy_req = dict(id=state["poolAccounts"]["G"],offset=480)
 code, legacy = client.route("api/lifespan",legacy_req)
 assert code==200
 legacy_entry = dict(start=legacy["today"]-34,last=None,offset=480,price=60,days=None,
                     grace=0,cards=0,cardCost=0)
 assert client.route("api/lifespan",dict(**legacy_req, purchase=legacy_entry,version=None))[0]==200
+subprocess.run([sys.executable, str(ROOT / "integration/switch-host.py"), "0", "3.70.0"], check=True)
+client = Client()
+client.page_id = "codex-pool-insights"
 with HTTPServer(("127.0.0.1", 0), Fixture) as server:
     Thread(target=server.serve_forever, daemon=True).start()
     location = {"kind": "url", "url": f"http://127.0.0.1:{server.server_port}/pool.tar.gz"}
@@ -84,8 +89,8 @@ with HTTPServer(("127.0.0.1", 0), Fixture) as server:
     assert verified["metadata"]["sha256"] == digest and verified["metadata"]["version"] == version
     client.api(prefix + "artifacts/install", {**request, "pluginId": plugin, "version": version})
     server.shutdown()
-assert client.extension()["target"]["artifactSha256"] == source["artifactSha256"]
 item = next(i for i in client.api(prefix + "instances") if i["id"] == source["instanceId"])
+assert item["artifactSha256"] == source["artifactSha256"] and not item["running"]
 client.api(prefix + "instances/switch-version", {"id": item["id"], "target": {
     "artifactSha256": digest, "expectedRevision": item["revision"]}})
 assert client.extension()["target"]["artifactSha256"] == digest

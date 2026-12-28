@@ -40,7 +40,7 @@ def run(kind, model, **options):
 
 if stage == "upgrade":
     item = next(i for i in client.api("/api/admin/plugins/instances") if i["id"] == state["instanceId"])
-    _, digest = client.install(next((ROOT / "dist").glob("*eval-1.4.42*gz")))
+    _, digest = client.install(next((ROOT / "dist").glob("*eval-1.4.49*gz")))
     client.api("/api/admin/plugins/instances/switch-version", {"id": item["id"], "target": {
         "artifactSha256": digest, "expectedRevision": item["revision"]}})
 
@@ -65,5 +65,5 @@ if stage == "test":
     assert all(c["plainCiallo"] for c in ledger["timeline"] if c["model"] == "eval-ciallo")
 else:
     record, sample = run("ciallo", "eval-ciallo", effort="")
-    assert sample["prompt"] == "ciallo" and record["pluginVersion"] == "1.4.42"
+    assert sample["prompt"] == "ciallo" and record["pluginVersion"] == "1.4.49"
 print("PASS", stage, flush=True)

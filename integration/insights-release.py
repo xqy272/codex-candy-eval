@@ -12,7 +12,7 @@ client = Client()
 assert client.control.get("pool_quota_fixture")
 repo = "xqy272/codex-candy-eval"
 prefix = "/api/admin/plugins/"
-for manifest in (Path("plugins/pool-insights/plugin.json"), Path("plugin.json")):
+for manifest in (Path("plugins/pool-insights/plugin.json"), Path("plugin.json"), Path("plugins/astra-router/plugin.json")):
     spec = json.loads((ROOT / manifest).read_text(encoding="utf-8"))
     plugin = spec["publisher"] + "." + spec["name"]
     asset = f"{plugin}-{spec['version']}-x86_64-unknown-linux-gnu.tar.gz"

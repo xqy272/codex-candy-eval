@@ -7,6 +7,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
 };
+pub type ProviderSettings = BTreeMap<String, serde_json::Map<String, serde_json::Value>>;
 pub type ProviderRequestProfiles = BTreeMap<String, serde_json::Map<String, serde_json::Value>>;
 pub type ProviderRequestProfileUpdates =
     BTreeMap<String, Option<serde_json::Map<String, serde_json::Value>>>;
@@ -25,6 +26,16 @@ pub struct AccountErrorProtection {
     pub duration_seconds: u64,
     pub probe_enabled: bool,
     pub probe_model: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionErrorProtection {
+    pub enabled: bool,
+    pub rules: Vec<AccountErrorRule>,
+    pub threshold: u32,
+    pub window_seconds: u64,
+    pub duration_seconds: u64,
+    pub message: String,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -59,6 +70,72 @@ pub enum AccountErrorOperator {
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PromptRewriteRule {
+    pub name: String,
+    #[serde(default)]
+    pub providers: BTreeSet<String>,
+    pub match_mode: PromptMatchMode,
+    pub pattern: String,
+    pub replacement: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptMatchMode {
+    Prefix,
+    Regex,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PromptRewritePreviewRequest {
+    pub rule: PromptRewriteRule,
+    pub text: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PromptRewritePreviewResult {
+    pub matched: bool,
+    pub output: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverloadWaitAction {
+    ReturnError,
+    SwitchAccount,
+    RetrySameAccount,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenAiWebSocketPoolSettings {
+    pub max_age_ms: u64,
+    pub max_connecting: u32,
+    pub fast_path_budget_ms: u64,
+    pub idle_timeout_ms: u64,
+    pub stream_idle_timeout_ms: u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenAiRequestSettings {
+    pub request_country: OpenAiRequestCountry,
+    pub correlation_scope: OpenAiCorrelationScope,
+    pub oauth_guardian_review_model: bool,
+    pub residency: Option<String>,
+    pub account_routing_override: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OpenAiRequestCountry {
+    Default {},
+    Passthrough {},
+    FollowLocation {},
+    Custom { country: String },
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenAiCorrelationScope {
+    ClientAccount,
+    ClientKey,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CodexPrivacyPolicy {
     pub enabled: bool,
     pub on_error: PrivacyFailureMode,
@@ -86,6 +163,7 @@ pub enum PrivacyAction {
     SetValue,
     RenameKey,
     RemoveField,
+    AnonymizeProject,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -136,36 +214,49 @@ pub struct PrivacyPreviewResult {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeSettings {
+    /// 平台运行设置按 Provider 更新，省略的平台保留已提交值
+    #[serde(default)]
+    pub provider_settings: ProviderSettings,
+    pub openai_websocket_pool: OpenAiWebSocketPoolSettings,
+    pub openai_request_settings: OpenAiRequestSettings,
     pub codex_privacy_policy: CodexPrivacyPolicy,
     pub request_location_enabled: bool,
     pub request_location: RequestLocation,
     pub refresh_margin_seconds: u64,
     pub refresh_concurrency: u32,
     pub max_concurrent_per_account: u32,
+    pub max_rpm_per_account: u32,
     pub max_waiting_per_key: u32,
     pub max_waiting_per_account: u32,
     pub key_queue_timeout_seconds: u32,
     pub account_queue_timeout_seconds: u32,
     pub switch_account_on_queue_failure: bool,
+    pub max_same_account_retries: u32,
     pub max_retry_after_seconds: u32,
+    pub overload_wait_action: OverloadWaitAction,
+    pub overload_retry_delays_seconds: Vec<u32>,
     pub openai_guardian_reserved_concurrency: u32,
-    pub openai_account_affinity: AccountAffinity,
+    pub account_affinity: AccountAffinity,
+    pub migrate_session_on_account_loss: bool,
     pub max_account_rotations: u32,
-    pub openai_session_affinity_ttl_hours: u32,
+    pub session_affinity_ttl_hours: u32,
     pub responses_max_decompressed_body_bytes: u64,
     pub smart_scheduling: SmartSchedulingConfig,
-    pub quota_reset_window_weights: ResetWindowWeights,
+    pub quota_reset_window_weights: QuotaResetConfig,
+    pub require_codex_client: bool,
     pub min_codex_desktop_version: Option<String>,
     pub min_codex_cli_version: Option<String>,
     pub usage_retention_days: u32,
     pub ops_event_retention_days: u32,
     pub audit_retention_days: u32,
+    pub prompt_rewrite_rules: Vec<PromptRewriteRule>,
     pub account_error_protection: AccountErrorProtection,
+    pub session_error_protection: SessionErrorProtection,
     pub account_warmup_enabled: bool,
     pub account_warmup_cron: String,
     pub account_warmup_model: Option<String>,
-    #[serde(default)]
     pub reset_credit_on_low_weekly_quota: bool,
+    pub reset_credit_also_on_expiry: bool,
     pub reset_credit_lead_minutes: u32,
     pub reset_credit_max_weekly_remaining_percent: Option<u32>,
     pub request_profiles: ProviderRequestProfiles,
@@ -177,36 +268,49 @@ pub struct RuntimeSettings {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplaceRuntimeSettings {
+    /// 平台运行设置按 Provider 更新，省略的平台保留已提交值
+    #[serde(default)]
+    pub provider_settings: ProviderSettings,
+    pub openai_websocket_pool: OpenAiWebSocketPoolSettings,
+    pub openai_request_settings: OpenAiRequestSettings,
     pub codex_privacy_policy: CodexPrivacyPolicy,
     pub request_location_enabled: bool,
     pub request_location: RequestLocation,
     pub refresh_margin_seconds: u64,
     pub refresh_concurrency: u32,
     pub max_concurrent_per_account: u32,
+    pub max_rpm_per_account: u32,
     pub max_waiting_per_key: u32,
     pub max_waiting_per_account: u32,
     pub key_queue_timeout_seconds: u32,
     pub account_queue_timeout_seconds: u32,
     pub switch_account_on_queue_failure: bool,
+    pub max_same_account_retries: u32,
     pub max_retry_after_seconds: u32,
+    pub overload_wait_action: OverloadWaitAction,
+    pub overload_retry_delays_seconds: Vec<u32>,
     pub openai_guardian_reserved_concurrency: u32,
-    pub openai_account_affinity: AccountAffinity,
+    pub account_affinity: AccountAffinity,
+    pub migrate_session_on_account_loss: bool,
     pub max_account_rotations: u32,
-    pub openai_session_affinity_ttl_hours: u32,
+    pub session_affinity_ttl_hours: u32,
     pub responses_max_decompressed_body_bytes: u64,
     pub smart_scheduling: SmartSchedulingConfig,
-    pub quota_reset_window_weights: ResetWindowWeights,
+    pub quota_reset_window_weights: QuotaResetConfig,
+    pub require_codex_client: bool,
     pub min_codex_desktop_version: Option<String>,
     pub min_codex_cli_version: Option<String>,
     pub usage_retention_days: u32,
     pub ops_event_retention_days: u32,
     pub audit_retention_days: u32,
+    pub prompt_rewrite_rules: Vec<PromptRewriteRule>,
     pub account_error_protection: AccountErrorProtection,
+    pub session_error_protection: SessionErrorProtection,
     pub account_warmup_enabled: bool,
     pub account_warmup_cron: String,
     pub account_warmup_model: Option<String>,
-    #[serde(default)]
     pub reset_credit_on_low_weekly_quota: bool,
+    pub reset_credit_also_on_expiry: bool,
     pub reset_credit_lead_minutes: u32,
     pub reset_credit_max_weekly_remaining_percent: Option<u32>,
     /// 读取设置时的版本；与写入在同一事务内比较，防止覆盖并发更新
@@ -268,6 +372,14 @@ pub struct ResetWindowWeights {
     pub weekly: f64,
     pub monthly: f64,
 }
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QuotaResetConfig {
+    pub five_hour: f64,
+    pub weekly: f64,
+    pub monthly: f64,
+    pub tolerance_minutes: u16,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TokenPriceOverride {
@@ -284,6 +396,7 @@ pub struct ModelPriceOverride {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PricingCatalog {
+    pub supported_bands: BTreeMap<String, Vec<String>>,
     pub defaults: PricingOverrides,
     pub overrides: PricingOverrides,
     pub synced: PricingOverrides,
@@ -319,6 +432,12 @@ impl Operation for Load {
     const NAME: &'static str = "settings.load";
     type Input = ();
     type Output = RuntimeSettings;
+}
+pub struct PreviewPromptRewrite;
+impl Operation for PreviewPromptRewrite {
+    const NAME: &'static str = "settings.preview_prompt_rewrite";
+    type Input = PromptRewritePreviewRequest;
+    type Output = PromptRewritePreviewResult;
 }
 pub struct PreviewPrivacyPolicy;
 impl Operation for PreviewPrivacyPolicy {
@@ -389,35 +508,47 @@ impl Operation for PreviewClientProfile {
 impl From<RuntimeSettings> for ReplaceRuntimeSettings {
     fn from(settings: RuntimeSettings) -> Self {
         Self {
+            provider_settings: settings.provider_settings,
+            openai_websocket_pool: settings.openai_websocket_pool,
+            openai_request_settings: settings.openai_request_settings,
             codex_privacy_policy: settings.codex_privacy_policy,
             request_location_enabled: settings.request_location_enabled,
             request_location: settings.request_location,
             refresh_margin_seconds: settings.refresh_margin_seconds,
             refresh_concurrency: settings.refresh_concurrency,
             max_concurrent_per_account: settings.max_concurrent_per_account,
+            max_rpm_per_account: settings.max_rpm_per_account,
             max_waiting_per_key: settings.max_waiting_per_key,
             max_waiting_per_account: settings.max_waiting_per_account,
             key_queue_timeout_seconds: settings.key_queue_timeout_seconds,
             account_queue_timeout_seconds: settings.account_queue_timeout_seconds,
             switch_account_on_queue_failure: settings.switch_account_on_queue_failure,
+            max_same_account_retries: settings.max_same_account_retries,
             max_retry_after_seconds: settings.max_retry_after_seconds,
+            overload_wait_action: settings.overload_wait_action,
+            overload_retry_delays_seconds: settings.overload_retry_delays_seconds,
             openai_guardian_reserved_concurrency: settings.openai_guardian_reserved_concurrency,
-            openai_account_affinity: settings.openai_account_affinity,
+            account_affinity: settings.account_affinity,
+            migrate_session_on_account_loss: settings.migrate_session_on_account_loss,
             max_account_rotations: settings.max_account_rotations,
-            openai_session_affinity_ttl_hours: settings.openai_session_affinity_ttl_hours,
+            session_affinity_ttl_hours: settings.session_affinity_ttl_hours,
             responses_max_decompressed_body_bytes: settings.responses_max_decompressed_body_bytes,
             smart_scheduling: settings.smart_scheduling,
             quota_reset_window_weights: settings.quota_reset_window_weights,
+            require_codex_client: settings.require_codex_client,
             min_codex_desktop_version: settings.min_codex_desktop_version,
             min_codex_cli_version: settings.min_codex_cli_version,
             usage_retention_days: settings.usage_retention_days,
             ops_event_retention_days: settings.ops_event_retention_days,
             audit_retention_days: settings.audit_retention_days,
+            prompt_rewrite_rules: settings.prompt_rewrite_rules,
             account_error_protection: settings.account_error_protection,
+            session_error_protection: settings.session_error_protection,
             account_warmup_enabled: settings.account_warmup_enabled,
             account_warmup_cron: settings.account_warmup_cron,
             account_warmup_model: settings.account_warmup_model,
             reset_credit_on_low_weekly_quota: settings.reset_credit_on_low_weekly_quota,
+            reset_credit_also_on_expiry: settings.reset_credit_also_on_expiry,
             reset_credit_lead_minutes: settings.reset_credit_lead_minutes,
             reset_credit_max_weekly_remaining_percent: settings
                 .reset_credit_max_weekly_remaining_percent,

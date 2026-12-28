@@ -28,6 +28,7 @@ archive = ROOT / "dist/cloudops.codex-astra-router-1.4.14-x86_64-unknown-linux-g
 incomplete = "--incomplete" in sys.argv
 upgrade = "--upgrade" in sys.argv or incomplete
 current = package("plugins/astra-router")
+from47 = "--from47" in sys.argv
 from46 = "--from46" in sys.argv
 from45 = "--from45" in sys.argv
 from15 = "--from15" in sys.argv
@@ -35,8 +36,8 @@ from16 = "--from16" in sys.argv
 from44 = "--from44" in sys.argv
 from43 = "--from43" in sys.argv
 from18 = "--from18" in sys.argv
-from17 = "--from17" in sys.argv or from18 or from43 or from44 or from45 or from46
-prior = "1.4.46" if from46 else "1.4.45" if from45 else "1.4.44" if from44 else "1.4.43" if from43 else "1.4.18" if from18 else "1.4.17" if from17 else "1.4.15" if from15 else "1.4.16"
+from17 = "--from17" in sys.argv or from18 or from43 or from44 or from45 or from46 or from47
+prior = "1.4.47" if from47 else "1.4.46" if from46 else "1.4.45" if from45 else "1.4.44" if from44 else "1.4.43" if from43 else "1.4.18" if from18 else "1.4.17" if from17 else "1.4.15" if from15 else "1.4.16"
 previous = ROOT / f"dist/cloudops.codex-astra-router-{prior}-x86_64-unknown-linux-gnu.tar.gz"
 installed, digest = c.install(previous if from15 or from16 or from17 else archive if upgrade else current)
 c.page_id = "codex-astra-router"
@@ -211,12 +212,20 @@ if from15:
 if from16:
     assert handshake(alias) == 101
     print("Confirmed 1.4.16 accepts alias upgrade", flush=True)
+if from47:
+    toggle(False)
+    subprocess.run([sys.executable, str(ROOT / "integration/switch-host.py"), "0", "3.70.0"], check=True)
+    c = Client()
+    c.page_id = "codex-astra-router"
+    assert not instance()["running"]
 if from15 or from16 or from17:
     _, target = c.install(current)
     c.api(instances + "/switch-version", {"id": item["id"], "target": {
         "artifactSha256": target, "expectedRevision": instance()["revision"]}})
     check_bindings()
     assert snapshot()["config"] == configuration and snapshot()["version"] == stored["version"]
+    if from47:
+        toggle(True)
     print("PASS", prior, "upgrade, bindings, configuration and private state version", flush=True)
 
 def checkins(body=None, expected=200):
@@ -268,7 +277,8 @@ for _ in range(25):
     if status == 200 and alias.encode() in body:
         break
     time.sleep(0.4)
-assert status == 200 and alias.encode() in body, (status, body[:180])
+assert status == 200 and alias.encode() in body, (status, len(body))
+
 models = {m["slug"]: m for m in json.loads(body)["models"]}
 assert models[alias] == {**models[real], "display_name": label, "slug": alias}
 assert models[real]["display_name"] != label

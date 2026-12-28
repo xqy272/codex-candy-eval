@@ -1,3 +1,23 @@
+# 1.4.49 · CPR 3.70.0
+
+每项使用独立的临时数据库、回环上游和全新宿主进程。沿用下文 `run_host.py` 的 PostgreSQL、Redis 和库路径参数。将 `--cpr-dir` 指向对应起始版本。跨版本用例只注册一个 `--matrix-cpr-dir .runtime/hosts/3.70.0/codex-proxy-rs`。在 dist 准备三个新包及对应旧包，等待宿主就绪，完成每项后停止该隔离宿主。
+
+- 公益站管理从 3.69.0 开始，使用 `--astra-fixture --catalog-padding 160000` 和 1.4.47 旧包。执行 `python3 integration/astra.py --standalone --from47`。脚本保存原配置、停用模拟公益账号、切换宿主、检查旧包停载，在原实例换包后验证五个绑定和分流。
+- 三包同装从 3.70.0 开始，使用 `--astra-fixture --catalog-padding 160000` 让回环上游返回 Codex 原生目录，执行 `python3 integration/astra.py --multi`。原生页面另开全新环境，执行 `python3 integration/astra.py --browser` 和 `node integration/astra-browser.mjs`。
+- 账号池分析从 3.65.0 开始，使用 `--pool-quota-fixture --cache-fixture`，按下方 1.4.48 的命令初始化模型测试 1.4.8 和模拟账号。执行 `python3 integration/insights-update.py`，脚本在 1.4.48 保存数据后切换宿主，校验并切换新包。依次执行 `node integration/insights-browser.mjs`、`python3 integration/insights-host.py 3.70.0` 和 `python3 integration/insights-removed.py`。
+- 模型测试从 3.67.0 开始，使用 `--pool-quota-fixture --cache-fixture`，按下列顺序验证历史、开放消息和指纹。保持模拟上游账本独立。
+
+```bash
+python3 integration/native_client.py --baseline dist/cloudops.codex-candy-eval-1.4.42-x86_64-unknown-linux-gnu.tar.gz
+python3 integration/switch-host.py 0 3.70.0
+python3 integration/open-message.py upgrade
+python3 integration/open-message.py check
+node integration/open-message-browser.mjs
+python3 integration/open-message.py test
+```
+
+发行后可在带 `--pool-quota-fixture` 的隔离 3.70.0 宿主上执行 `python3 integration/insights-release.py --public-github`，检查三个公开附件及其摘要。以下历史流程使用各自标签的脚本与归档。
+
 # 1.4.47 公益站管理
 
 在 dist 准备三个插件当前清单对应的安装包与摘要，升级场景另备对应的旧版分流包。每种场景启动一次全新的隔离宿主。以下命令从仓库根目录运行，工具路径按本机调整。
