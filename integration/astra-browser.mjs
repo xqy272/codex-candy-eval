@@ -99,6 +99,33 @@ try {
   await page.reload()
   await view.getByText('今日已全部手动确认').waitFor()
   await go('站点概览')
+  const button=name=>view.getByRole('button',{name,exact:true})
+  const fixture=async()=>{
+    const res=await ctx.request.get(control.base+'/api/admin/accounts')
+    assert(res.ok())
+    return (await res.json()).data.items.find(a=>a.name==='Fixture B')
+  }
+  const accountB=await fixture()
+  assert(!accountB.enabled)
+  assert((await ctx.request.post(control.base+'/api/admin/accounts/batch-update',{
+    headers:{Origin:control.base},data:{accountIds:[accountB.id],enabled:true}
+  })).ok())
+  await page.reload()
+  await button('一键退出').click()
+  await button('确认退出').click()
+  await view.getByText('已退出',{exact:true}).waitFor()
+  assert(!(await fixture()).enabled)
+  await page.reload()
+  await go('分流设置')
+  assert(await view.getByLabel('模型显示名称').isDisabled())
+  assert(!await button('保存分流设置').count())
+  await go('站点概览')
+  await button('一键启用').click()
+  await view.getByText(/启用退出前已开启的 1 个/).waitFor()
+  await button('确认启用').click()
+  await button('一键退出').waitFor()
+  assert((await fixture()).enabled)
+  await view.getByText('今日已全部手动确认').waitFor()
   await page.screenshot({path:fileURLToPath(new URL('astra-native.png',root)),animations:'disabled'})
   await page.setViewportSize({width:360,height:800})
   await page.screenshot({path:fileURLToPath(new URL('astra-phone.png',root)),animations:'disabled'})
@@ -107,7 +134,7 @@ try {
   assert(await view.locator('html').evaluate(e=>e.scrollWidth<=innerWidth+1))
   await page.waitForTimeout(1200)
   assert.equal(JSON.parse(read('upstream-observations.json')).models.length,0)
-  console.log('PASS native management frame, save, pause, reload, resume, narrow view, no model requests')
+  console.log('PASS native management frame, save, pause, exit, reload, enable, narrow view, no model requests')
 } finally {
   await browser.close()
 }

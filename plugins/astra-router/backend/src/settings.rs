@@ -1,5 +1,6 @@
-//! The settings page receives public account/key projections only.
+//! 管理公益分流设置、非敏感账号目录和实例启停
 mod checkins;
+mod lifecycle;
 use super::*;
 use gateway_plugin_sdk::{
     call::{
@@ -17,14 +18,16 @@ use tokio::sync::Mutex as AsyncMutex;
 
 pub fn registration() -> ManagementRegistration {
     ManagementRegistration {
-        routes: ["snapshot", "save", "quota", "outcomes", "checkins"]
-            .map(|path| ManagementRoute {
-                method: "POST".into(),
-                path: format!("api/{path}"),
-                request_content_types: vec!["application/json".into()],
-                response_content_types: vec!["application/json".into()],
-            })
-            .into(),
+        routes: [
+            "snapshot", "save", "switch", "quota", "outcomes", "checkins",
+        ]
+        .map(|path| ManagementRoute {
+            method: "POST".into(),
+            path: format!("api/{path}"),
+            request_content_types: vec!["application/json".into()],
+            response_content_types: vec!["application/json".into()],
+        })
+        .into(),
         resources: ["web/index.html", "web/app.js", "web/app.css"]
             .map(|path| ManagementResource {
                 path: path.into(),
@@ -294,12 +297,14 @@ async fn outcomes(host: &HostClient, account: &str) -> Result<Value, PluginFault
 }
 
 struct Snapshot {
+    retired: Option<lifecycle::Backup>,
     config: Arc<Config>,
     version: Option<u64>,
 }
 pub struct Settings {
     initial: Config,
     pub(super) active: Arc<Active>,
+    edits: AsyncMutex<()>,
     cache: AsyncMutex<Option<Snapshot>>,
 }
 
@@ -345,6 +350,7 @@ impl Settings {
         Self {
             initial: legacy(initial),
             active: Arc::default(),
+            edits: AsyncMutex::new(()),
             cache: AsyncMutex::new(None),
         }
     }
@@ -359,17 +365,26 @@ impl Settings {
             .map_err(SessionError::into_plugin_fault)?;
         let result: StateGetResult = serde_json::from_value(reply.result).map_err(|_| denied())?;
         match result.record {
-            Some(r) => {
+            Some(mut r) => {
+                let retired = r
+                    .value
+                    .as_object_mut()
+                    .and_then(|v| v.remove("retired"))
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|_| denied())?;
                 let cfg: Config = serde_json::from_value(r.value).map_err(|_| denied())?;
                 cfg.validate().map_err(bad)?;
                 Ok(Snapshot {
                     config: Arc::new(cfg),
                     version: Some(r.version),
+                    retired,
                 })
             }
             None => Ok(Snapshot {
                 config: Arc::new(self.initial.clone()),
                 version: None,
+                retired: None,
             }),
         }
     }
@@ -416,10 +431,14 @@ impl Settings {
             return quota_view(&q.account_id, result);
         }
         if call.request.method != "POST"
-            || !matches!(call.request.path.as_str(), "api/snapshot" | "api/save")
+            || !matches!(
+                call.request.path.as_str(),
+                "api/snapshot" | "api/save" | "api/switch"
+            )
         {
             return Err(denied());
         }
+        let _edit = self.edits.lock().await;
         let client = &call.host;
         let (accounts, keys) = directory(client).await?;
         let update = if call.request.path == "api/save" {
@@ -431,7 +450,13 @@ impl Settings {
             None
         };
         let before = self.read(client).await?;
+        if call.request.path == "api/switch" {
+            return self.switch(call, before, &accounts).await;
+        }
         if let Some(ref update) = update {
+            if before.retired.is_some() {
+                return Err(bad("请先恢复请求绑定再编辑分流设置"));
+            }
             if serde_json::to_vec(&update.config)
                 .map_err(|_| denied())?
                 .len()
@@ -489,11 +514,13 @@ impl Settings {
             Snapshot {
                 config: Arc::new(config),
                 version: Some(result.version),
+                retired: None,
             }
         } else {
             before
         };
-        let value = json!({"config":&*snapshot.config,"version":snapshot.version,"accounts":accounts,"keys":keys,"activity":self.active.stations.view(&snapshot.config.limits)});
+        let lifecycle = lifecycle::status(call, &snapshot, &accounts).await?;
+        let value = json!({"lifecycle":lifecycle,"config":&*snapshot.config,"version":snapshot.version,"accounts":accounts,"keys":keys,"activity":self.active.stations.view(&snapshot.config.limits)});
         *slot = Some(snapshot);
         Ok(value)
     }
@@ -509,6 +536,10 @@ impl Settings {
             ),
             Err(e) if e.code == ErrorCode::Conflict => (409, json!({"error":conflict().message})),
             Err(e) if e.code == ErrorCode::InvalidInput => (400, json!({"error":e.message})),
+            Err(_) if call.request.path == "api/switch" => (
+                502,
+                json!({"error":"切换结果未确认，请刷新列表核对账号和绑定"}),
+            ),
             Err(_) if call.request.path == "api/checkins" => (
                 502,
                 json!({"error":"无法确认签到记录，请刷新签到记录后核对。"}),

@@ -194,6 +194,47 @@ def handshake(model, key=owner):
     finally:
         conn.close()
 
+if "--switch" in sys.argv:
+    assert request(alias)[0] == 200 and ledger()[-1] == ("B", real)
+    custom = instance()
+    for binding in custom["bindings"]:
+        binding["order"] = 7
+    c.api(instances + "/update", {"id": item["id"], "instance": {
+        **{k: custom[k] for k in ("name", "artifactSha256", "bindings", "configuration")},
+        "enabled": True, "expectedRevision": custom["revision"]}})
+    original = instance()["bindings"]
+
+    def switch(enable, version):
+        status, result = c.route("api/switch", {"enable": enable, "version": version})
+        assert status == 200, (status, result.get("error"))
+        return result
+
+    switch(False, stored["version"])
+    stopped = snapshot()
+    assert instance()["bindings"] == []
+    assert handshake(alias) == 101
+    code, catalog = request(catalog="/v1/models")
+    assert code == 200 and alias.encode() not in catalog
+    assert request(real)[0] == 200 and ledger()[-1] == ("A", real)
+    assert c.route("api/save", {"version": stopped["version"], "config": configuration})[0] == 400
+    assert stopped["lifecycle"] == {"detached": True, "stopped": True, "restoreCount": 1}
+    assert c.route("api/switch", {"enable": True, "version": stored["version"]})[0] == 409
+    assert switch(True, stopped["version"])["complete"]
+    assert instance()["bindings"] == original
+    resumed = snapshot()
+    assert resumed["lifecycle"] is None and resumed["config"] == stored["config"]
+    assert next(a for a in resumed["accounts"] if a["id"] == account)["enabled"]
+    assert handshake(alias) == 426
+    assert request(alias)[0] == 200 and ledger()[-1] == ("B", real)
+    toggle(False)
+    switch(False, resumed["version"])
+    disabled = snapshot()
+    assert disabled["lifecycle"]["restoreCount"] == 0
+    switch(True, disabled["version"])
+    assert not next(a for a in snapshot()["accounts"] if a["id"] == account)["enabled"]
+    print("PASS detached and restored, original disabled preserved")
+    sys.exit(0)
+
 
 if from15:
     for _ in range(25):

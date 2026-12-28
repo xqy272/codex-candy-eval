@@ -50,6 +50,16 @@ async function open(page:Page, mode='new') {
       ;(window as any).calls.push([req.path,data])
       const send=(v:any,status=200)=>({status,body:new TextEncoder().encode(JSON.stringify(v)).buffer})
       if(req.path==='api/snapshot')return send(state)
+      if(req.path==='api/switch'){
+        if(mode==='legacy')return send({error:'请刷新核对绑定'},409)
+        if(!data.enable){
+          state.lifecycle={detached:true,stopped:true,restoreCount:2}
+          state.version++
+          return send({complete:true})
+        }
+        state.lifecycle=null
+        return send({complete:true})
+      }
       if(req.path==='api/checkins'){
         if(data.action){
           if(mode==='rate'||data.version!==daily.version||data.day!==10)return send({error:'请刷新签到记录。'},409)
@@ -401,4 +411,36 @@ test('切页保持分流草稿与保护修改，概览只展示已保存内容',
   await go(page,'保护策略')
   await expect(page.getByLabel('站点名称')).toHaveValue('共享站点')
   expect(await page.evaluate(()=>(window as any).calls.map(([p]:any)=>p))).toEqual(['api/snapshot','api/checkins'])
+})
+
+test('整站退出可取消，确认启用只提交一次',async({page})=>{
+  await page.setViewportSize({width:320,height:780})
+  await open(page,'grouped')
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  await button('一键退出').click()
+  await button('取消').click()
+  await button('一键退出').click()
+  await expect(page.getByText(/将停用 2 个公益账号/)).toBeVisible()
+  await page.screenshot({path:'../.runtime/astra-exit.png'})
+  await button('确认退出').press('Enter')
+  await expect(page.getByText('已退出',{exact:true})).toBeVisible()
+  await expect(button('一键启用')).toBeEnabled()
+  await button('一键启用').click()
+  await button('确认启用').click()
+  await expect(button('一键退出')).toBeEnabled()
+  expect(await page.evaluate(()=>(window as any).calls.filter(([p]:string[])=>p==='api/switch').map(([,d]:any)=>d))).toEqual([
+    {enable:false,version:4},{enable:true,version:5}
+  ])
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
+})
+
+test('退出冲突只刷新状态，编辑时禁止退出',async({page})=>{
+  await open(page,'legacy')
+  const exit=page.getByRole('button',{name:'一键退出'})
+  await exit.click()
+  await page.getByRole('button',{name:'确认退出'}).click()
+  await expect(page.getByText('请刷新核对绑定')).toBeVisible()
+  await go(page,'分流设置')
+  await page.getByLabel('模型显示名称').fill('新名称')
+  await expect(exit).toBeDisabled()
 })

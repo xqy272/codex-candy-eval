@@ -22,6 +22,29 @@ const busy=ref(false)
 const error=ref('')
 const receipt=ref('')
 const confirmReload=ref(false)
+const switching=ref(false)
+const confirmation=ref<'exit'|'enable'>()
+const lifecycle=computed(()=>saved.value?.lifecycle)
+const exited=computed(()=>lifecycle.value?.detached && lifecycle.value.stopped)
+const runningCount=computed(()=>saved.value?.accounts.filter(a=>a.enabled && saved.value?.config.accountIds.includes(a.id)).length)
+async function switchRouting(){
+  const current=saved.value
+  if(!current || !confirmation.value || dirty.value || busy.value)return
+  const enable=confirmation.value==='enable'
+  confirmation.value=undefined
+  busy.value=switching.value=true
+  error.value=receipt.value=''
+  try{
+    const input={enable,version:current.version}
+    await post('switch',input)
+    accept(await post('snapshot'))
+    if(enable ? !!lifecycle.value : !exited.value)throw Error('切换尚未完成，请核对账号和绑定')
+    receipt.value=enable?'已恢复原绑定和账号状态，请刷新模型列表':'已退出公益分流，请刷新模型列表'
+  }catch(e){
+    try{accept(await post('snapshot'))}catch{ /* 保留切换错误 */ }
+    error.value=(e as Error).message
+  }finally{busy.value=switching.value=false}
+}
 const advanced=ref(false)
 const confirmDiscard=ref(false)
 const protection=ref<InstanceType<typeof Protection>>()
@@ -44,6 +67,9 @@ const allPaused=computed(()=>{
 })
 const state=computed(()=>{
   if (!saved.value) return '正在读取'
+  if(switching.value)return '切换中'
+  if(exited.value)return '已退出'
+  if(lifecycle.value)return '切换未完成'
   if (dirty.value) return '尚未保存'
   if (problem.value) return '待配置'
   if(allPaused.value)return '全部站点已暂停'
@@ -53,6 +79,7 @@ function accept(s:Snapshot){
   s.config.limits ??= {sites:[]}
   if(!s.config.accountIds.length && s.version==null && inherited(s.config.limits))Object.assign(s.config.limits,standard.request)
   if(!saved.value && s.config.accountIds.length && !issue(s.config,s))page.value='overview'
+  confirmation.value=undefined
   saved.value=s
   form.value=JSON.parse(JSON.stringify(s.config))
   confirmReload.value=false
@@ -66,7 +93,7 @@ async function load(force=false){
   finally{busy.value=false}
 }
 async function save(){
-  if(busy.value || confirmDiscard.value || !form.value || !saved.value || problem.value)return
+  if(lifecycle.value || busy.value || confirmDiscard.value || !form.value || !saved.value || problem.value)return
   busy.value=true;error.value='';receipt.value=''
   try{
     accept(await post('save',{version:saved.value.version,config:form.value}))
@@ -85,7 +112,7 @@ function selectAccounts(ids:string[]){
   for(const model of c.extraModels??[])model.accountIds=model.accountIds.filter(id=>ids.includes(id))
   c.accountIds=ids
 }
-watch(form,()=>{confirmDiscard.value=false;error.value='';receipt.value='';confirmReload.value=false},{deep:true,flush:'sync'})
+watch(form,()=>{confirmation.value=undefined;confirmDiscard.value=false;error.value='';receipt.value='';confirmReload.value=false},{deep:true,flush:'sync'})
 onMounted(()=>load())
 </script>
 <template>
@@ -98,6 +125,8 @@ onMounted(()=>load())
     </nav>
     <div class="heading">
     <ZTag v-if="saved" size="small">{{state}}</ZTag>
+    <ZButton v-if="saved?.config.accountIds.length && !exited" :disabled="busy||dirty" @click="confirmation='exit'">{{lifecycle?'继续退出':'一键退出'}}</ZButton>
+    <ZButton v-if="lifecycle" type="primary" :disabled="busy" @click="confirmation='enable'">一键启用</ZButton>
     <ZButton :disabled="busy" @click="load()"><RefreshCw :size="15"/>刷新列表</ZButton></div>
   </header>
   <div v-if="confirmReload" class="notice line" role="alert">刷新将丢弃未保存的修改。
@@ -105,9 +134,18 @@ onMounted(()=>load())
   </div>
   <p v-if="!saved" role="status">{{error || '正在读取 CPR 账号和密钥…'}}</p>
   <template v-if="form&&saved">
+   <div v-if="confirmation" class="notice line" role="alert">
+     <span v-if="confirmation==='exit'">将停用 {{runningCount}} 个公益账号并移除全部请求绑定，保留设置和签到记录。在途请求可能继续执行</span>
+     <span v-else>将恢复原请求绑定，并启用退出前已开启的 {{lifecycle?.restoreCount}} 个公益账号</span>
+     <div class="heading">
+       <ZButton @click="confirmation=undefined">取消</ZButton>
+       <ZButton type="primary" @click="switchRouting">{{confirmation==='exit'?'确认退出':'确认启用'}}</ZButton>
+     </div>
+   </div>
+   <p v-else-if="lifecycle" role="status" class="notice">{{exited?'已移除全部请求绑定，启用前请保持公益账号停用':lifecycle.detached?'绑定已移除，仍有公益账号启用，请继续退出或恢复绑定':'请求绑定仍在，请继续退出或恢复账号'}}</p>
    <Overview v-show="page==='overview'" :snapshot="saved" :dirty="dirty" @configure="page='routing'" @protect="showSite"/>
    <form @submit.prevent="save">
-   <fieldset :disabled="busy">
+   <fieldset :disabled="busy||!!lifecycle">
     <div v-show="page==='routing'">
       <h2>账号与访问权限</h2>
       <p>选中公益账号并指定可用的客户端密钥。新账号建议先在 CPR 停用，保存后再启用。</p>
@@ -133,9 +171,9 @@ onMounted(()=>load())
     </div>
     <Protection ref="protection" v-show="page==='limits'" :form="form" :snapshot="saved"/>
    </fieldset>
-   <footer v-if="page!=='overview'||dirty||error||receipt" class="line">
+   <footer v-if="(!lifecycle && page!=='overview')||dirty||error||receipt" class="line">
      <div aria-live="polite"><p v-if="error" role="alert" class="warn">{{error}}</p>
-       <p v-else-if="problem" class="warn">{{problem}}</p>
+       <p v-else-if="problem&&!lifecycle" class="warn">{{problem}}</p>
        <p v-else>{{receipt || (dirty?'修改待保存，分流和保护策略将一起生效。':inactive?'所选账号已停用，可以先保存设置。':'')}}</p>
      </div>
      <div class="heading save-actions">
@@ -145,7 +183,7 @@ onMounted(()=>load())
         <ZButton :disabled="busy" @click="discard">确认放弃</ZButton>
       </template>
       <ZButton v-else-if="dirty" :disabled="busy" @click="confirmDiscard=true;confirmReload=false">放弃修改</ZButton>
-      <ZButton v-if="!confirmDiscard" type="primary" native-type="submit" :disabled="busy||!!problem||(!dirty&&saved.version!==null)"><Save :size="16"/>{{busy?'处理中…':'保存分流设置'}}</ZButton>
+      <ZButton v-if="!confirmDiscard&&!lifecycle&&!switching" type="primary" native-type="submit" :disabled="busy||!!problem||(!dirty&&saved.version!==null)"><Save :size="16"/>{{busy?'处理中…':'保存分流设置'}}</ZButton>
      </div>
    </footer>
   </form>

@@ -22,7 +22,8 @@ export type Config = {
   clientKeyIds: string[]
   limits?: Limits
 }
-export type Snapshot = {version: number | null; config: Config; accounts: Item[]; keys: Item[]; activity?: Activity[]}
+export type Lifecycle = {detached:boolean; stopped:boolean; restoreCount:number}
+export type Snapshot = {lifecycle?:Lifecycle|null; version: number | null; config: Config; accounts: Item[]; keys: Item[]; activity?: Activity[]}
 
 export type Outcomes={end:number;complete:boolean;success:number;failed:number;incomplete:number;cancelled:number;running:number;lastIssue:number|null}
 export type Checkins={day:number;remaining:number;version:number|null;tracked:{id:string;confirmed:boolean}[]}
@@ -30,8 +31,9 @@ export type CheckinAction='track'|'confirm'|'undo'|'remove'
 export function post(path:'checkins',data?:{action:CheckinAction;accountId:string;day:number;version:number|null}):Promise<Checkins>
 export function post(path:'outcomes',data:{accountId:string}):Promise<Outcomes>
 export function post(path:'quota',data:{accountId:string}):Promise<Quota>
+export function post(path:'switch',data:{version:number|null;enable:boolean}):Promise<{complete:boolean}>
 export function post(path:'snapshot'|'save',data?:unknown):Promise<Snapshot>
-export async function post(path: 'snapshot' | 'save' | 'quota' | 'outcomes' | 'checkins', data: unknown = {}): Promise<Snapshot|Quota|Outcomes|Checkins> {
+export async function post(path: 'switch' | 'snapshot' | 'save' | 'quota' | 'outcomes' | 'checkins', data: unknown = {}): Promise<{complete:boolean}|Snapshot|Quota|Outcomes|Checkins> {
   const bridge = (window as unknown as {
     codexProxyPlugin?: {request: (input: unknown) => Promise<{status:number;body:ArrayBuffer}>}
   }).codexProxyPlugin
@@ -39,7 +41,7 @@ export async function post(path: 'snapshot' | 'save' | 'quota' | 'outcomes' | 'c
   const res = await bridge.request({
     method:'POST', path:'api/'+path, contentType:'application/json',
     body:new TextEncoder().encode(JSON.stringify(data)).buffer,
-  }).catch(() => { throw Error(path==='checkins'?'连接中断，请刷新签到记录后核对。':path==='quota'||path==='outcomes'?'读取失败，请稍后重试。':'连接中断，请重新读取设置，核对是否已保存。') })
+  }).catch(() => { throw Error(path==='switch'?'切换结果未确认，请刷新列表核对账号和绑定':path==='checkins'?'连接中断，请刷新签到记录后核对。':path==='quota'||path==='outcomes'?'读取失败，请稍后重试。':'连接中断，请重新读取设置，核对是否已保存。') })
   const value = JSON.parse(new TextDecoder().decode(res.body))
   if (res.status!==200) throw Error(value.error || '未能读取分流设置，请稍后重试。')
   return value
