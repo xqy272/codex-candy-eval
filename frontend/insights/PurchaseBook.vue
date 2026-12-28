@@ -32,11 +32,30 @@ const props = defineProps<{
   pending: boolean
   end: number
 }>()
-const emit = defineEmits<{ updated: [r: LifeReport]; open: [id: string] }>()
+const emit = defineEmits<{ updated: [r: LifeReport]; open: [id: string, predecessor?: string] }>()
 const offset = -new Date().getTimezoneOffset()
 const saved = computed(() => [...props.current, ...props.history])
 const saving = ref(false),
   selection = ref<LifeReport>()
+const predecessor = ref('')
+const chooseTarget = ref<HTMLElement>()
+watch(
+  predecessor,
+  (id) => {
+    if (id) chooseTarget.value?.scrollIntoView({ block: 'center' })
+  },
+  { flush: 'post' },
+)
+const targets = computed(() =>
+  props.current.filter(
+    (r) =>
+      !r.purchase?.replaces &&
+      !r.purchase?.last &&
+      !r.closure &&
+      r.id !== predecessor.value &&
+      replacementOptions(saved.value, r.id, name).some((o) => o.value === predecessor.value),
+  ),
+)
 const query = ref(''),
   category = ref('*')
 const live = computed(
@@ -51,9 +70,10 @@ const live = computed(
         .map((a) => [a.row.id, a.row.name]),
     ),
 )
+const roster = computed(() => new Map(props.accounts.map((a) => [a.row.id, a.row])))
 const historical = computed(() => new Map(props.history.map((r) => [r.id, historicalName(r)])))
 const name = (id: string) =>
-  live.value.get(id) ?? historical.value.get(id) ?? '补录 · ' + id.slice(-6)
+  roster.value.get(id)?.name ?? historical.value.get(id) ?? '补录 · ' + id.slice(-6)
 const money = (n: number | null) => amount(n, '¥')
 const stamp = (t: number) =>
   new Date(t).toLocaleString('zh-CN', {
@@ -114,6 +134,10 @@ function updated(r: LifeReport) {
   patchHistory(r)
   emit('updated', r)
   category.value = '*'
+  if (r.id.startsWith('manual-')) {
+    query.value = r.id
+    filter.value = '全部'
+  }
 }
 const parents = computed(() => replacementOptions(saved.value, selection.value?.id ?? '', name))
 const groups = computed(() =>
@@ -136,31 +160,100 @@ const filtered = computed(() =>
 )
 const registered = computed(() => filtered.value.flatMap((g) => g.items))
 const totals = computed(() => purchaseTotals(registered.value))
-const unresolved = computed(() =>
-  props.history.filter((r) => !r.purchase && !r.closure && lifeStats(r).work === null),
-)
 const automatic = computed(() =>
   registered.value.filter((r) => r.estimated || (!r.purchase && r.closure && r.defaults?.[0])),
 )
 const estimated = computed(() =>
   automatic.value.reduce((n, r) => n + (r.purchase?.price ?? r.defaults?.[0] ?? 0), 0),
 )
-const exceptions = computed(() =>
-  displayed.value.filter((g) => g.items.length > 1 || g.items.some((r) => r.archived)),
-)
+defineExpose({ inspect: open })
+const filter = ref('全部')
+const order = ref('最近开始')
+const status = (r: LifeReport) => {
+  const why = r.purchase?.reason ?? r.closure?.reason
+  if (why) return reasons[why]
+  if (r.purchase?.last) return '已结束'
+  if (r.id.startsWith('manual-')) return '手工补记'
+  if (!live.value.has(r.id))
+    return !roster.value.has(r.id)
+      ? '已移除 · 待核对'
+      : r.identity?.freeSince
+        ? '转 Free'
+        : '待核对'
+  return props.accounts.find((a) => a.row.id === r.id)?.row.enabled ? '在册' : '停用'
+}
+function chain(items: LifeReport[], root: LifeReport) {
+  const next = new Map(items.map((r) => [r.purchase?.replaces, r]))
+  const rows = new Set<LifeReport>()
+  let cursor: LifeReport | undefined = root
+  while (cursor && !rows.has(cursor)) {
+    rows.add(cursor)
+    cursor = next.get(cursor.id)
+  }
+  return [...new Set([...rows, ...items])]
+}
 const search = (r: LifeReport) =>
-  [name(r.id), r.identity?.label, r.note, r.purchase?.batch, r.purchase?.source, r.id]
+  [name(r.id), status(r), r.identity?.label, r.note, r.purchase?.batch, r.purchase?.source, r.id]
     .join(' ')
     .toLowerCase()
     .includes(query.value.trim().toLowerCase())
+function charges(r: LifeReport) {
+  const list = r.purchase?.charges ?? []
+  const renew = list.filter((c) => c.kind === 'renewal').length
+  const refund = list.filter((c) => c.kind === 'refund').reduce((n, c) => n + c.amount, 0)
+  const cards = list.filter((c) => c.kind === 'card').length
+  return [
+    renew ? '续费 ' + renew + ' 次' : '',
+    refund ? '退款 ' + money(refund) : '',
+    cards ? '重置 ' + cards + ' 次' : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+const latest = (items: LifeReport[]) =>
+  Math.max(...items.map((r) => r.purchase?.start ?? r.closure?.last ?? 0))
 const displayed = computed(() =>
   filtered.value
     .filter((g) => g.items.some(search))
-    .sort(
-      (a, b) =>
-        (b.root.purchase?.start ?? b.root.closure?.last ?? 0) -
-        (a.root.purchase?.start ?? a.root.closure?.last ?? 0),
+    .filter((g) => {
+      switch (filter.value) {
+        case '补号接续':
+          return g.items.length > 1
+        case '续费':
+          return g.items.some((r) => r.purchase?.charges?.some((c) => c.kind === 'renewal'))
+        case '退款':
+          return g.items.some((r) => r.purchase?.charges?.some((c) => c.kind === 'refund'))
+        case '历史账号':
+          return g.items.some((r) => r.archived)
+        case '待核对':
+          return g.items.some(
+            (r) =>
+              r.partial ||
+              r.estimated ||
+              !r.purchase ||
+              status(r).includes('待核对') ||
+              status(r) === '转 Free',
+          )
+        default:
+          return true
+      }
+    })
+    .sort((a, b) =>
+      order.value === '净投入最高'
+        ? b.stats.net - a.stats.net
+        : order.value === '账号名称'
+          ? name(a.id).localeCompare(name(b.id))
+          : latest(b.items) - latest(a.items),
     ),
+)
+const missing = computed(() => {
+  const ids = new Set(registered.value.map((r) => r.id))
+  return saved.value.filter(
+    (r) => !ids.has(r.id) && search(r) && (filter.value !== '历史账号' || r.archived),
+  )
+})
+const canAdd = computed(
+  () => !!query.value.trim() && category.value === '*' && !saved.value.some(search),
 )
 const resets = computed(() =>
   resetGroups([
@@ -179,24 +272,179 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
 </script>
 <template>
   <div class="stack book">
+    <ZCard title="采购台账">
+      <div class="stack">
+        <div class="controls">
+          <ZSelect
+            v-if="categories.length > 1 || category !== '*'"
+            class="filter"
+            aria-label="来源与批次"
+            v-model="category"
+            :options="[
+              { label: '全部来源和批次', value: '*' },
+              ...categories.map((value) => ({ value, label: value })),
+            ]"
+          />
+
+          <ZInput aria-label="查找采购" placeholder="名称、ID、状态、来源或批次" v-model="query" />
+          <ZSelect
+            class="filter"
+            aria-label="采购状态"
+            v-model="filter"
+            :options="
+              ['全部', '补号接续', '续费', '退款', '历史账号', '待核对'].map((value) => ({
+                value,
+                label: value,
+              }))
+            "
+          />
+          <ZSelect
+            class="filter"
+            aria-label="采购排序"
+            v-model="order"
+            :options="
+              ['最近开始', '净投入最高', '账号名称'].map((value) => ({ value, label: value }))
+            "
+          />
+        </div>
+        <div v-if="predecessor" class="line" ref="chooseTarget">
+          <b>{{ name(predecessor) }} →</b>
+          <ZSelect
+            v-if="targets.length"
+            class="filter"
+            filterable
+            aria-label="选择接替账号"
+            placeholder="选择在册接替账号"
+            :model-value="''"
+            :options="targets.map((r) => ({ value: r.id, label: name(r.id) }))"
+            @update:model-value="
+              (id) => {
+                if (id) {
+                  emit('open', String(id), predecessor)
+                  predecessor = ''
+                }
+              }
+            "
+          />
+          <small v-else>没有可用的在册接替账号。</small
+          ><ZButton @click="predecessor = ''">取消接续</ZButton>
+        </div>
+        <small
+          >显示 {{ displayed.length }} 笔 ·
+          按原号归并，点账号查看或登记费用。下方汇总只受来源和批次影响。</small
+        >
+        <Paged v-if="displayed.length" label="采购记录" :items="displayed" v-slot="{ rows }">
+          <div class="ledger head">
+            <b>账号 / 来源</b><b>状态 / 有效期</b><b>交付 / 活跃</b><b>净投入 / 依据</b>
+          </div>
+          <div v-for="g in rows" :key="g.id" class="deal">
+            <div v-if="g.items.length > 1" class="line chain-total">
+              <b>原号与 {{ g.items.length - 1 }} 次接续</b>
+              <span
+                >{{ g.stats.unknownPrice ? '已知小计' : '合计' }} {{ money(g.stats.net) }} · 每百万
+                Token {{ money(g.stats.million) }} · 每份周额度 {{ money(g.stats.unit) }}</span
+              >
+            </div>
+            <div class="ledger" v-for="(r, i) in chain(g.items, g.root)" :key="r.id">
+              <div>
+                <small v-if="i">↳ 第 {{ i }} 次接续</small
+                ><ZButton variant="link" @click="open(r)">{{ name(r.id) }}</ZButton>
+                <ZButton
+                  size="small"
+                  v-if="
+                    (r.archived || r.purchase?.last || r.closure) &&
+                    !saved.some((child) => child.purchase?.replaces === r.id)
+                  "
+                  :disabled="pending"
+                  @click="predecessor = r.id"
+                  >安排接续</ZButton
+                >
+                <small>{{
+                  [r.purchase?.source, r.purchase?.batch].filter(Boolean).join(' · ') || r.note
+                }}</small>
+              </div>
+              <div>
+                {{ status(r)
+                }}<small
+                  >{{ r.purchase ? dateText(r.purchase.start) : '起日未知' }} 至
+                  {{
+                    r.purchase?.last
+                      ? dateText(r.purchase.last)
+                      : r.closure
+                        ? dateText(r.closure.last)
+                        : '未结'
+                  }}</small
+                >
+              </div>
+              <div>
+                {{
+                  r.partial || r.truncated
+                    ? '交付不完整'
+                    : r.tokens
+                      ? '交付 ' + num(r.input + r.output) + ' Token'
+                      : '暂无用量'
+                }}<small>{{
+                  r.end ? '活跃 ' + r.active + ' 天 · 截至 ' + stamp(r.end) : '暂无交付快照'
+                }}</small>
+              </div>
+              <div>
+                <b v-if="!r.purchase && r.defaults?.[0]">历史价估算 {{ money(r.defaults[0]) }}</b
+                ><b v-else>{{ money(lifeStats(r).work) }}</b>
+                <small
+                  >{{
+                    r.estimated
+                      ? '估算'
+                      : !r.purchase
+                        ? r.defaults?.[0]
+                          ? '未登记实付'
+                          : '原价待核对'
+                        : r.purchase.replaces
+                          ? r.purchase.price
+                            ? '补号差价'
+                            : '免费补号'
+                          : '实付'
+                  }}<template v-if="r.purchase?.charges?.length">
+                    · {{ charges(r) }}</template
+                  ></small
+                >
+              </div>
+            </div>
+          </div>
+        </Paged>
+        <small v-else>当前条件下无采购记录。</small>
+        <template
+          v-if="
+            missing.length && category === '*' && ['全部', '待核对', '历史账号'].includes(filter)
+          "
+        >
+          <b>未登记采购 · {{ missing.length }} 个</b>
+          <Paged label="未登记" :items="missing" v-slot="{ rows }">
+            <div v-for="r in rows" :key="r.id" class="line">
+              <span>{{ name(r.id) }} · {{ status(r) }} {{ r.note }}</span>
+              <ZButton
+                v-if="r.archived && !saved.some((v) => v.purchase?.replaces === r.id)"
+                size="small"
+                :disabled="pending"
+                @click="predecessor = r.id"
+                >安排接续</ZButton
+              ><ZButton size="small" @click="open(r)">{{
+                r.archived ? '查找与补全' : '登记采购'
+              }}</ZButton>
+            </div>
+          </Paged>
+        </template>
+        <small v-if="!canAdd">遗漏了旧账？先在全部来源下搜索原账号，找不到时可手动补记。</small>
+        <div v-else class="line">
+          <small>未找到匹配账号。请先核对原 ID，补记会新建独立账目，无法找回请求或恢复账号。</small>
+          <ZButton :disabled="pending" @click="manual">手动补记采购</ZButton>
+        </div>
+      </div>
+    </ZCard>
     <ZCard title="采购成本 · 含历史账号">
-      <template #actions>
-        <ZButton :disabled="pending" @click="manual">补录已移除账号</ZButton>
-      </template>
       <div class="stack">
         <small v-if="pending" class="warn">部分交付尚未读完，仅显示已读小计。</small>
         <template v-if="saved.length">
           <div class="line">
-            <ZSelect
-              v-if="categories.length > 1 || category !== '*'"
-              class="filter"
-              aria-label="来源与批次"
-              v-model="category"
-              :options="[
-                { label: '全部来源和批次', value: '*' },
-                ...categories.map((value) => ({ value, label: value })),
-              ]"
-            />
             <small
               >{{ filtered.length }} 笔采购 · {{ totals.replacements }} 个补号 ·
               {{ totals.ended }} 个已结束 · {{ totals.banned }} 个封禁</small
@@ -291,112 +539,12 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
         </template>
       </div>
     </ZCard>
-    <ZCard v-if="props.history.length || totals.replacements" title="历史账号与补号">
-      <div class="stack">
-        <ZInput
-          v-if="props.history.length"
-          aria-label="查找采购"
-          placeholder="搜索名称、ID、备注或批次"
-          v-model="query"
-        />
-
-        <Paged
-          v-if="unresolved.length"
-          label="历史资料"
-          :items="unresolved.filter(search)"
-          v-slot="{ rows }"
-        >
-          <div v-for="r in rows" :key="r.id" class="line entry">
-            <div>
-              <ZButton variant="link" @click="open(r)">{{ name(r.id) }}</ZButton>
-              <small
-                >{{ r.identity?.plan || '套餐未知'
-                }}<template v-if="r.identity">
-                  · {{ stamp(r.identity.seen) }} 见于付费名单</template
-                >
-                <template v-if="r.formerPrice">
-                  · 历史{{ r.formerPrice.individual ? '单号' : '默认' }}价
-                  {{ money(r.formerPrice.price) }} / {{ r.formerPrice.days }} 天</template
-                >
-              </small>
-              <small v-if="r.note">{{ r.note }}</small>
-            </div>
-            <ZButton size="small" @click="open(r)">查找与补全</ZButton>
-          </div>
-        </Paged>
-        <Paged v-if="exceptions.length" label="历史采购记录" :items="exceptions" v-slot="{ rows }">
-          <div v-for="g in rows" :key="g.id" class="entry">
-            <div class="line">
-              <strong>{{
-                [g.root.purchase?.source, g.root.purchase?.batch].filter(Boolean).join(' · ') ||
-                (g.items.length > 1 ? '关联采购' : '历史采购')
-              }}</strong>
-              <span
-                >{{ g.stats.unknownPrice ? '已知小计' : '净投入' }} {{ money(g.stats.net) }} ·
-                每百万 Token {{ money(g.stats.million) }} · 每份周额度
-                {{ money(g.stats.unit) }}</span
-              >
-            </div>
-            <div
-              class="line chain-member"
-              v-for="r in [...g.items].sort(
-                (a, b) => (a.purchase?.start ?? 0) - (b.purchase?.start ?? 0),
-              )"
-              :key="r.id"
-            >
-              <div>
-                <ZButton variant="link" @click="open(r)">{{ name(r.id) }}</ZButton>
-                <small v-if="r.note">{{ r.note }}</small>
-                <small v-if="!r.partial"
-                  >交付 {{ r.tokens ? num(r.input + r.output) : '—' }} Token · 活跃
-                  {{ r.active }} 天</small
-                >
-                <small v-if="!r.purchase && r.closure">
-                  {{ reasons[r.closure.reason] }} · 最后有效日 {{ dateText(r.closure.last) }} ·
-                  {{ r.defaults?.[0] ? '历史价估算 ' + money(r.defaults[0]) : '原价待核对' }}
-                </small>
-                <small v-else-if="!r.purchase?.replaces"
-                  >{{ r.estimated ? '估算' : '登记' }} {{ lifeStats(r).elapsed }} 天 ·
-                  {{ r.purchase?.last ? '结算日均' : '截至今日平均' }}
-                  {{ money(lifeStats(r).calendarCost) }}</small
-                >
-                <small v-if="r.purchase"
-                  >{{
-                    r.estimated
-                      ? '估算'
-                      : r.purchase.replaces
-                        ? r.purchase.price === 0
-                          ? '免费补号'
-                          : '补号差价'
-                        : '首购'
-                  }}
-                  · {{ dateText(r.purchase.start) }} 至
-                  {{ r.purchase.last ? dateText(r.purchase.last) : '未结' }} ·
-                  {{
-                    r.purchase.reason
-                      ? reasons[r.purchase.reason]
-                      : r.purchase.last
-                        ? '已结束'
-                        : live.has(r.id)
-                          ? '在册'
-                          : '待确认'
-                  }}</small
-                >
-              </div>
-              <div>
-                <b>{{ money(lifeStats(r).work ?? (r.closure ? r.defaults?.[0] || null : null)) }}</b
-                ><small>{{ r.end ? '交付截至 ' + stamp(r.end) : '暂无交付快照' }}</small>
-              </div>
-            </div>
-          </div>
-        </Paged>
-      </div>
-    </ZCard>
     <ZCard v-if="resets.length" title="周额度提前变化">
       <div class="stack">
         <small
           >全部批次包含当前未登记账号。同套餐、观测区间重叠且 30
-          分钟内有多个账号余量上升，或一天内新重置点相差不超过 2 分钟且观测区间重叠时标为疑似批量重置。恢复量取读数净增，不算消耗或收入。每号最多保留最近
+          分钟内有多个账号余量上升，或一天内新重置点相差不超过 2
+          分钟且观测区间重叠时标为疑似批量重置。恢复量取读数净增，不算消耗或收入。每号最多保留最近
           64 次。</small
         >
         <Paged label="提前变化" :items="resets" v-slot="{ rows }">
@@ -422,7 +570,13 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
     </ZCard>
     <ZDialog
       width="49rem"
-      :title="selection ? name(selection.id) : '采购记录'"
+      :title="
+        selection?.id.startsWith('manual-') && !selection.version
+          ? '手动补记采购'
+          : selection
+            ? name(selection.id)
+            : '采购记录'
+      "
       :draggable="false"
       :model-value="!!selection"
       @update:model-value="
@@ -436,6 +590,13 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
         :key="selection.id"
         :initial="selection"
         :origins="parents"
+        :existing="saved"
+        @inspect="
+          (r) => {
+            selection = undefined
+            open(r)
+          }
+        "
         @origin-updated="(r) => emit('updated', r)"
         @busy="saving = $event"
         @updated="updated"
@@ -444,20 +605,42 @@ const rates = computed(() => [7, 14, 30].map((n) => survival(registered.value, n
   </div>
 </template>
 <style scoped>
-.chain-member {
-  border-left: 2px solid var(--edge);
-  padding-left: 12px;
-  max-width: 850px;
-}
-.chain-member > div:first-child {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
+.ledger {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr 1fr 0.7fr;
   align-items: center;
+  gap: 8px 14px;
+  padding: 10px 0;
 }
-.chain-member > div:first-child > button {
-  flex-basis: 100%;
-  justify-content: flex-start;
+.ledger > div {
+  min-width: 0;
+}
+.ledger :deep(button) {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  height: auto;
+}
+.ledger small {
+  display: block;
+}
+.head,
+.chain-total {
+  background: var(--tint);
+  padding: 8px;
+  border-radius: 6px;
+}
+.deal + .deal,
+.ledger + .ledger {
+  border-top: 1px solid var(--edge);
+}
+@media (max-width: 760px) {
+  .ledger {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .head {
+    display: none;
+  }
 }
 .book {
   overflow-wrap: anywhere;

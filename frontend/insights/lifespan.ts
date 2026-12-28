@@ -43,7 +43,7 @@ export type LifeReport = {
   finished?: [string, number][]
   cycles: { reset: number; plan: string; points: number }[]
   gaps: number
-  identity?: { label: string; plan: string; seen: number } | null
+  identity?: { label: string; plan: string; seen: number; freeSince?: number } | null
   formerPrice?: {
     first: number
     last: number

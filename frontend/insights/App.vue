@@ -106,8 +106,8 @@ const subscriptionStart = ref('成本与收支'),
   analysisStart = ref('缓存分布')
 const autoSummary = ref('显示概况')
 function open(target: string) {
-  if (target === '趋势') {
-    analysisStart.value = '趋势'
+  if (target === '趋势' || target === '公益站') {
+    analysisStart.value = target
     tab.value = '分析'
   } else if (target === '设置') {
     settingsPage.value = '成本设置'
@@ -1078,6 +1078,23 @@ function queryMissing() {
     <small v-if="tab === '总览' && limitIssue && !limitIssue.startsWith('正在')">{{
       limitIssue
     }}</small>
+    <div
+      class="controls"
+      v-if="(tab === '总览' || tab === '账号') && end && !key && !narrowed && !error"
+    >
+      <ZButton size="small" @click="open('账号交付')">到期核对与采购台账</ZButton>
+      <small
+        >OAuth 停用
+        {{ accounts.filter((a) => a.row.profile?.auth === 'oauth' && !a.row.enabled).length }} ·
+        Free
+        {{
+          accounts.filter(
+            (a) => a.row.profile?.auth === 'oauth' && a.row.profile.plan?.toLowerCase() === 'free',
+          ).length
+        }}（可重叠）</small
+      >
+      <ZButton size="small" variant="link" @click="open('公益站')">公益站分担与成功率</ZButton>
+    </div>
     <template v-if="tab === '总览'">
       <p v-if="mode === 'rhythm' && usageError" class="warn">
         {{ usageError }} <ZButton @click="loadUsage">重试</ZButton>

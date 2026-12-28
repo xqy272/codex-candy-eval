@@ -65,6 +65,7 @@ struct Request {
     origin: Option<Origin>,
     #[serde(default)]
     allow_expired: bool,
+    expire_free: Option<i64>,
     #[serde(default)]
     archived: bool,
     #[serde(default)]
@@ -801,6 +802,24 @@ fn end_origin(
         )
     }
 }
+fn expire(old: Option<Purchase>, last: i64, offset: i64, now: i64) -> Result<Value, PluginFault> {
+    if !(1..=day(now, offset)).contains(&last) {
+        return Err(invalid());
+    }
+    if let Some(mut p) = old {
+        if p.last.is_some() || p.offset != offset {
+            return Err(invalid());
+        }
+        p.last = Some(last);
+        p.reason = Some("expired".into());
+        if !p.valid(now) {
+            return Err(invalid());
+        }
+        Ok(json!(p))
+    } else {
+        Ok(json!({"closure":Closure{last,offset,reason:"expired".into()}}))
+    }
+}
 fn fits(value: &Value) -> bool {
     serde_json::to_vec(value).is_ok_and(|data| data.len() <= 4096)
 }
@@ -872,10 +891,11 @@ async fn save(
         ids.insert(o.id.clone());
         closure = Some((o, record));
     } else if let Some(prev) = &purchase.replaces {
-        let (_, parent, _) = stored(host, prev).await?;
-        if parent
+        let (_, parent, end) = stored(host, prev).await?;
+        if (parent
             .as_ref()
             .is_some_and(|p| p.reason.as_deref() == Some("expired"))
+            || end.is_some_and(|e| e.reason == "expired"))
             && !allow_expired
             && old.as_ref().and_then(|p| p.replaces.as_ref()) != Some(prev)
         {
@@ -941,6 +961,37 @@ pub async fn handle(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFa
         }
     }
 
+    if let Some(last) = req.expire_free {
+        if !req.archived
+            || req.purchase.is_some()
+            || req.origin.is_some()
+            || req.recover
+            || req.allow_expired
+            || crate::archive::manual(&id)
+        {
+            return Err(invalid());
+        }
+        let row = crate::archive::entry(host, &id, req.offset, accounts::now_ms()).await?;
+        let profile = crate::profile(host, &id).await.ok_or_else(invalid)?;
+        if !pricing::free(&profile)
+            || !row["identity"]["freeSince"].is_number()
+            || row["offset"] != req.offset
+        {
+            return Err(invalid());
+        }
+        let (version, old, closed) = stored(host, &id).await?;
+        if req.version != version || closed.is_some() {
+            return Err(invalid());
+        }
+        let now = accounts::now_ms();
+        let value = expire(old, last, req.offset, now)?;
+        if !fits(&value) {
+            return Err(invalid());
+        }
+        crate::archive::remember(host, BTreeSet::from([id.clone()])).await?;
+        put_registration(host, id.clone(), version, value).await?;
+        return crate::archive::entry(host, &id, req.offset, now).await;
+    }
     if let Some(purchase) = req.purchase {
         return save(
             host,
@@ -969,6 +1020,25 @@ pub async fn handle(host: &HostClient, payload: &[u8]) -> Result<Value, PluginFa
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn expiration_never_invents_payment() {
+        let value = expire(None, 20, 0, 21 * DAY).unwrap();
+        assert_eq!(value["closure"]["reason"], "expired");
+        assert!(value.get("price").is_none());
+        assert!(expire(None, 22, 0, 21 * DAY).is_err());
+        let p = json!({"price":60,"start":10,"offset":0,"charges":[{"kind":"refund","day":21,"amount":5}]});
+        let saved = expire(Some(serde_json::from_value(p).unwrap()), 20, 0, 21 * DAY).unwrap();
+        assert_eq!(saved["charges"][0]["amount"], 5.0);
+        assert!(
+            expire(
+                Some(serde_json::from_value(saved).unwrap()),
+                19,
+                0,
+                21 * DAY
+            )
+            .is_err()
+        );
+    }
     #[test]
     fn closing_an_unregistered_origin_creates_no_payment() {
         let mut o = Origin {

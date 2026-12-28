@@ -81,9 +81,9 @@ test('续费和重置卡按累计投入计算，手动截止后日均不再变�
   expect(invested(p)).toBe(90)
 })
 
-async function openDelivery(page: Page, batch = false) {
+async function openDelivery(page: Page, batch = false, free = false) {
   await page.addInitScript(
-    ({ base, batch }) => {
+    ({ base, batch, free }) => {
       const w = window as any
       const t = Date.now()
       const row = {
@@ -98,6 +98,22 @@ async function openDelivery(page: Page, batch = false) {
       const rows = batch
         ? ['Alpha', 'Beta', 'Registered', 'Incomplete'].map((id) => ({ ...row, id, name: id }))
         : [row]
+      const old = Array.from({ length: 4 }, (_, i) => ({
+        ...base,
+        id: 'old' + i,
+        today: Math.floor(t / 86400000),
+        archived: true,
+        identity: { label: 'former' + i, plan: 'plus', seen: t - 1000, freeSince: t },
+      }))
+      if (free)
+        rows.push(
+          ...old.map((r) => ({
+            ...row,
+            id: r.id,
+            name: r.id,
+            profile: { ...row.profile, plan: 'free' },
+          })),
+        )
       const ledger = new Map<string, unknown>()
       ledger.set('Registered', {
         price: 60,
@@ -133,8 +149,41 @@ async function openDelivery(page: Page, batch = false) {
             case 'api/journal':
               return send({ data: { days: {}, enabled: false } })
             case 'api/purchases':
-              return send({ rows: [] })
+              return send({ rows: free ? old : [] })
+            case 'api/sites': {
+              if (body.rules) {
+                w.savedRules = body.rules
+                return send({ saved: true })
+              }
+              const stats = {
+                success: 4,
+                failed: 1,
+                other: 0,
+                delivered: 4,
+                tokens: 520,
+                metered: 4,
+                last: t,
+              }
+              return send({
+                end: t,
+                rules: w.savedRules ?? [],
+                rows: [
+                  { site: '站点甲', paid: false, stats },
+                  { site: '', paid: false, stats },
+                ],
+                details: [{ site: '站点甲', paid: false, id: 'sample', model: 'Fixture', stats }],
+              })
+            }
             case 'api/lifespan': {
+              if (body.expireFree) {
+                w.writes.push(body)
+                if (body.id === 'old2') return send({}, 409)
+                return send({
+                  ...old.find((r) => r.id === body.id),
+                  version: 1,
+                  closure: { reason: 'expired', last: body.expireFree },
+                })
+              }
               if (batch) {
                 const item = (id: string) => ({
                   ...base,
@@ -181,11 +230,11 @@ async function openDelivery(page: Page, batch = false) {
         },
       }
     },
-    { base, batch },
+    { base, batch, free },
   )
   await page.goto('/')
   await page.getByRole('radio', { name: '订阅', exact: true }).click()
-  await page.getByRole('radio', { name: '账号交付', exact: true }).click()
+  await page.getByRole('radio', { name: '账号交付与采购台账', exact: true }).click()
 }
 
 test('批量首购逐项确认，仅写入完整且未登记账号，冲突只提示核对', async ({ page }) => {
@@ -382,9 +431,15 @@ test('采购账本在窄屏展示历史登记、逐日摊销、退款和补录�
   await book.getByText(/近 30 天逐日花销/).click()
   await expect(book.locator('.day.entry')).toHaveCount(10)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
-  await book.getByText('补录已移除账号').click()
-  const dialog = page.getByRole('dialog')
-  await dialog.getByText('补录采购', { exact: true }).click()
+  await expect(book.getByText('手动补记采购')).toHaveCount(0)
+  await book.getByLabel('查找采购', { exact: true }).fill('不存在的旧账')
+  await book.getByText('手动补记采购').click()
+  const dialog = page.getByRole('dialog', { name: '手动补记采购' })
+  await expect(dialog.getByText('确认封禁')).toHaveCount(0)
+  await expect(dialog.getByText('登记退款')).toHaveCount(0)
+  const paid = dialog.getByLabel('实付采购价', { exact: true })
+  await paid.fill('1')
+  await paid.blur()
   await dialog.getByText('登记退款').click()
   await dialog.getByLabel('追加金额 1', { exact: true }).fill('10')
   await dialog.getByLabel('追加金额 1', { exact: true }).blur()
@@ -392,6 +447,14 @@ test('采购账本在窄屏展示历史登记、逐日摊销、退款和补录�
   await dialog.getByLabel('实付采购价', { exact: true }).fill('60')
   await dialog.getByLabel('实付采购价', { exact: true }).blur()
   await expect(dialog).toContainText('累计投入 ¥50.00')
+  const start = dialog.getByRole('textbox', { name: '开始使用日', exact: true })
+  await start.fill(new Date(60 * 86400000).toISOString().slice(0, 10))
+  await start.press('Enter')
+  await dialog.getByText('补记一笔历史采购').click()
+  await expect(dialog).toContainText('疑似重复采购')
+  await expect(dialog.getByText('保存账号周期')).toBeDisabled()
+  await dialog.getByText('核对过了，这是另一笔采购').click()
+  await expect(dialog.getByText('保存账号周期')).toBeEnabled()
   await dialog.getByLabel('移除费用 1').click()
   await dialog.getByText('取消', { exact: true }).click()
   await dialog.getByText('关联补号', { exact: true }).click()
@@ -544,6 +607,7 @@ test('旧账号按原 ID 改名和查找用量，不自动写入实付或新增�
   await dialog.getByText('查找 CPR 历史').click()
   await expect(dialog).toContainText('已找回 CPR')
   await expect(dialog).toContainText('1,000')
+  await dialog.getByText('结束周期').click()
   await dialog.getByText('确认封禁').click()
   await expect(dialog.getByLabel('实付采购价', { exact: true })).toHaveValue('35')
   await expect(dialog.getByRole('textbox', { name: '开始使用日', exact: true })).toHaveValue(
@@ -837,4 +901,47 @@ test('重置发现相隔七小时，按共同新期限合并，排除不重叠�
     })),
   )
   expect(groups.map((g) => g.events.length)).toEqual([1, 2])
+})
+
+test('四个降级与一个暂时停用分开，冲突保留待核对且不写实付', async ({ page }) => {
+  await openDelivery(page, false, true)
+  await expect(page.getByText(/停用 5 个/)).toBeVisible()
+  await page.getByText('全选候选').click()
+  await page.getByText('核对 4 个账号的最后有效日').click()
+  const field = page.getByRole('textbox', { name: '共同最后有效日' })
+  await field.fill(new Date(Date.now() - 86400000).toISOString().slice(0, 10))
+  await field.press('Enter')
+  await page.getByText('应用到已选账号').click()
+  await page.getByText('确认 4 个账号正常到期').click()
+  await expect(page.getByText(/old2 · 未确认/)).toBeVisible()
+  await expect(page.getByText(/付费转 Free · 1 个待核对/)).toBeVisible()
+  const writes = await page.evaluate(() => (window as any).writes)
+  expect(writes.map((v: any) => v.id)).toEqual(['old0', 'old1', 'old2', 'old3'])
+  expect(writes.every((v: any) => v.expireFree && !v.purchase)).toBeTruthy()
+  await page.getByText('安排接续').first().click()
+  await page.getByRole('combobox', { name: '选择接替账号' }).click()
+  await page.getByRole('option', { name: 'Example', exact: true }).click()
+  await expect(page.getByRole('dialog')).toContainText('原号为正常到期')
+  await expect(page.getByRole('dialog')).toContainText('核对接续日期和差价')
+})
+test('站点按结束请求算成功率，分担率包含未分类，单账号规则可保存', async ({ page }) => {
+  await openDelivery(page)
+  await page.getByRole('radio', { name: '总览', exact: true }).click()
+  await page.getByText('公益站分担与成功率').click()
+  await expect(page.locator('.sites')).toContainText('50.0%')
+  await page.getByText('公益站 · 站点甲').click()
+  await expect(page.getByText(/Example.*Fixture/)).toBeVisible()
+  await expect(page.locator('.sites')).toContainText('80.0%')
+  await page.getByText('来源归类', { exact: true }).click()
+  await page.locator('.sites').getByRole('radio', { name: '账号' }).click()
+  await page.getByRole('combobox', { name: '归类对象' }).click()
+  await page.getByRole('option', { name: /Example/ }).click()
+  await page.getByLabel('站点名称').fill('站点甲')
+  await page.getByText('添加或替换').click()
+  await page.getByText('保存 1 条规则').click()
+  await expect
+    .poll(() => page.evaluate(() => (window as any).savedRules))
+    .toEqual([{ site: '站点甲', group: false, id: 'sample', paid: false }])
+  await page.setViewportSize({ width: 320, height: 800 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
 })

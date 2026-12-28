@@ -34,7 +34,9 @@ const emit = defineEmits<{
   scopeKey: [id: string]
 }>()
 const compact = useCompactTable()
-const page = ref(props.efficiencyOnly ? '额度效率' : '成本与收支')
+const page = ref(
+  props.efficiencyOnly ? '额度效率' : props.initial === '账号交付' ? '账号交付' : '成本与收支',
+)
 const dimension = ref('业务 Key')
 const days = ref<number | '5h'>(props.initialPeriod ?? 1)
 const period = computed(() => (page.value === '额度效率' && days.value === '5h' ? 1 : days.value))
@@ -203,7 +205,7 @@ function summary() {
 defineExpose({ summary })
 const views = [
   { value: '成本与收支', label: '成本与额度' },
-  { value: '账号交付', label: '账号交付' },
+  { value: '账号交付', label: '账号交付与采购台账' },
 ]
 </script>
 <template>
@@ -259,11 +261,15 @@ const views = [
         <small>账号周期以整个账号为单位，需使用全部 Key。</small
         ><ZButton @click="emit('reset')">切换到全部账号</ZButton>
       </div>
+      <div v-else-if="narrowed || partial" class="line">
+        <small>到期核对、补号和历史账目需要完整账号名单。</small
+        ><ZButton @click="emit('reset')">清除筛选</ZButton>
+      </div>
       <CyclePool
         :full="!narrowed && !partial"
         :sync-number="syncNumber"
         :partial="partial"
-        v-else
+        v-if="!clientKey"
         :accounts="accounts"
         :loading="loading"
         :error="props.error"

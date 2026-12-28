@@ -1,5 +1,7 @@
 """Run last in the disposable pool fixture. Never target an external gateway."""
 import json
+import time
+import urllib.request
 from native_client import Client, WORK
 
 client = Client()
@@ -94,3 +96,39 @@ assert history["calendar"][-1]["estimatedNet"] is not None
 assert history["calendar"][-1]["net"] is None
 assert history["calendar"][1]["estimatedNet"] is None
 print("PASS linked purchase retained, incomplete subsidy days isolated without exposing origin ID")
+
+# No historical request may be relabelled by a newly saved source rule.
+code, initial = client.route("api/sites", {"hours": 24})
+assert code == 200 and initial["version"] is None and not initial["rules"]
+rules = [dict(id=child, site="Fixture", group=False, paid=False)]
+assert client.route("api/sites", dict(rules=rules, version=None))[0] == 200
+assert client.route("api/sites", dict(rules=rules, version=None))[0] == 409
+code, sites = client.route("api/sites", {"hours": 168})
+assert code == 200 and sites["rules"] == rules
+assert next(r for r in sites["rows"] if r["site"] == "Fixture")["stats"]["success"] == 0
+assert client.route("api/sites", dict(version=sites["version"],rules=rules*2))[0] == 409
+assert client.route("api/lifespan",dict(id=account,archived=True,offset=480,expireFree=today))[0]==409
+print("PASS sites, no retroactive assignment, conflict, duplicate and invalid Free closure rejected")
+
+# Produce one counted request only against run_host.py's isolated upstream.
+group = client.api('/api/admin/account-groups/create', {'name':'Site test','color':'#314DBFFF'})['id']
+client.api('/api/admin/accounts/batch-update', {'accountIds':[child],'groupIds':[group]})
+key = client.api('/api/admin/client-keys/create', {'name':'Site fixture','groupIds':[group],
+    'maxConcurrency':1,'requestsPerMinute':0})['plaintextKey']
+rule = dict(id=group, group=True, site="Local", paid=False)
+assert client.route("api/sites",dict(rules=[rule],version=sites["version"]))[0]==200
+request = urllib.request.Request(client.base + '/v1/responses',
+    headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'},
+    data=json.dumps(dict(model="eval-pool",input="site fixture",stream=False,store=False)).encode())
+with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request,timeout=25) as response:
+    assert json.load(response)['status']=='completed'
+for _ in range(30):
+    time.sleep(.3)
+    code, report=client.route('api/sites',dict(hours=1))
+    assert code==200
+    match=next(r for r in report["rows"] if r["site"]=="Local")
+    if match["stats"]["success"]==1:
+        break
+assert match["stats"]["success"]==1 and match["stats"]["tokens"]>0, match
+assert any(d["id"]==child and d["site"]=="Local" for d in report["details"])
+print("PASS actual counted site request, routing group, model detail and tokens")

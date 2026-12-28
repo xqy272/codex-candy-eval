@@ -10,6 +10,7 @@ mod monitor;
 mod pricing;
 mod research;
 mod settlement;
+mod sites;
 mod trends;
 mod usage;
 mod views;
@@ -39,6 +40,7 @@ fn registration() -> ManagementRegistration {
             "usage",
             "refresh",
             "views",
+            "sites",
             "economics",
             "lifespan",
             "trends",
@@ -123,6 +125,7 @@ async fn dispatch(
             > if matches!(
                 path,
                 "api/views"
+                    | "api/sites"
                     | "api/rates"
                     | "api/purchases"
                     | "api/economics"
@@ -140,6 +143,10 @@ async fn dispatch(
     }
     if path == "api/maintenance" {
         return background::settings(host, &call.payload).await;
+    }
+    if path == "api/sites" {
+        let _guard = lock.lock().await;
+        return sites::handle(host, &call.payload).await;
     }
     if path == "api/operations" {
         return monitor::report(host, &call.payload).await;
@@ -168,8 +175,8 @@ async fn dispatch(
     if path == "api/lifespan" {
         if serde_json::from_slice::<Value>(&call.payload)
             .map_err(|_| invalid())?
-            .get("purchase")
-            .is_some()
+            .as_object()
+            .is_some_and(|v| v.contains_key("purchase") || v.contains_key("expireFree"))
         {
             let _guard = lock.lock().await;
             let reply = lifespan::handle(host, &call.payload).await;

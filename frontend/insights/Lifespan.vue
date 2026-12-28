@@ -24,11 +24,14 @@ import { updateDelivery, patchHistory } from './reports'
 import Paged from './Paged.vue'
 const props = defineProps<{
   initial: LifeReport
+  predecessor?: string
+  existing?: LifeReport[]
   origins?: OriginOption[]
   loadOrigins?: () => Promise<OriginOption[]>
 }>()
 const emit = defineEmits<{
   updated: [value: LifeReport]
+  inspect: [value: LifeReport]
   originUpdated: [value: LifeReport]
   busy: [value: boolean]
 }>()
@@ -81,6 +84,10 @@ const events = computed(() => {
 const more = ref(false)
 const latest = computed(() => (more.value ? events.value : events.value.slice(0, 3)))
 const draft = ref<Purchase>()
+const freshManual = computed(() => report.value.id.startsWith('manual-') && !report.value.version)
+const quick = ref<Charge['kind']>()
+const confirmed = ref(false)
+const actions = ref(false)
 const linking = ref(false)
 const candidates = ref<OriginOption[]>()
 const origins = computed(() => props.origins ?? candidates.value)
@@ -220,6 +227,9 @@ async function reload(recover = false) {
   }
 }
 function edit() {
+  quick.value = undefined
+  confirmed.value = false
+  actions.value = false
   const r = report.value
   linking.value = !!r.purchase?.replaces
   lastOriginal.value = null
@@ -234,7 +244,10 @@ function edit() {
   message.value = ''
 }
 function append(kind: Charge['kind']) {
-  if (!draft.value) edit()
+  if (!draft.value) {
+    edit()
+    quick.value = kind
+  }
   const charges = draft.value?.charges
   if (!charges || charges.length >= 48) return
   charges.push({
@@ -283,9 +296,34 @@ function setChargeDate(charge: Charge, value: unknown) {
 function validMoney(n: number) {
   return Number.isFinite(n) && n >= 0 && n <= 1000000
 }
+const duplicates = computed(() => {
+  const p = draft.value
+  if (!freshManual.value || !p) return []
+  return (props.existing ?? []).filter(
+    (r) =>
+      r.id !== report.value.id &&
+      r.purchase &&
+      ((r.purchase.start === ordinal(from.value) && r.purchase.price === p.price) ||
+        (p.batch?.trim() && r.purchase.batch === p.batch.trim())),
+  )
+})
+const separate = ref(false)
+watch(duplicates, () => (separate.value = false))
+watch(
+  () => draft.value?.price,
+  () => (confirmed.value = false),
+)
 const problem = computed(() => {
   const p = draft.value
   if (!p) return ''
+  if (duplicates.value.length && !separate.value) return '疑似重复采购，请核对已有账目。'
+  if (
+    p.replaces &&
+    !report.value.purchase?.replaces &&
+    report.value.purchase?.price &&
+    !confirmed.value
+  )
+    return '请核对原首购金额改为补差价后的变化。'
   if (linking.value && !p.replaces && !report.value.purchase?.replaces) return '请选择接替的原号。'
   const start = ordinal(from.value)
   const end = closed.value && to.value ? ordinal(to.value) : report.value.today
@@ -352,6 +390,7 @@ const problem = computed(() => {
 function origin(id: string) {
   const p = draft.value
   if (!p) return
+  confirmed.value = false
   p.replaces = id || undefined
   const old = closing.value
   cause.value = 'removed'
@@ -428,11 +467,18 @@ async function save() {
     saving.value = false
   }
 }
+if (freshManual.value) edit()
+if (props.predecessor && origins.value?.some((item) => item.value === props.predecessor)) {
+  edit()
+  linking.value = true
+  showExpired.value = true
+  origin(props.predecessor)
+}
 </script>
 <template>
   <div class="life stack">
     <small v-if="report.archiveError" class="warn">交付摘要未能归档，请重新计算后核对。</small>
-    <section v-if="recorded" class="purchase stack">
+    <section v-if="recorded && !draft" class="purchase stack">
       <div class="line">
         <strong>历史账号资料</strong>
         <div v-if="!draft && !editingNote" class="controls">
@@ -515,190 +561,243 @@ async function save() {
       <ZButton v-if="error || uncertain" :disabled="loading" @click="reload()">重新读取</ZButton>
     </div>
     <section v-if="draft" class="purchase stack" :inert="saving || loading">
-      <div v-if="origins && linking && !report.purchase?.replaces" class="stack">
-        <div class="line">
-          <strong>选择接替的原号</strong>
-          <ZCheckbox v-if="hasExpired" v-model="showExpired"
-            ><template #label>显示正常到期</template></ZCheckbox
-          >
-        </div>
-        <small v-if="!visibleOrigins.length"
-          >暂无可选的异常退出账号。可勾选「显示正常到期」查看其他原号。</small
-        >
-        <ZSelect
-          aria-label="补号关联"
-          :model-value="draft.replaces || '-'"
-          :options="[
-            { value: '-', label: report.purchase?.replaces ? '解除关联' : '请选择原号' },
-            ...visibleOrigins,
-          ]"
-          @update:model-value="(v) => origin(v === '-' ? '' : String(v))"
-        />
-        <template v-if="closing">
-          <div class="fields">
-            <div>
-              <small>原号结束原因</small>
-              <ZSelect
-                aria-label="原号结束原因"
-                v-model="cause"
-                :options="[
-                  { value: 'removed', label: '已移除，原因不明' },
-                  { value: 'banned', label: '封禁' },
-                  { value: 'early', label: '提前失效' },
-                  { value: 'other', label: '其他' },
-                ]"
-              />
-            </div>
-            <div>
-              <small>原号最后有效日（含当天）</small>
-              <ZDatePicker
-                aria-label="原号最后有效日"
-                value-format="YYYY-MM-DD"
-                v-model="lastOriginal"
-              />
-            </div>
-          </div>
-          <div class="controls">
-            <ZButton
-              v-if="from && ordinal(from) <= closing.today"
-              size="small"
-              @click="lastOriginal = from"
-              >与补号开始日相同</ZButton
-            >
-            <small v-if="closing.last != null"
-              >末次成功
-              {{ dateText(localDay(closing.last, closing.offset)) }}，请核对实际结束日。</small
-            >
-          </div>
-          <small v-if="closing.purchase"
-            >原号净投入 {{ cost(invested(closing.purchase)) }}，将保留原号的实付和退款记录。</small
-          >
-          <small v-else
-            >{{
-              closing.defaults?.[0]
-                ? '原号按历史价 ' + cost(closing.defaults[0]) + ' 估算。'
-                : '原号价格待核对。'
-            }}仅确认原号结束，不新增实付记录。</small
-          >
-        </template>
-        <small v-if="selectedOrigin?.expired" class="warn">原号为正常到期，请确认确有补号。</small>
-        <small
-          v-if="
-            draft.replaces &&
-            report.purchase &&
-            !report.purchase.replaces &&
-            report.purchase.price > 0
-          "
-          class="warn"
-          >确认后，此号原首购
-          {{ cost(report.purchase.price) }} 将改为补差价，请核对此号是否确为补号。</small
-        >
-        <small v-if="draft.replaces"
-          >仅填补差价，免费补号填 0。原号的实付和退款保留在原账，交付合并到同一笔采购。</small
-        >
-      </div>
-      <div class="fields">
-        <div>
-          <small>{{ draft.replaces ? '补差价' : '实付采购价' }} · 元</small
-          ><ZInputNumber
-            aria-label="实付采购价"
-            v-model="draft.price"
-            :min="0"
-            :max="1000000"
-            :precision="2"
+      <template v-if="quick && report.purchase">
+        <b>{{ chargeNames[quick] }} · 当前净投入 {{ cost(invested(report.purchase)) }}</b>
+        <small>{{
+          quick === 'refund'
+            ? '按实际到账日登记，允许晚于最后有效日。'
+            : '只追加本次费用，保留原有首购和历史记录。'
+        }}</small>
+      </template>
+      <template v-else>
+        <div v-if="freshManual" class="stack">
+          <b>补记一笔历史采购</b
+          ><small>只新增账目，不恢复请求。请核对购入日期和金额，避免重复登记。</small>
+          <ZInput
+            aria-label="补记标识"
+            placeholder="账号简称或批次，勿填凭据"
+            v-model="draft.batch"
           />
+          <template v-if="duplicates.length">
+            <small>已有相同批次，或同日同价的账目。打开原记录会放弃本次补记。</small>
+            <ZButton
+              v-for="r in duplicates.slice(0, 5)"
+              :key="r.id"
+              variant="link"
+              @click="emit('inspect', r)"
+              >查看 {{ r.alias || r.identity?.label || r.id.slice(-6) }} ·
+              {{ dateText(r.purchase!.start) }} · {{ cost(r.purchase!.price) }}</ZButton
+            >
+            <ZCheckbox v-model="separate"
+              ><template #label>核对过了，这是另一笔采购</template></ZCheckbox
+            >
+          </template>
         </div>
-        <div>
-          <small>开始使用日</small
-          ><ZDatePicker aria-label="开始使用日" value-format="YYYY-MM-DD" v-model="from" />
+        <div v-if="origins && linking && !report.purchase?.replaces" class="stack">
+          <div class="line">
+            <strong>1 · 选择接替的原号</strong>
+            <ZCheckbox v-if="hasExpired" v-model="showExpired"
+              ><template #label>显示正常到期</template></ZCheckbox
+            >
+          </div>
+          <small v-if="!visibleOrigins.length"
+            >暂无可选的异常退出账号。可勾选「显示正常到期」查看其他原号。</small
+          >
+          <ZSelect
+            filterable
+            aria-label="补号关联"
+            :model-value="draft.replaces || '-'"
+            :options="[
+              { value: '-', label: report.purchase?.replaces ? '解除关联' : '请选择原号' },
+              ...visibleOrigins,
+            ]"
+            @update:model-value="(v) => origin(v === '-' ? '' : String(v))"
+          />
+          <div class="stack" v-if="selectedOrigin">
+            <b>{{ selectedOrigin.label }} → {{ report.identity?.label || report.id.slice(-6) }}</b>
+            <small v-if="selectedOrigin.last"
+              >原号已结束 · 保留原账，接续日不得早于 {{ dateText(selectedOrigin.last) }}</small
+            >
+          </div>
+          <template v-if="closing">
+            <div class="fields">
+              <div>
+                <small>原号结束原因</small>
+                <ZSelect
+                  aria-label="原号结束原因"
+                  v-model="cause"
+                  :options="[
+                    { value: 'removed', label: '已移除，原因不明' },
+                    { value: 'banned', label: '封禁' },
+                    { value: 'early', label: '提前失效' },
+                    { value: 'other', label: '其他' },
+                  ]"
+                />
+              </div>
+              <div>
+                <small>原号最后有效日（含当天）</small>
+                <ZDatePicker
+                  aria-label="原号最后有效日"
+                  value-format="YYYY-MM-DD"
+                  v-model="lastOriginal"
+                />
+              </div>
+            </div>
+            <div class="controls">
+              <ZButton
+                v-if="from && ordinal(from) <= closing.today"
+                size="small"
+                @click="lastOriginal = from"
+                >与补号开始日相同</ZButton
+              >
+              <small v-if="closing.last != null"
+                >末次成功
+                {{ dateText(localDay(closing.last, closing.offset)) }}，请核对实际结束日。</small
+              >
+            </div>
+            <small v-if="closing.purchase"
+              >原号净投入
+              {{ cost(invested(closing.purchase)) }}，将保留原号的实付和退款记录。</small
+            >
+            <small v-else
+              >{{
+                closing.defaults?.[0]
+                  ? '原号按历史价 ' + cost(closing.defaults[0]) + ' 估算。'
+                  : '原号价格待核对。'
+              }}仅确认原号结束，不新增实付记录。</small
+            >
+          </template>
+          <small v-if="selectedOrigin?.expired" class="warn"
+            >原号为正常到期，请确认确有补号。</small
+          >
+          <small
+            v-if="
+              draft.replaces &&
+              report.purchase &&
+              !report.purchase.replaces &&
+              report.purchase.price > 0
+            "
+            class="warn"
+            >确认后，此号原首购
+            {{ cost(report.purchase.price) }} 将改为补差价，请核对此号是否确为补号。</small
+          >
+          <ZCheckbox
+            v-if="draft.replaces && report.purchase?.price && !report.purchase?.replaces"
+            v-model="confirmed"
+            ><template #label
+              >确认将此号首购 {{ cost(report.purchase.price) }} 改为差价
+              {{ cost(draft.price) }}</template
+            ></ZCheckbox
+          >
+          <b v-if="draft.replaces">2 · 核对接续日期和差价</b>
+          <small v-if="draft.replaces"
+            >仅填补差价，免费补号填 0。原号的实付和退款保留在原账，交付合并到同一笔采购。</small
+          >
         </div>
-      </div>
-      <small v-if="recorded && !report.purchase"
-        >沿用原账号 ID。请核对历史价格、购入日和最后有效日，保存后才登记实付。</small
-      >
-      <small v-else-if="!report.purchase"
-        >开始日默认取{{
-          stats.start === null ? '今天' : '首次成功日'
-        }}，可按购入日期修正。未确认结束时持续统计。</small
-      >
-      <div class="line">
-        <ZCheckbox :model-value="closed" @update:model-value="toggleEnd"
-          ><template #label>已确认结束</template></ZCheckbox
-        >
-        <div v-if="closed">
-          <small>最后有效日（含当天）</small
-          ><ZDatePicker aria-label="最后有效日" value-format="YYYY-MM-DD" v-model="to" />
-        </div>
-      </div>
-      <div v-if="closed">
-        <small>结束原因</small>
-        <ZSelect
-          aria-label="结束原因"
-          v-model="draft.reason"
-          placeholder="未确认"
-          :options="Object.entries(reasons).map(([value, label]) => ({ value, label }))"
-        />
-      </div>
-      <details>
-        <summary>更多登记选项</summary>
         <div class="fields">
           <div>
-            <small>采购来源</small
-            ><ZInput aria-label="采购来源" v-model="draft.source" placeholder="选填，勿填凭据" />
-          </div>
-          <div>
-            <small>批次或补录备注</small
-            ><ZInput aria-label="采购批次" v-model="draft.batch" placeholder="选填" />
-          </div>
-        </div>
-        <div class="fields">
-          <div>
-            <small>预计天数 · 默认 30</small
+            <small>{{ draft.replaces ? '补差价' : '实付采购价' }} · 元</small
             ><ZInputNumber
-              aria-label="约定天数"
-              v-model="priceDays"
-              :min="1"
-              :max="3660"
-              :precision="0"
-            />
-          </div>
-          <div v-if="priceDays">
-            <small>预计挽留期 · 天</small
-            ><ZInputNumber
-              aria-label="挽留期"
-              v-model="draft.grace"
-              :min="0"
-              :max="366"
-              :precision="0"
-            />
-          </div>
-          <div>
-            <small>已用重置卡 · 张</small
-            ><ZInputNumber
-              aria-label="已用重置卡"
-              v-model="draft.cards"
-              :min="0"
-              :max="65535"
-              :precision="0"
-            />
-          </div>
-          <div>
-            <small>重置卡总费用 · 元</small
-            ><ZInputNumber
-              aria-label="重置卡总费用"
-              v-model="draft.cardCost"
+              aria-label="实付采购价"
+              v-model="draft.price"
               :min="0"
               :max="1000000"
               :precision="2"
             />
           </div>
+          <div>
+            <small>开始使用日</small
+            ><ZDatePicker aria-label="开始使用日" value-format="YYYY-MM-DD" v-model="from" />
+          </div>
         </div>
-        <small
-          >每次首购或续费默认按 30 天摊销。预计挽留期只作提醒，实际延长天数按最后有效日统计。</small
+        <small v-if="recorded && !report.purchase"
+          >沿用原账号 ID。请核对历史价格、购入日和最后有效日，保存后才登记实付。</small
         >
-        <small>已在下方逐笔登记的重置卡，无需再计入此处的历史合计。</small>
-      </details>
-      <div class="controls">
+        <small v-else-if="!report.purchase"
+          >开始日默认取{{
+            stats.start === null ? '今天' : '首次成功日'
+          }}，可按购入日期修正。未确认结束时持续统计。</small
+        >
+        <div class="line">
+          <ZCheckbox :model-value="closed" @update:model-value="toggleEnd"
+            ><template #label>已确认结束</template></ZCheckbox
+          >
+          <div v-if="closed">
+            <small>最后有效日（含当天）</small
+            ><ZDatePicker aria-label="最后有效日" value-format="YYYY-MM-DD" v-model="to" />
+          </div>
+        </div>
+        <div v-if="closed">
+          <small>结束原因</small>
+          <ZSelect
+            aria-label="结束原因"
+            v-model="draft.reason"
+            placeholder="未确认"
+            :options="Object.entries(reasons).map(([value, label]) => ({ value, label }))"
+          />
+        </div>
+        <details>
+          <summary>更多登记选项</summary>
+          <div class="fields">
+            <div>
+              <small>采购来源</small
+              ><ZInput aria-label="采购来源" v-model="draft.source" placeholder="选填，勿填凭据" />
+            </div>
+            <div v-if="!freshManual">
+              <small>批次或补录备注</small
+              ><ZInput aria-label="采购批次" v-model="draft.batch" placeholder="选填" />
+            </div>
+          </div>
+          <div class="fields">
+            <div>
+              <small>预计天数 · 默认 30</small
+              ><ZInputNumber
+                aria-label="约定天数"
+                v-model="priceDays"
+                :min="1"
+                :max="3660"
+                :precision="0"
+              />
+            </div>
+            <div v-if="priceDays">
+              <small>预计挽留期 · 天</small
+              ><ZInputNumber
+                aria-label="挽留期"
+                v-model="draft.grace"
+                :min="0"
+                :max="366"
+                :precision="0"
+              />
+            </div>
+            <div>
+              <small>已用重置卡 · 张</small
+              ><ZInputNumber
+                aria-label="已用重置卡"
+                v-model="draft.cards"
+                :min="0"
+                :max="65535"
+                :precision="0"
+              />
+            </div>
+            <div>
+              <small>重置卡总费用 · 元</small
+              ><ZInputNumber
+                aria-label="重置卡总费用"
+                v-model="draft.cardCost"
+                :min="0"
+                :max="1000000"
+                :precision="2"
+              />
+            </div>
+          </div>
+          <small
+            >每次首购或续费默认按 30
+            天摊销。预计挽留期只作提醒，实际延长天数按最后有效日统计。</small
+          >
+          <small>已在下方逐笔登记的重置卡，无需再计入此处的历史合计。</small>
+        </details>
+      </template>
+      <div class="controls" v-if="!freshManual || draft.price > 0 || draft.charges?.length">
         <ZButton
           size="small"
           :disabled="(draft.charges?.length ?? 0) >= 48"
@@ -716,7 +815,12 @@ async function save() {
         >
         <small v-if="draft.charges?.length">{{ draft.charges.length }} / 48 笔</small>
       </div>
-      <div v-for="(c, i) in draft.charges" :key="i" class="fields extra">
+      <div
+        v-for="(c, i) in draft.charges"
+        :key="i"
+        v-show="!quick || i >= (report.purchase?.charges?.length ?? 0)"
+        class="fields extra"
+      >
         <div>
           <small>{{ chargeNames[c.kind] }}日期</small>
           <ZDatePicker
@@ -743,6 +847,15 @@ async function save() {
           >移除</ZButton
         >
       </div>
+      <small v-if="quick && report.purchase"
+        >原净投入 {{ cost(invested(report.purchase)) }} → 本次保存后
+        {{ cost(invested(draft)) }}</small
+      >
+      <small v-if="linking && selectedOrigin && draft.replaces"
+        >原号
+        {{ lastOriginal || (selectedOrigin.last ? dateText(selectedOrigin.last) : '待确认') }} 结束
+        → 本号 {{ from || '待确认' }} 起 · 本号净投入 {{ cost(invested(draft)) }}</small
+      >
       <div class="line">
         <small v-if="problem" class="warn">{{ problem }}</small
         ><b v-else>累计投入 {{ cost(invested(draft)) }}</b>
@@ -751,7 +864,11 @@ async function save() {
           ><ZButton
             type="primary"
             :disabled="
-              uncertain || loading || (linking && !!problem && (!draft.replaces || !!closing))
+              uncertain ||
+              loading ||
+              (linking && !!problem) ||
+              (duplicates.length > 0 && !separate) ||
+              (!!quick && (draft.charges?.length ?? 0) <= (report.purchase?.charges?.length ?? 0))
             "
             :loading="saving"
             @click="save"
@@ -760,7 +877,11 @@ async function save() {
         </div>
       </div>
     </section>
-    <template v-else-if="!error && !editingNote && (!recorded || report.purchase || report.end)">
+    <template
+      v-else-if="
+        !freshManual && !error && !editingNote && (!recorded || report.purchase || report.end)
+      "
+    >
       <div class="life-numbers">
         <div>
           <small>{{
@@ -852,12 +973,6 @@ async function save() {
       </section>
     </template>
     <div class="controls aftercare" v-if="!draft && !error && !editingNote">
-      <template v-if="!report.purchase?.last && !report.closure">
-        <ZButton size="small" :disabled="loading" @click="closeAccount('expired')"
-          >确认到期</ZButton
-        >
-        <ZButton size="small" :disabled="loading" @click="closeAccount('banned')">确认封禁</ZButton>
-      </template>
       <ZButton
         size="small"
         v-if="!report.purchase?.replaces && (loadOrigins || origins?.length)"
@@ -867,19 +982,41 @@ async function save() {
       >
       <ZButton
         size="small"
-        v-if="!report.purchase?.last && !report.closure"
-        :disabled="loading"
+        v-if="report.purchase && !report.purchase.last && !report.closure"
+        :disabled="loading || (report.purchase.charges?.length ?? 0) >= 48"
         @click="append('renewal')"
         >追加续费</ZButton
       >
-      <ZButton size="small" :disabled="loading" @click="append('refund')">登记退款</ZButton>
+      <ZButton
+        v-if="report.purchase"
+        size="small"
+        :disabled="loading || (report.purchase.charges?.length ?? 0) >= 48"
+        @click="append('refund')"
+        >登记退款</ZButton
+      >
       <ZButton size="small" type="primary" :disabled="loading" @click="edit">{{
-        report.purchase
-          ? '编辑周期'
-          : report.archived && stats.work === null
-            ? '补录采购'
-            : '修改价格'
+        freshManual
+          ? '继续补记'
+          : report.purchase
+            ? '编辑周期'
+            : report.archived && stats.work === null
+              ? '补录采购'
+              : '修改价格'
       }}</ZButton>
+      <ZButton
+        v-if="!freshManual && !report.purchase?.last && !report.closure"
+        size="small"
+        @click="actions = !actions"
+        >结束周期</ZButton
+      >
+    </div>
+    <div v-if="actions && !draft && !editingNote" class="controls">
+      <template v-if="!report.purchase?.last && !report.closure">
+        <ZButton size="small" :disabled="loading" @click="closeAccount('expired')"
+          >确认到期</ZButton
+        >
+        <ZButton size="small" :disabled="loading" @click="closeAccount('banned')">确认封禁</ZButton>
+      </template>
     </div>
 
     <small
@@ -902,7 +1039,13 @@ async function save() {
       }}</small
     >
     <details
-      v-if="!draft && !error && !editingNote && (!recorded || report.purchase || report.end)"
+      v-if="
+        !freshManual &&
+        !draft &&
+        !error &&
+        !editingNote &&
+        (!recorded || report.purchase || report.end)
+      "
     >
       <summary>费用与交付明细</summary>
       <div class="stack">

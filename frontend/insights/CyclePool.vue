@@ -31,6 +31,7 @@ import {
 } from './lifespan'
 import { amount } from './economics'
 import Lifespan from './Lifespan.vue'
+import ExpiryReview from './ExpiryReview.vue'
 import PurchaseBook from './PurchaseBook.vue'
 import Paged from './Paged.vue'
 import InfoDialog from './InfoDialog.vue'
@@ -59,6 +60,8 @@ const retry = ref(0),
 const offset = -new Date().getTimezoneOffset()
 const pending = ref(0)
 const updated = ref(0)
+const predecessor = ref<string>()
+const book = ref<InstanceType<typeof PurchaseBook>>()
 const history = ref<LifeReport[]>([])
 const archiveError = ref(false)
 const historyLoading = ref(false)
@@ -193,6 +196,7 @@ const lines = computed(() =>
 const current = computed(() => lines.value.find((a) => a.id === selected.value))
 watch(selected, (id, _, cleanup) => {
   if (id) cleanup(trackDialogViewport())
+  else predecessor.value = undefined
 })
 const batch = ref(false)
 const registering = ref(false)
@@ -362,6 +366,14 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
   <p v-else-if="loading && !reports.size">正在读取账号池…</p>
   <ZEmpty v-else-if="!members.length && !full" title="当前范围没有付费订阅账号" />
   <template v-else>
+    <ExpiryReview
+      v-if="full && !archiveError"
+      :accounts="accounts"
+      :history="history"
+      :pending="loading || historyLoading || !!pending || !!failed.size"
+      @updated="updateHistory"
+      @open="(r) => book?.inspect(r)"
+    />
     <ZCard v-if="members.length" title="在册账号交付">
       <template #actions
         ><InfoDialog title="周期如何计算">
@@ -471,14 +483,20 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
     </div>
     <p v-if="archiveError" class="warn">历史账号暂不可用，当前显示在册账号。</p>
     <PurchaseBook
+      ref="book"
       v-if="full && !archiveError"
-      :accounts="members"
+      :accounts="accounts"
       :current="liveReports"
       :history="history"
       :pending="!!pending || !!failed.size || historyLoading"
       :end="end"
       @updated="updateHistory"
-      @open="(id) => (selected = id)"
+      @open="
+        (id, prev) => {
+          predecessor = prev
+          selected = id
+        }
+      "
     />
     <ZDialog
       title="批量登记首购"
@@ -570,6 +588,7 @@ const shares = (n: number | null) => (n === null ? '—' : num(n) + ' 份')
         v-if="current"
         :key="current.id"
         :initial="current.r"
+        :predecessor="predecessor"
         :origins="full ? origins : undefined"
         @origin-updated="updateHistory"
         @updated="(r) => reports.set(r.id, r)"

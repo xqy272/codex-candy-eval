@@ -19,6 +19,7 @@ import Paged from './Paged.vue'
 import { computed, ref, watch } from 'vue'
 import { num, time, label, windows, planName, hour, type Account } from './metrics'
 import { post, type Usage, type Counts } from './data'
+import Sites from './Sites.vue'
 const props = defineProps<{
   scope: string
   partial: boolean
@@ -41,6 +42,7 @@ const section = defineModel<string>('section', { required: true })
 const groupMap = {
   用量: ['缓存分布', '低命中请求', '模型用量与效率'],
   趋势: ['趋势'],
+  公益站: ['公益站'],
 } as const
 const analysisGroups = Object.keys(groupMap).map((value) => ({ value, label: value }))
 const analysisGroup = ref<keyof typeof groupMap>('用量')
@@ -311,7 +313,13 @@ const compact = useCompactTable()
       :options="analysisDetails"
     />
   </div>
-  <template v-if="section === '模型用量与效率'">
+  <template v-if="section === '公益站'">
+    <div class="line" v-if="clientKey || narrowed">
+      <small>站点统计需要全部 Key 和账号。</small><ZButton @click="emit('reset')">清除筛选</ZButton>
+    </div>
+    <Sites v-else :accounts="props.accounts" />
+  </template>
+  <template v-else-if="section === '模型用量与效率'">
     <details class="breakdown" @toggle="research = ($event.target as HTMLDetailsElement).open">
       <summary>长期模型对比 · 7 / 14 / 28 天</summary>
       <ModelResearch
